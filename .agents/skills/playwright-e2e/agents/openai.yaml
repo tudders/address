@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Playwright E2E'
+  short_description: 'Test critical browser journeys end to end'
+  default_prompt: 'Use $playwright-e2e to cover this user journey in the browser.'
+
+policy:
+  allow_implicit_invocation: false

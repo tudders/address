@@ -1,0 +1,7 @@
+interface:
+  display_name: 'SvelteKit Project'
+  short_description: 'Build this Svelte 5 and SvelteKit app'
+  default_prompt: 'Use $sveltekit-project to implement a vertical slice in this app.'
+
+policy:
+  allow_implicit_invocation: false

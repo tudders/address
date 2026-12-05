@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Cloudflare Workers'
+  short_description: 'Work with this app Cloudflare platform'
+  default_prompt: 'Use $cloudflare-workers to add or change a Cloudflare binding safely.'
+
+policy:
+  allow_implicit_invocation: false

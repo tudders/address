@@ -1,0 +1,1900 @@
+{
+	"integrations": [
+		{
+			"id": "oauth-mock-01",
+			"displayName": "Mock SaaS 01",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4100",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/1",
+				"tokenUrl": "http://localhost:4100/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_01_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_01_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-02",
+			"displayName": "Mock SaaS 02",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4101",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/2",
+				"tokenUrl": "http://localhost:4101/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_02_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_02_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-03",
+			"displayName": "Mock SaaS 03",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4102",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/3",
+				"tokenUrl": "http://localhost:4102/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_03_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_03_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-04",
+			"displayName": "Mock SaaS 04",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4103",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/4",
+				"tokenUrl": "http://localhost:4103/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_04_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_04_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-05",
+			"displayName": "Mock SaaS 05",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4104",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/5",
+				"tokenUrl": "http://localhost:4104/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_05_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_05_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-06",
+			"displayName": "Mock SaaS 06",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4105",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/6",
+				"tokenUrl": "http://localhost:4105/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_06_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_06_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-07",
+			"displayName": "Mock SaaS 07",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4106",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/7",
+				"tokenUrl": "http://localhost:4106/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_07_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_07_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-08",
+			"displayName": "Mock SaaS 08",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4107",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/8",
+				"tokenUrl": "http://localhost:4107/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_08_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_08_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-09",
+			"displayName": "Mock SaaS 09",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4108",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/9",
+				"tokenUrl": "http://localhost:4108/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_09_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_09_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-10",
+			"displayName": "Mock SaaS 10",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4109",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/10",
+				"tokenUrl": "http://localhost:4109/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_10_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_10_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-11",
+			"displayName": "Mock SaaS 11",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4110",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/11",
+				"tokenUrl": "http://localhost:4110/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_11_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_11_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		},
+		{
+			"id": "oauth-mock-12",
+			"displayName": "Mock SaaS 12",
+			"version": "1.0.0",
+			"baseUrl": "http://localhost:4111",
+			"auth": {
+				"type": "oauth2-authorization-code",
+				"authorizationUrl": "http://127.0.0.1:4200/authorize/12",
+				"tokenUrl": "http://localhost:4111/token",
+				"scopes": ["read", "write", "profile"],
+				"clientIdEnv": "INTEGRATION_MOCK_12_CLIENT_ID",
+				"clientSecretEnv": "INTEGRATION_MOCK_12_CLIENT_SECRET",
+				"pkce": true,
+				"accountIdPath": "account_id"
+			},
+			"capabilities": ["data.read"],
+			"operations": [
+				{
+					"id": "products.list",
+					"capability": "data.read",
+					"summary": "List products in this account.",
+					"request": {
+						"method": "GET",
+						"path": "/api/products",
+						"query": ["limit"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"limit": {
+								"type": "number"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "name", "price", "stock"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"name": {
+											"type": "string"
+										},
+										"price": {
+											"type": "number"
+										},
+										"stock": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "orders.list",
+					"capability": "data.read",
+					"summary": "List orders, optionally filtered by status.",
+					"request": {
+						"method": "GET",
+						"path": "/api/orders",
+						"query": ["status"]
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"status": {
+								"type": "string"
+							}
+						}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "array",
+								"items": {
+									"type": "object",
+									"required": ["id", "customer", "status", "total"],
+									"properties": {
+										"id": {
+											"type": "string"
+										},
+										"customer": {
+											"type": "string"
+										},
+										"status": {
+											"type": "string"
+										},
+										"total": {
+											"type": "number"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				{
+					"id": "profile.read",
+					"capability": "data.read",
+					"summary": "Read the connected account profile.",
+					"request": {
+						"method": "GET",
+						"path": "/api/profile"
+					},
+					"input": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {}
+					},
+					"output": {
+						"type": "object",
+						"required": ["instance", "data"],
+						"properties": {
+							"instance": {
+								"type": "number"
+							},
+							"data": {
+								"type": "object",
+								"required": ["id", "name", "roles"],
+								"properties": {
+									"id": {
+										"type": "string"
+									},
+									"name": {
+										"type": "string"
+									},
+									"roles": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			]
+		}
+	]
+}

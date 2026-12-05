@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Integration Platform'
+  short_description: 'Build and consume provider integrations'
+  default_prompt: 'Use $integration-platform to add or consume a tenant integration connection.'
+
+policy:
+  allow_implicit_invocation: false

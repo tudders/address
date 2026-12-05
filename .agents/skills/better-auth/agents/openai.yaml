@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Better Auth'
+  short_description: 'Maintain edge-safe passwordless authentication'
+  default_prompt: 'Use $better-auth to modify this app authentication flow safely.'
+
+policy:
+  allow_implicit_invocation: false

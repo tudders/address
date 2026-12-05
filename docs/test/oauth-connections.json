@@ -1,0 +1,269 @@
+{
+	"generated_at": "2026-08-04T08:00:22.299Z",
+	"connections": [
+		{
+			"name": "oauth-mock-01",
+			"issuer_url": "http://localhost:4100",
+			"discovery_url": "http://localhost:4100/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/1",
+			"token_url": "http://localhost:4100/token",
+			"jwks_url": "http://localhost:4100/jwks",
+			"userinfo_url": "http://localhost:4100/userinfo",
+			"introspection_url": "http://localhost:4100/introspect",
+			"revocation_url": "http://localhost:4100/revoke",
+			"client_id": "mock-client-01",
+			"client_secret": "mock-secret-01",
+			"username": "mock-user-01",
+			"password": "mock-password-01",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4100/api/products",
+				"orders_url": "http://localhost:4100/api/orders",
+				"profile_url": "http://localhost:4100/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-02",
+			"issuer_url": "http://localhost:4101",
+			"discovery_url": "http://localhost:4101/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/2",
+			"token_url": "http://localhost:4101/token",
+			"jwks_url": "http://localhost:4101/jwks",
+			"userinfo_url": "http://localhost:4101/userinfo",
+			"introspection_url": "http://localhost:4101/introspect",
+			"revocation_url": "http://localhost:4101/revoke",
+			"client_id": "mock-client-02",
+			"client_secret": "mock-secret-02",
+			"username": "mock-user-02",
+			"password": "mock-password-02",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4101/api/products",
+				"orders_url": "http://localhost:4101/api/orders",
+				"profile_url": "http://localhost:4101/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-03",
+			"issuer_url": "http://localhost:4102",
+			"discovery_url": "http://localhost:4102/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/3",
+			"token_url": "http://localhost:4102/token",
+			"jwks_url": "http://localhost:4102/jwks",
+			"userinfo_url": "http://localhost:4102/userinfo",
+			"introspection_url": "http://localhost:4102/introspect",
+			"revocation_url": "http://localhost:4102/revoke",
+			"client_id": "mock-client-03",
+			"client_secret": "mock-secret-03",
+			"username": "mock-user-03",
+			"password": "mock-password-03",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4102/api/products",
+				"orders_url": "http://localhost:4102/api/orders",
+				"profile_url": "http://localhost:4102/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-04",
+			"issuer_url": "http://localhost:4103",
+			"discovery_url": "http://localhost:4103/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/4",
+			"token_url": "http://localhost:4103/token",
+			"jwks_url": "http://localhost:4103/jwks",
+			"userinfo_url": "http://localhost:4103/userinfo",
+			"introspection_url": "http://localhost:4103/introspect",
+			"revocation_url": "http://localhost:4103/revoke",
+			"client_id": "mock-client-04",
+			"client_secret": "mock-secret-04",
+			"username": "mock-user-04",
+			"password": "mock-password-04",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4103/api/products",
+				"orders_url": "http://localhost:4103/api/orders",
+				"profile_url": "http://localhost:4103/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-05",
+			"issuer_url": "http://localhost:4104",
+			"discovery_url": "http://localhost:4104/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/5",
+			"token_url": "http://localhost:4104/token",
+			"jwks_url": "http://localhost:4104/jwks",
+			"userinfo_url": "http://localhost:4104/userinfo",
+			"introspection_url": "http://localhost:4104/introspect",
+			"revocation_url": "http://localhost:4104/revoke",
+			"client_id": "mock-client-05",
+			"client_secret": "mock-secret-05",
+			"username": "mock-user-05",
+			"password": "mock-password-05",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4104/api/products",
+				"orders_url": "http://localhost:4104/api/orders",
+				"profile_url": "http://localhost:4104/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-06",
+			"issuer_url": "http://localhost:4105",
+			"discovery_url": "http://localhost:4105/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/6",
+			"token_url": "http://localhost:4105/token",
+			"jwks_url": "http://localhost:4105/jwks",
+			"userinfo_url": "http://localhost:4105/userinfo",
+			"introspection_url": "http://localhost:4105/introspect",
+			"revocation_url": "http://localhost:4105/revoke",
+			"client_id": "mock-client-06",
+			"client_secret": "mock-secret-06",
+			"username": "mock-user-06",
+			"password": "mock-password-06",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4105/api/products",
+				"orders_url": "http://localhost:4105/api/orders",
+				"profile_url": "http://localhost:4105/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-07",
+			"issuer_url": "http://localhost:4106",
+			"discovery_url": "http://localhost:4106/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/7",
+			"token_url": "http://localhost:4106/token",
+			"jwks_url": "http://localhost:4106/jwks",
+			"userinfo_url": "http://localhost:4106/userinfo",
+			"introspection_url": "http://localhost:4106/introspect",
+			"revocation_url": "http://localhost:4106/revoke",
+			"client_id": "mock-client-07",
+			"client_secret": "mock-secret-07",
+			"username": "mock-user-07",
+			"password": "mock-password-07",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4106/api/products",
+				"orders_url": "http://localhost:4106/api/orders",
+				"profile_url": "http://localhost:4106/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-08",
+			"issuer_url": "http://localhost:4107",
+			"discovery_url": "http://localhost:4107/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/8",
+			"token_url": "http://localhost:4107/token",
+			"jwks_url": "http://localhost:4107/jwks",
+			"userinfo_url": "http://localhost:4107/userinfo",
+			"introspection_url": "http://localhost:4107/introspect",
+			"revocation_url": "http://localhost:4107/revoke",
+			"client_id": "mock-client-08",
+			"client_secret": "mock-secret-08",
+			"username": "mock-user-08",
+			"password": "mock-password-08",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4107/api/products",
+				"orders_url": "http://localhost:4107/api/orders",
+				"profile_url": "http://localhost:4107/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-09",
+			"issuer_url": "http://localhost:4108",
+			"discovery_url": "http://localhost:4108/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/9",
+			"token_url": "http://localhost:4108/token",
+			"jwks_url": "http://localhost:4108/jwks",
+			"userinfo_url": "http://localhost:4108/userinfo",
+			"introspection_url": "http://localhost:4108/introspect",
+			"revocation_url": "http://localhost:4108/revoke",
+			"client_id": "mock-client-09",
+			"client_secret": "mock-secret-09",
+			"username": "mock-user-09",
+			"password": "mock-password-09",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4108/api/products",
+				"orders_url": "http://localhost:4108/api/orders",
+				"profile_url": "http://localhost:4108/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-10",
+			"issuer_url": "http://localhost:4109",
+			"discovery_url": "http://localhost:4109/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/10",
+			"token_url": "http://localhost:4109/token",
+			"jwks_url": "http://localhost:4109/jwks",
+			"userinfo_url": "http://localhost:4109/userinfo",
+			"introspection_url": "http://localhost:4109/introspect",
+			"revocation_url": "http://localhost:4109/revoke",
+			"client_id": "mock-client-10",
+			"client_secret": "mock-secret-10",
+			"username": "mock-user-10",
+			"password": "mock-password-10",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4109/api/products",
+				"orders_url": "http://localhost:4109/api/orders",
+				"profile_url": "http://localhost:4109/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-11",
+			"issuer_url": "http://localhost:4110",
+			"discovery_url": "http://localhost:4110/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/11",
+			"token_url": "http://localhost:4110/token",
+			"jwks_url": "http://localhost:4110/jwks",
+			"userinfo_url": "http://localhost:4110/userinfo",
+			"introspection_url": "http://localhost:4110/introspect",
+			"revocation_url": "http://localhost:4110/revoke",
+			"client_id": "mock-client-11",
+			"client_secret": "mock-secret-11",
+			"username": "mock-user-11",
+			"password": "mock-password-11",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4110/api/products",
+				"orders_url": "http://localhost:4110/api/orders",
+				"profile_url": "http://localhost:4110/api/profile"
+			}
+		},
+		{
+			"name": "oauth-mock-12",
+			"issuer_url": "http://localhost:4111",
+			"discovery_url": "http://localhost:4111/.well-known/openid-configuration",
+			"authorization_url": "http://127.0.0.1:4200/authorize/12",
+			"token_url": "http://localhost:4111/token",
+			"jwks_url": "http://localhost:4111/jwks",
+			"userinfo_url": "http://localhost:4111/userinfo",
+			"introspection_url": "http://localhost:4111/introspect",
+			"revocation_url": "http://localhost:4111/revoke",
+			"client_id": "mock-client-12",
+			"client_secret": "mock-secret-12",
+			"username": "mock-user-12",
+			"password": "mock-password-12",
+			"scope": "read write profile",
+			"grant_type": "client_credentials",
+			"sample_api": {
+				"products_url": "http://localhost:4111/api/products",
+				"orders_url": "http://localhost:4111/api/orders",
+				"profile_url": "http://localhost:4111/api/profile"
+			}
+		}
+	]
+}

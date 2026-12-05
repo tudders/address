@@ -1,0 +1,11 @@
+{
+	"$schema": "../../node_modules/wrangler/config-schema.json",
+	"name": "starter-culture-auth-runtime",
+	"compatibility_date": "2026-07-10",
+	"compatibility_flags": ["nodejs_compat"],
+	"main": "worker.ts",
+	"durable_objects": {
+		"bindings": [{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] }]
+}

@@ -1,0 +1,11 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "starter-culture-adapter-build",
+	"compatibility_date": "2026-07-10",
+	"compatibility_flags": ["nodejs_compat"],
+	"main": ".svelte-kit-output/cloudflare/_worker.js",
+	"assets": {
+		"binding": "ASSETS",
+		"directory": ".svelte-kit-output/cloudflare"
+	}
+}

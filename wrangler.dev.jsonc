@@ -1,0 +1,28 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "starter-culture-dev-platform",
+	"compatibility_date": "2026-07-10",
+	"compatibility_flags": ["nodejs_compat"],
+	// Resource identity must stay byte-identical to wrangler.jsonc and wrangler.local.jsonc.
+	// Miniflare keys each local sqlite file by `database_id`, so a config that omits it silently
+	// gets its own separate local database. `scripts/check-wrangler-configs.ts` enforces parity.
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sveltekit-batter-db",
+			"database_id": "7dcbc488-bab6-4e31-950a-9580fcd43339",
+			"migrations_dir": "drizzle"
+		}
+	],
+	"kv_namespaces": [{ "binding": "AUTH_KV" }, { "binding": "DIAGNOSTICS_KV" }],
+	"r2_buckets": [{ "binding": "FILES" }],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "AUTH_RATE_LIMITER",
+				"class_name": "AuthRateLimiter",
+				"script_name": "starter-culture-auth-runtime"
+			}
+		]
+	}
+}

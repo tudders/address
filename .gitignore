@@ -1,0 +1,40 @@
+node_modules
+
+# Output
+.output
+.vercel
+.netlify
+.wrangler
+/.svelte-kit
+/.svelte-kit-output
+/build
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+!.env.types
+.dev.vars
+.data
+auth-schema.db
+
+# Local link to .agents/skills, recreated by `prepare` (scripts/link-claude-skills.ts)
+.claude/skills
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+# Playwright
+.playwright-cli
+test-results
+playwright-report
+.playwright-mcp/
+.stackdump
+
+# snapshots
+.png

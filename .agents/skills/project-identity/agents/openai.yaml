@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Project identity'
+  short_description: 'Establish product purpose before execution'
+  default_prompt: 'Use $project-identity to establish the first user, outcome, product vocabulary, anti-goals, journeys, and path into slices.'
+
+policy:
+  allow_implicit_invocation: false

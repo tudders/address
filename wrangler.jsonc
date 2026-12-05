@@ -1,0 +1,47 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "sveltekit-batter",
+	"compatibility_date": "2026-07-10",
+	"compatibility_flags": ["nodejs_compat"],
+	"main": "worker.js",
+	"vars": { "APP_ENV": "production" },
+	// Deliberately no `placement`. Smart Placement would move the Worker next to the D1 primary in
+	// WNAM and away from the users — which is the wrong direction for a global app, and actively
+	// defeats read replication: the database already has `read_replication.mode: auto`, so a replica
+	// exists in every supported region including OC. Reads belong on the replica nearest the user,
+	// which means the Worker stays at the edge. Moving data to the compute, not compute to the data.
+	// See docs/architecture/decisions/0003-sections-own-their-data.md.
+	"send_email": [{ "name": "EMAIL" }],
+	"assets": {
+		"binding": "ASSETS",
+		"directory": ".svelte-kit-output/cloudflare"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "sveltekit-batter-db",
+			"database_id": "7dcbc488-bab6-4e31-950a-9580fcd43339",
+			"migrations_dir": "drizzle"
+		}
+	],
+	"kv_namespaces": [{ "binding": "AUTH_KV" }, { "binding": "DIAGNOSTICS_KV" }],
+	"r2_buckets": [{ "binding": "FILES" }],
+	"ai": { "binding": "AI" },
+	"durable_objects": {
+		"bindings": [{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] }],
+
+	"observability": {
+		"logs": {
+			"enabled": true,
+			"invocation_logs": true
+		},
+		"traces": {
+			"enabled": true
+		}
+	},
+
+	"workers_dev": true,
+	"preview_urls": true
+}

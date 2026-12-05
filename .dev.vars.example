@@ -1,0 +1,37 @@
+APP_ENV=development
+BETTER_AUTH_SECRET=replace-with-at-least-32-random-characters
+BETTER_AUTH_URL=http://localhost:5173
+TRUSTED_ORIGINS=http://localhost:5173,http://127.0.0.1:4173
+DEV_OTP=111111
+
+# Optional production integrations
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+TURNSTILE_SECRET_KEY=
+PUBLIC_TURNSTILE_SITE_KEY=
+MAIL_FROM=
+
+# Webhooks. The app runs without this: the deliveries page renders, but the test webhook endpoint
+# rejects deliveries until a secret is set. Any string works; the sender must sign with the same one.
+#   bun run webhook:send    # signs and sends a sample delivery to /api/webhooks/test
+WEBHOOK_TEST_SECRET=
+
+# Integrations. Encrypts tenant connection credentials at rest. The app runs without it: the
+# integrations page lists providers and existing connections, but connecting an account fails until
+# a key is set. Generate one with:
+#   bun run integration:key
+# Rotating it makes stored credentials unreadable until each connection is reconnected.
+INTEGRATION_CREDENTIAL_KEY=
+
+# Billing. The app runs without these: the pricing page renders and entitlement checks answer false.
+# They are required only to take a payment. Get the webhook secret from:
+#   stripe listen --forward-to localhost:5173/api/billing/webhook
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+
+# One price id per entry in src/lib/modules/billing/domain/catalog.ts.
+BILLING_PRICE_PRO=
+BILLING_PRICE_TEAM=
+BILLING_PRICE_LIFETIME=
+BILLING_PRICE_CREDITS_1K=
+BILLING_PRICE_CREDITS_5K=

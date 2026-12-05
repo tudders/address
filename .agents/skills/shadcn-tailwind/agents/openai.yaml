@@ -1,0 +1,7 @@
+interface:
+  display_name: 'shadcn and Tailwind'
+  short_description: 'Extend the project design system safely'
+  default_prompt: 'Use $shadcn-tailwind to add a polished interface using project tokens.'
+
+policy:
+  allow_implicit_invocation: false

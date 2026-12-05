@@ -1,0 +1,7 @@
+interface:
+  display_name: 'Cabidela Validation'
+  short_description: 'Validate backend input with Workers-safe JSON Schema'
+  default_prompt: 'Use $cabidela-validation to validate this payload at the route boundary.'
+
+policy:
+  allow_implicit_invocation: false
