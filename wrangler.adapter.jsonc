@@ -1,6 +1,6 @@
 {
 	"$schema": "./node_modules/wrangler/config-schema.json",
-	"name": "starter-culture-adapter-build",
+	"name": "address-adapter-build",
 	"compatibility_date": "2026-07-10",
 	"compatibility_flags": ["nodejs_compat"],
 	"main": ".svelte-kit-output/cloudflare/_worker.js",

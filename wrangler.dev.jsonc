@@ -1,6 +1,6 @@
 {
 	"$schema": "./node_modules/wrangler/config-schema.json",
-	"name": "starter-culture-dev-platform",
+	"name": "address-dev-platform",
 	"compatibility_date": "2026-07-10",
 	"compatibility_flags": ["nodejs_compat"],
 	// Resource identity must stay byte-identical to wrangler.jsonc and wrangler.local.jsonc.
@@ -9,8 +9,7 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "sveltekit-batter-db",
-			"database_id": "7dcbc488-bab6-4e31-950a-9580fcd43339",
+			"database_name": "address-db",
 			"migrations_dir": "drizzle"
 		}
 	],
@@ -21,7 +20,7 @@
 			{
 				"name": "AUTH_RATE_LIMITER",
 				"class_name": "AuthRateLimiter",
-				"script_name": "starter-culture-auth-runtime"
+				"script_name": "address-auth-runtime"
 			}
 		]
 	}

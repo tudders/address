@@ -1,12 +1,13 @@
 import type { ProductIdentity } from './product-identity';
 
 export const product = {
-	name: 'Starter Culture',
-	slug: 'starter-culture',
-	tagline: 'A thoughtful starting point for the product you actually want to build.',
-	purpose: 'Turn a proven Cloudflare application shape into your next focused product.',
-	audience: 'Small teams who care about product quality, operational clarity, and momentum.',
-	primaryAction: 'Start shaping the product',
+	name: 'Address',
+	slug: 'address',
+	tagline: 'A permanent home and address for your agents.',
+	purpose:
+		'Give an agent a purpose, an address, a private history and a directory it can navigate.',
+	audience: 'People who run one or more long-lived agents.',
+	primaryAction: 'Open my agents',
 	// `soon` marks a route that is still a placeholder, so the shell can say so. Clear it when the
 	// route grows a real feature -- Integrations is the worked example that already has.
 	//

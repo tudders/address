@@ -38,3 +38,6 @@ playwright-report
 
 # snapshots
 .png
+
+# Windows Git Bash crash dumps
+*.stackdump

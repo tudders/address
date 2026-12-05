@@ -1,6 +1,6 @@
 {
 	"$schema": "./node_modules/wrangler/config-schema.json",
-	"name": "sveltekit-batter",
+	"name": "address",
 	"compatibility_date": "2026-07-10",
 	"compatibility_flags": ["nodejs_compat"],
 	"main": "worker.js",
@@ -19,8 +19,7 @@
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "sveltekit-batter-db",
-			"database_id": "7dcbc488-bab6-4e31-950a-9580fcd43339",
+			"database_name": "address-db",
 			"migrations_dir": "drizzle"
 		}
 	],

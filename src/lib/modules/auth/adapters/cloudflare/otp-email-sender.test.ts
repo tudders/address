@@ -13,14 +13,14 @@ describe('createCloudflareOtpEmailSender', () => {
 		const sender = createCloudflareOtpEmailSender({
 			binding: { send } as unknown as SendEmail,
 			from: 'auth@example.com',
-			fromName: 'Starter Culture'
+			fromName: 'Address'
 		});
 
 		await sender.send(message);
 
 		expect(send).toHaveBeenCalledOnce();
 		expect(send).toHaveBeenCalledWith({
-			from: 'Starter Culture <auth@example.com>',
+			from: 'Address <auth@example.com>',
 			to: 'person@example.com',
 			subject: 'Your sign-in code',
 			text: 'Your one-time sign-in code is 123456. It expires in five minutes.'
@@ -34,7 +34,7 @@ describe('createCloudflareOtpEmailSender', () => {
 		const sender = createCloudflareOtpEmailSender({
 			binding: { send: vi.fn().mockRejectedValue(error) } as unknown as SendEmail,
 			from: 'auth@example.com',
-			fromName: 'Starter Culture'
+			fromName: 'Address'
 		});
 
 		await expect(sender.send(message)).rejects.toThrow(

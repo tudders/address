@@ -47,39 +47,39 @@ a real implementation decision that the common shape cannot express.
 
 ```json
 {
-  "id": "provider-slug",
-  "category": "provider-category",
-  "displayName": "Provider name",
-  "status": "planned",
-  "description": "The user outcome this connection enables.",
-  "ux": {
-    "name": "Provider name",
-    "icon": { "type": "brand", "name": "provider", "fallback": "Plug" },
-    "connectLabel": "Connect Provider"
-  },
-  "implementation": {
-    "runtime": "backend",
-    "package": {
-      "name": "provider-sdk",
-      "install": "npm install provider-sdk",
-      "purpose": "Why this library is required."
-    },
-    "entryPoints": {
-      "frontend": "src/integrations/<category>/<provider>/integration.ts",
-      "backend": "src/lib/modules/<domain>/adapters/<provider>/client.ts"
-    }
-  },
-  "documentation": [{ "title": "Provider API documentation", "url": "https://example.com" }],
-  "authentication": {
-    "type": "oauth2",
-    "requiredEnvironmentVariables": ["PROVIDER_CLIENT_ID", "PROVIDER_CLIENT_SECRET"],
-    "tokenStorage": "How credentials and tokens are stored securely."
-  },
-  "scope": { "initial": ["minimum-required-scope"], "notes": "Why these scopes are needed." },
-  "delivery": {
-    "firstRelease": ["The smallest useful end-to-end capability."],
-    "openQuestions": ["Decisions that must be made before implementation."]
-  }
+	"id": "provider-slug",
+	"category": "provider-category",
+	"displayName": "Provider name",
+	"status": "planned",
+	"description": "The user outcome this connection enables.",
+	"ux": {
+		"name": "Provider name",
+		"icon": { "type": "brand", "name": "provider", "fallback": "Plug" },
+		"connectLabel": "Connect Provider"
+	},
+	"implementation": {
+		"runtime": "backend",
+		"package": {
+			"name": "provider-sdk",
+			"install": "npm install provider-sdk",
+			"purpose": "Why this library is required."
+		},
+		"entryPoints": {
+			"frontend": "src/integrations/<category>/<provider>/integration.ts",
+			"backend": "src/lib/modules/<domain>/adapters/<provider>/client.ts"
+		}
+	},
+	"documentation": [{ "title": "Provider API documentation", "url": "https://example.com" }],
+	"authentication": {
+		"type": "oauth2",
+		"requiredEnvironmentVariables": ["PROVIDER_CLIENT_ID", "PROVIDER_CLIENT_SECRET"],
+		"tokenStorage": "How credentials and tokens are stored securely."
+	},
+	"scope": { "initial": ["minimum-required-scope"], "notes": "Why these scopes are needed." },
+	"delivery": {
+		"firstRelease": ["The smallest useful end-to-end capability."],
+		"openQuestions": ["Decisions that must be made before implementation."]
+	}
 }
 ```
 
@@ -137,46 +137,66 @@ stores encrypted OAuth tokens, and reads agreed finance entities.
 
 ```json
 {
-  "id": "xero",
-  "category": "finance",
-  "displayName": "Xero",
-  "status": "planned",
-  "description": "Connect a Xero organisation to synchronise approved finance data.",
-  "ux": {
-    "name": "Xero",
-    "icon": { "type": "brand", "name": "xero", "fallback": "Landmark" },
-    "connectLabel": "Connect Xero"
-  },
-  "implementation": {
-    "runtime": "backend",
-    "package": {
-      "name": "xero-node",
-      "install": "npm install xero-node",
-      "purpose": "Xero OAuth 2.0 and Accounting API access."
-    },
-    "entryPoints": {
-      "frontend": "src/integrations/finance/xero/integration.ts",
-      "backend": "src/lib/modules/finance/adapters/xero/client.ts"
-    }
-  },
-  "documentation": [
-    { "title": "Xero Node SDK", "url": "https://github.com/XeroAPI/xero-node" },
-    { "title": "Xero developer documentation", "url": "https://developer.xero.com/documentation/" },
-    { "title": "OAuth 2.0 guide", "url": "https://developer.xero.com/documentation/guides/oauth2/overview/" }
-  ],
-  "authentication": {
-    "type": "oauth2",
-    "requiredEnvironmentVariables": ["XERO_CLIENT_ID", "XERO_CLIENT_SECRET", "XERO_REDIRECT_URI"],
-    "tokenStorage": "Encrypt access and refresh tokens at rest; associate them with the app account and selected Xero tenant."
-  },
-  "scope": {
-    "initial": ["openid", "profile", "email", "offline_access", "accounting.transactions.read", "accounting.contacts.read"],
-    "notes": "Request only the scopes required by released features."
-  },
-  "delivery": {
-    "firstRelease": ["OAuth consent", "tenant selection", "encrypted token storage", "read and map agreed finance entities", "connection and reconnect UI states"],
-    "openQuestions": ["Which entities are needed first?", "How is synchronisation triggered?", "What tenant and permission model governs a connection?"]
-  }
+	"id": "xero",
+	"category": "finance",
+	"displayName": "Xero",
+	"status": "planned",
+	"description": "Connect a Xero organisation to synchronise approved finance data.",
+	"ux": {
+		"name": "Xero",
+		"icon": { "type": "brand", "name": "xero", "fallback": "Landmark" },
+		"connectLabel": "Connect Xero"
+	},
+	"implementation": {
+		"runtime": "backend",
+		"package": {
+			"name": "xero-node",
+			"install": "npm install xero-node",
+			"purpose": "Xero OAuth 2.0 and Accounting API access."
+		},
+		"entryPoints": {
+			"frontend": "src/integrations/finance/xero/integration.ts",
+			"backend": "src/lib/modules/finance/adapters/xero/client.ts"
+		}
+	},
+	"documentation": [
+		{ "title": "Xero Node SDK", "url": "https://github.com/XeroAPI/xero-node" },
+		{ "title": "Xero developer documentation", "url": "https://developer.xero.com/documentation/" },
+		{
+			"title": "OAuth 2.0 guide",
+			"url": "https://developer.xero.com/documentation/guides/oauth2/overview/"
+		}
+	],
+	"authentication": {
+		"type": "oauth2",
+		"requiredEnvironmentVariables": ["XERO_CLIENT_ID", "XERO_CLIENT_SECRET", "XERO_REDIRECT_URI"],
+		"tokenStorage": "Encrypt access and refresh tokens at rest; associate them with the app account and selected Xero tenant."
+	},
+	"scope": {
+		"initial": [
+			"openid",
+			"profile",
+			"email",
+			"offline_access",
+			"accounting.transactions.read",
+			"accounting.contacts.read"
+		],
+		"notes": "Request only the scopes required by released features."
+	},
+	"delivery": {
+		"firstRelease": [
+			"OAuth consent",
+			"tenant selection",
+			"encrypted token storage",
+			"read and map agreed finance entities",
+			"connection and reconnect UI states"
+		],
+		"openQuestions": [
+			"Which entities are needed first?",
+			"How is synchronisation triggered?",
+			"What tenant and permission model governs a connection?"
+		]
+	}
 }
 ```
 

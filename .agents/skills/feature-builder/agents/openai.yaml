@@ -1,4 +1,4 @@
 interface:
-  display_name: "Feature builder"
-  short_description: "Define and deliver feature stages"
-  default_prompt: "Use $feature-builder to define the next feature stage and its plan, behaviour, E2E proof, and model alignment."
+  display_name: 'Feature builder'
+  short_description: 'Define and deliver feature stages'
+  default_prompt: 'Use $feature-builder to define the next feature stage and its plan, behaviour, E2E proof, and model alignment.'

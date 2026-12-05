@@ -16,7 +16,7 @@ import {
 const client = createClient({ url: 'file:auth-schema.db' });
 
 export const auth = betterAuth({
-	appName: 'Starter Culture',
+	appName: 'Address',
 	secret: 'schema-generation-only-secret-change-me',
 	baseURL: 'http://localhost:5173',
 	...coreModelConfig,
