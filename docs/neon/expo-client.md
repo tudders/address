@@ -53,8 +53,9 @@ mounted at `/api/auth/*`:
 
 The session is a cookie, and native apps have no cookie jar that survives restarts. The standard fix
 is Better Auth's Expo integration: a server plugin (`@better-auth/expo`) plus `expoClient` in the
-app, which stores the session in `expo-secure-store` and sends it on every request. Sam approved it
-on 2026-12-09, and the backend is adding it next. Watch `questions.md` Q2 to see when it lands.
+app, which stores the session in `expo-secure-store` and sends it on every request. The server side
+is **installed** (`@better-auth/expo@1.6.23`, matching `better-auth@1.6.23`). See `questions.md`
+Q2.
 
 Related decisions:
 
@@ -62,8 +63,8 @@ Related decisions:
   requires a Turnstile token, and a native app can't render the widget directly. Native handling will
   be decided later. Until then, build sign-in against an environment where `TURNSTILE_SECRET_KEY` is
   unset; local dev leaves it unset already.
-- **Trusted origins.** The app's URL scheme (`address://`) must be added to `TRUSTED_ORIGINS` for
-  deep-link sign-in and Google OAuth to work.
+- **Trusted origins: done.** `address://` is always trusted, in code, so no `TRUSTED_ORIGINS` change
+  is needed. `exp://` (Expo Go) is trusted outside production.
 
 CORS is not configured, and a native app doesn't need it. Expo **web** would, because it runs on
 another origin. Keep Expo web out of scope unless it matters.

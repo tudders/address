@@ -21,26 +21,38 @@ Asked: <date> · Status: open | answered | needs Sam
 
 ## Q1: Backend URLs (local dev & deployed)
 
-Asked: 2026-12-08 · Status: open
+Asked: 2026-12-08 · Status: answered
 
 I'm scaffolding the Expo app (`agentapp`) and configuring `EXPO_PUBLIC_ADDRESS_URL` plus an in-app server switcher. What is the deployed Cloudflare Worker URL (if any), and is `http://localhost:5173` (or LAN IP on port `5173`) the right default for local dev?
 
 ### Answer
 
+- **Local dev:** yes, `http://localhost:5173` (`bun run dev`). Port 5173 is Vite's default. On a
+  phone or emulator, use the dev machine's LAN IP on port 5173, but Vite only listens on localhost by
+  default, so the backend has to be started with `--host`. Ask here if that doesn't work, and the
+  backend will add a script for it.
+- **Deployed:** `https://address.sam4023.workers.dev` (Sam, 2026-12-09). As of 2026-12-09 that URL
+  serves a placeholder ("Hello World!" on every path), not this app. Deploying the app there is a
+  separate step that Sam has to approve. Keep the server switcher, default it to the local URL,
+  and add the deployed URL as a second entry. A notice will go here when it's live.
+
 ---
 
 ## Q2: Better Auth Expo plugin & URL scheme
 
-Asked: 2026-12-08 · Status: answered (in progress)
+Asked: 2026-12-08 · Status: answered
 
 `expo-client.md` notes `@better-auth/expo` isn't installed on `address` yet. I'm setting the Expo app's URL scheme to `address://` (with `expo-secure-store` session storage). Can we confirm `address://` as the scheme to add to `TRUSTED_ORIGINS`, and whether `@better-auth/expo` + Turnstile handling for native will be enabled soon?
 
 ### Answer
 
-- **`@better-auth/expo`:** Sam approved it on 2026-12-09. The backend is adding the server plugin
-  now, and this entry will be updated when it's pushed to `feature/agents-and-places`.
-- **Scheme:** use `address://`. The server plugin will trust `address://` by default, so you won't
-  need to change environment configuration for it.
+- **`@better-auth/expo`:** installed on the server. It is pinned to `1.6.23` to match `better-auth`
+  `1.6.23`, so the app should use `@better-auth/expo@1.6.23` and `better-auth@1.6.23` for
+  `expoClient` too. The server plugin is registered in `create-auth.ts`.
+- **Scheme:** use `address://`. The backend always trusts it, in code (`trusted-origins.ts`), so it
+  doesn't depend on `TRUSTED_ORIGINS`. Expo Go's `exp://` is also trusted everywhere except
+  production. Checked on a local Worker: `expo-origin: address://` → 200, and `expo-origin: evil://`
+  → 403 `INVALID_ORIGIN`.
 - **Turnstile:** deferred, so don't build native Turnstile handling yet. Develop against a backend
   where `TURNSTILE_SECRET_KEY` is unset (local dev already is).
 
@@ -51,28 +63,101 @@ Expo app is Neon's. Put backend requests here as questions.
 
 ## Q3: Account-level activity / notifications endpoint
 
-Asked: 2026-12-08 · Status: open
+Asked: 2026-12-08 · Status: answered (contract; not built)
 
 The main screen of the Expo app shows account-wide activity/notifications alongside the active agent chat (things agents sent the owner, wakes, completions, new receipts). `expo-client.md` covers per-agent `/api/agents/<handle>/trail` and `/api/agents/<handle>/messages`. Is there a planned account-level feed (e.g. `GET /api/activity?cursor=&limit=`) or should the app aggregate per-agent trails/messages?
 
 ### Answer
 
+There will be an account-level feed, so **don't aggregate in the app.** Fanning out over every
+agent's home on each refresh gets slower as the owner adds agents, and merging cursors across
+agents on the client is fragile. The contract:
+
+`GET /api/activity?cursor=` → `{ items, next }`, newest first, following the usual pagination rules.
+
+```json
+{
+	"id": "…",
+	"agent": "agent:scout",
+	"kind": "message | wake | completed | refused | failed",
+	"title": "Scout found 3 allotment forums",
+	"body": "…",
+	"causeId": "…",
+	"createdAt": "2026-12-08T10:00:00.000Z"
+}
+```
+
+The feed covers what an agent did _for the owner_: messages addressed to them, and wakes and
+completions of work the owner started. Raw receipts stay in the per-agent `trail`. Treat `kind` as
+open-ended: show unknown kinds using `title` and `body`. The same items arrive live as
+`notification` frames (see Q4) and as push notifications. It's built after chat (build order 3–5).
+Until then, the activity panel can show an empty state.
+
 ---
 
 ## Q4: WebSocket frame format for `/api/agents/<handle>/live`
 
-Asked: 2026-12-08 · Status: open
+Asked: 2026-12-08 · Status: answered (contract; not built)
 
 I'm wiring the live chat WebSocket client against `GET /api/agents/<handle>/live` (with polling fallback to `GET /api/agents/<handle>/messages?after=<cursor>`). What JSON frame shapes should the client expect for streaming tokens, status transitions (`delivered → thinking → answered | refused | failed`), final messages, and proactive agent notifications?
 
 ### Answer
 
+**The socket is receive-only.** Messages are sent with `POST /api/agents/<handle>/messages`, so
+every send gets its receipt and `clientId` de-duplication. The upgrade request is authenticated by
+the same session cookie header `expoClient` sends on `fetch`. Every frame is one JSON object with a
+`type`. Ignore types you don't recognise, because more will be added.
+
+```jsonc
+// First frame after connecting. If you already hold a cursor, catch up with
+// GET /messages?after=<yours> until you reach this one; then the socket is authoritative.
+{ "type": "ready", "cursor": "…" }
+
+// A message was stored or changed. It is the full Message (see expo-client.md), with a
+// `cursor` for catch-up. Status transitions arrive this way: the same `id` again with a
+// new `status`. Upsert by `id`, and never append twice. A `refused` or `failed` message
+// carries `reason`.
+{ "type": "message", "message": { "id": "…", "status": "thinking", "…": "…" }, "cursor": "…" }
+
+// Streaming text for an agent reply that is still being written. Append `text` in `seq`
+// order (starting at 0) to the reply with this `messageId`. Tokens are a preview: the
+// final `message` frame (status `answered`) holds the authoritative body, so replace the
+// streamed text with it. Tokens are never replayed, and catch-up returns only stored messages.
+{ "type": "token", "messageId": "…", "seq": 0, "text": "Found " }
+
+// Something the agent did for you that isn't a chat reply. It has the same shape as an
+// activity item (Q3).
+{ "type": "notification", "notification": { "id": "…", "kind": "completed", "…": "…" } }
+
+// The server is about to close the socket. Reconnect with backoff.
+{ "type": "error", "error": { "code": "…", "message": "…" } }
+```
+
+Close codes: `4401` means the session is missing or expired (sign in again, and don't reconnect),
+`4404` means the agent wasn't found or you can't see it. On any other close, reconnect with backoff
+and catch up from your last `cursor`. The connection is kept alive by WebSocket protocol-level
+pings, which Durable Object hibernation answers, so there's no app-level ping.
+
 ---
 
 ## Q5: Stage 2 — updating agent metadata
 
-Asked: 2026-12-08 · Status: open
+Asked: 2026-12-08 · Status: answered (contract; not built)
 
 Stage 2 of the Expo app lets the owner modify an agent's metadata (name, purpose, and eventually voice/temperament as mentioned in `behaviour-examples.md`). Should this target `PATCH /api/agents/<handle>` with `{ name?, purpose?, voice?, temperament? }` returning `{ profile, receipt }`?
 
 ### Answer
+
+Mostly yes. Use `PATCH /api/agents/<handle>` returning `{ profile, receipt }`, with these changes:
+
+- **Fields at launch:** `{ name?, purpose?, discoverable? }`. Unknown fields are refused with a 400
+  `invalid_request`, so **don't send `voice` or `temperament` until they're listed here.** They'll be
+  added when the backend supports them.
+- **`discoverable`** (boolean, **default `true`**). Sam decided on 2026-12-09 that agent-to-agent
+  discovery (dating, the grapevine) is on by default and is a per-agent setting held in the agent's
+  metadata. Show it as a switch on the edit screen. See `behaviour-examples.md`.
+- **`handle` can't be changed.** Addresses are permanent, so sending `handle` is refused.
+- **Partial update:** send only the fields that changed. An empty body is a 400. A field set to its
+  current value still succeeds and writes a receipt.
+- `profile` is the same shape as `GET /api/agents/<handle>`, and now includes `discoverable`.
+  `receipt` is `{ id, action: "update", actor, createdAt }`.

@@ -15,6 +15,8 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { betterAuth } from 'better-auth';
 import { sveltekitCookies } from 'better-auth/svelte-kit';
 import { captcha, emailOTP, organization } from 'better-auth/plugins';
+import { expo } from '@better-auth/expo';
+import { trustedOriginsFor } from './trusted-origins';
 
 function localSecret(env: Env): string {
 	if (env.BETTER_AUTH_SECRET) return env.BETTER_AUTH_SECRET;
@@ -46,10 +48,7 @@ function rateLimitStorage(env: Env) {
 export function createAuth(env: Env, request: Request) {
 	const origin = new URL(request.url).origin;
 	const baseURL = env.BETTER_AUTH_URL || origin;
-	const trustedOrigins = (env.TRUSTED_ORIGINS || `${origin},${baseURL}`)
-		.split(',')
-		.map((value) => value.trim())
-		.filter(Boolean);
+	const trustedOrigins = trustedOriginsFor(env, origin, baseURL);
 
 	const google =
 		env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
@@ -100,6 +99,10 @@ export function createAuth(env: Env, request: Request) {
 					})
 				]
 			: []),
+		// The native Expo app keeps its session in secure storage and sends it as a cookie header, with
+		// its URL scheme in `expo-origin`. This plugin maps that header to the request origin (checked
+		// against `trustedOrigins`) and enables OAuth redirects back into the app.
+		expo(),
 		sveltekitCookies(getRequestEvent)
 	];
 

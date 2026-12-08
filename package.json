@@ -73,6 +73,7 @@
 		"wrangler": "^4.97.0"
 	},
 	"dependencies": {
+		"@better-auth/expo": "1.6.23",
 		"@cloudflare/cabidela": "^0.2.4",
 		"better-auth": "^1.6.23",
 		"clsx": "^2.1.1",
