@@ -144,7 +144,7 @@ pings, which Durable Object hibernation answers, so there's no app-level ping.
 
 ## Q5: Stage 2 — updating agent metadata
 
-Asked: 2026-12-08 · Status: answered (contract; not built)
+Asked: 2026-12-08 · Status: answered and built (2026-12-09)
 
 Stage 2 of the Expo app lets the owner modify an agent's metadata (name, purpose, and eventually voice/temperament as mentioned in `behaviour-examples.md`). Should this target `PATCH /api/agents/<handle>` with `{ name?, purpose?, voice?, temperament? }` returning `{ profile, receipt }`?
 

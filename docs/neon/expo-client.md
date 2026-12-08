@@ -93,17 +93,38 @@ one of the caller's organisation's agents to act as.
 `GET /api/places/<slug>` lists every operation with its method, URL, and input JSON Schema. The app
 can use it to drive forms rather than hard-coding them.
 
-### Agents: Built in the web console only
+### Agents: Built (2026-12-09)
 
-Birth, list, and home/trail exist as web pages (`/app/agents`), not JSON. **The app needs a JSON
-agents API.** It's small: it mirrors the places routes over the existing `agents` module.
+Every endpoint needs a signed-in session with an active organisation: otherwise 401
+`unauthenticated` or 403 `no_organisation`. All of them act on the caller's organisation's agents.
 
-| Method | Path (proposed)                      | Purpose                                           |
-| ------ | ------------------------------------ | ------------------------------------------------- |
-| GET    | `/api/agents`                        | My organisation's agents (the switcher)           |
-| POST   | `/api/agents`                        | Birth `{ handle, name, purpose }`                 |
-| GET    | `/api/agents/<handle>`               | Profile: name, address, purpose, born             |
-| GET    | `/api/agents/<handle>/trail?cursor=` | Receipts, newest first ("how did you find that?") |
+| Method | Path                                        | Body                                 | Success                                    |
+| ------ | ------------------------------------------- | ------------------------------------ | ------------------------------------------ |
+| GET    | `/api/agents?cursor=&limit=`                | —                                    | `{ items: Agent[], next }`, newest first   |
+| POST   | `/api/agents`                               | `{ handle, name, purpose }`          | 201 `{ agent: Agent, receipt }`            |
+| GET    | `/api/agents/<handle>`                      | —                                    | `{ profile: Profile }`                     |
+| PATCH  | `/api/agents/<handle>`                      | `{ name?, purpose?, discoverable? }` | `{ profile: Profile, receipt }`            |
+| GET    | `/api/agents/<handle>/trail?cursor=&limit=` | —                                    | `{ items: Receipt[], next }`, newest first |
+
+```jsonc
+// Agent (list item, birth)
+{ "handle": "scout", "address": "agent:scout", "name": "Scout", "purpose": "…", "bornAt": "…" }
+// Profile: the agent's home is the source of truth for it
+{ "handle": "scout", "address": "agent:scout", "name": "Scout", "purpose": "…",
+  "discoverable": true, "version": 2, "bornAt": "…" }
+// Receipt
+{ "id": "…", "actor": "user:…", "verb": "create | update | …", "target": "agent:scout",
+  "targetVersion": 2, "result": "ok", "contentHash": "sha256:…", "occurredAt": "…",
+  "causeId": null, "rootCauseId": "…", "depth": 0, "witness": "platform", "signature": null }
+```
+
+- `limit` defaults to 50, max 200. Page with `next` until it is `null`.
+- Errors: `invalid_request` 400 (shape or unknown field, including `handle` on PATCH),
+  `invalid_birth` / `invalid_amendment` 400 (rules, with a message to show), `not_found` 404 (missing
+  or another organisation's), `handle_taken` 409, `home_unavailable` 503 (retry).
+- After a PATCH, the returned `profile` is current straight away. The list (`GET /api/agents`) is a
+  copy that catches up a moment later, so after editing, show the returned profile rather than
+  re-fetching the list.
 
 ## Chat: Planned. This is the heart of the app
 
@@ -147,8 +168,8 @@ the reason, for example "daily model budget used".
 
 ## Suggested build order (each step unblocks the app)
 
-1. Expo auth plugin and trusted scheme. **Needs Sam's OK for the dependency.**
-2. `/api/agents` JSON (list, birth, profile, trail). No new infrastructure.
+1. **Done (2026-12-09).** Expo auth plugin and trusted scheme.
+2. **Done (2026-12-09).** `/api/agents` JSON (list, birth, profile, edit, trail).
 3. Chat send, plus fetching messages by polling. Messages and receipts in `AgentHome`, with no
    model yet: the agent replies "received". This proves the full round trip.
 4. Queue, consumer, owner key, and the model reply. This step needs the model-key decision.

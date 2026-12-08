@@ -3,6 +3,7 @@
 export {
 	addressOf,
 	handleRules,
+	pageRules,
 	isHandle,
 	type AgentAddress,
 	type AgentListing,

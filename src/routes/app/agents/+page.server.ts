@@ -16,8 +16,13 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 	if (!locals.user) redirect(303, '/login');
 	if (!platform) error(503, 'Platform bindings are unavailable.');
 
-	// Unawaited: the list is a section and streams behind its own skeleton (ADR 0003).
-	return { agents: createAgents(platform.env).list(organisationOf(locals)) };
+	// Unawaited: the list is a section and streams behind its own skeleton (ADR 0003). It is the
+	// newest page. The full list is paged through `/api/agents`.
+	return {
+		agents: createAgents(platform.env)
+			.list(organisationOf(locals))
+			.then((page) => page.items)
+	};
 };
 
 // Shape only. The handle, name, and purpose rules belong to the domain and are applied by the use

@@ -26,7 +26,10 @@ function memoryDirectory(): AgentDirectory & { listings: AgentListing[] } {
 			);
 		},
 		async listForOrganisation(organizationId) {
-			return listings.filter((listing) => listing.organizationId === organizationId);
+			return {
+				items: listings.filter((listing) => listing.organizationId === organizationId),
+				next: null
+			};
 		},
 		async findInOrganisation(organizationId, handle) {
 			return (
@@ -34,7 +37,8 @@ function memoryDirectory(): AgentDirectory & { listings: AgentListing[] } {
 					(listing) => listing.organizationId === organizationId && listing.handle === handle
 				) ?? null
 			);
-		}
+		},
+		async project() {}
 	};
 }
 
@@ -60,8 +64,11 @@ function memoryHomes(options: { fail?: boolean } = {}): AgentHomes & { births: H
 		async profile() {
 			return null;
 		},
+		async amend() {
+			throw new Error('Not used by birth.');
+		},
 		async trail() {
-			return [];
+			return { items: [], next: null };
 		}
 	};
 }

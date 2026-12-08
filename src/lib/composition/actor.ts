@@ -37,10 +37,9 @@ export async function resolveActor(
 	} as const;
 	if (!organizationId) return refused;
 
-	// The directory listing answers "does this organisation own that handle" with one indexed read.
-	// `open` would also wake the agent's home for its profile and trail, which this check never uses.
-	const agents = await createAgents(env).list(organizationId);
-	if (!agents.some((agent) => agent.handle === handle)) return refused;
+	// One indexed read answers "does this organisation own that handle", whatever the organisation's
+	// size, and it wakes no agent's home.
+	if (!(await createAgents(env).find(organizationId, handle))) return refused;
 
 	return { ok: true, viewer: { organizationId, actor: `agent:${handle}` } };
 }

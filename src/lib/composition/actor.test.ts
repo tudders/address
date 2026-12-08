@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const list = vi.fn();
-vi.mock('$lib/modules/agents/server', () => ({ createAgents: () => ({ list }) }));
+const find = vi.fn();
+vi.mock('$lib/modules/agents/server', () => ({ createAgents: () => ({ find }) }));
 
 const { resolveActor } = await import('./actor');
 
@@ -16,8 +16,10 @@ function locals(user: string | null, organizationId: string | null = 'org-a') {
 
 describe('resolving who acts', () => {
 	beforeEach(() => {
-		list.mockReset();
-		list.mockResolvedValue([{ handle: 'scout' }]);
+		find.mockReset();
+		find.mockImplementation(async (_organizationId: string, handle: string) =>
+			handle === 'scout' ? { handle: 'scout' } : null
+		);
 	});
 
 	it('is nobody, reading only, when signed out', async () => {
@@ -32,7 +34,7 @@ describe('resolving who acts', () => {
 			ok: true,
 			viewer: { organizationId: 'org-a', actor: 'user:user-1' }
 		});
-		expect(list).not.toHaveBeenCalled();
+		expect(find).not.toHaveBeenCalled();
 	});
 
 	it("is one of the organisation's agents when the person names it", async () => {
@@ -40,7 +42,7 @@ describe('resolving who acts', () => {
 			ok: true,
 			viewer: { organizationId: 'org-a', actor: 'agent:scout' }
 		});
-		expect(list).toHaveBeenCalledWith('org-a');
+		expect(find).toHaveBeenCalledWith('org-a', 'scout');
 	});
 
 	it('refuses an agent the organisation does not own', async () => {

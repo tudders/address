@@ -12,5 +12,11 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
 	const home = await createAgents(platform.env).open(organizationId, params.handle);
 	if (!home) error(404, 'Agent not found.');
 
-	return { listing: home.listing, profile: home.profile, trail: home.trail };
+	// Unawaited: profile and trail are sections and each streams on its own (ADR 0003). The trail is
+	// the newest page; older receipts are paged through the API.
+	return {
+		listing: home.listing,
+		profile: home.profile(),
+		trail: home.trail().then((page) => page.items)
+	};
 };
