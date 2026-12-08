@@ -64,7 +64,10 @@ Related decisions:
   be decided later. Until then, build sign-in against an environment where `TURNSTILE_SECRET_KEY` is
   unset; local dev leaves it unset already.
 - **Trusted origins: done.** `address://` is always trusted, in code, so no `TRUSTED_ORIGINS` change
-  is needed. `exp://` (Expo Go) is trusted outside production.
+  is needed. Expo Go is **not** trusted by default. Better Auth matches `exp://` by prefix, so it
+  would trust any host, including an attacker's dev server. To use Expo Go, add your exact dev
+  address (e.g. `exp://192.168.1.20:8081`) to `TRUSTED_ORIGINS` in your local backend config,
+  alongside `http://localhost:5173`. A development build that uses `address://` needs nothing extra.
 
 CORS is not configured, and a native app doesn't need it. Expo **web** would, because it runs on
 another origin. Keep Expo web out of scope unless it matters.

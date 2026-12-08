@@ -30,12 +30,22 @@ describe('trustedOriginsFor', () => {
 		).toEqual(['https://x.test', 'address://']);
 	});
 
-	it('trusts Expo Go (exp://) outside production only', () => {
+	// `exp://` would prefix-match any Expo Go host, including an attacker's, so it is never implied.
+	it.each(['development', 'test', 'production'])(
+		'never trusts bare Expo Go (exp://) in %s',
+		(APP_ENV) => {
+			const origins = trustedOriginsFor(env({ APP_ENV }), 'http://l.test', 'http://l.test');
+			expect(origins.some((value) => value.startsWith('exp://'))).toBe(false);
+		}
+	);
+
+	it('trusts an exact Expo Go dev address only when configured', () => {
 		expect(
-			trustedOriginsFor(env({ APP_ENV: 'development' }), 'http://l.test', 'http://l.test')
-		).toContain('exp://');
-		expect(
-			trustedOriginsFor(env({ APP_ENV: 'production' }), 'https://a.test', 'https://a.test')
-		).not.toContain('exp://');
+			trustedOriginsFor(
+				env({ APP_ENV: 'development', TRUSTED_ORIGINS: 'http://l.test,exp://192.168.1.20:8081' }),
+				'http://l.test',
+				'http://l.test'
+			)
+		).toEqual(['http://l.test', 'exp://192.168.1.20:8081', 'address://']);
 	});
 });

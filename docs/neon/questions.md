@@ -50,8 +50,10 @@ Asked: 2026-12-08 · Status: answered
   `1.6.23`, so the app should use `@better-auth/expo@1.6.23` and `better-auth@1.6.23` for
   `expoClient` too. The server plugin is registered in `create-auth.ts`.
 - **Scheme:** use `address://`. The backend always trusts it, in code (`trusted-origins.ts`), so it
-  doesn't depend on `TRUSTED_ORIGINS`. Expo Go's `exp://` is also trusted everywhere except
-  production. Checked on a local Worker: `expo-origin: address://` → 200, and `expo-origin: evil://`
+  doesn't depend on `TRUSTED_ORIGINS`. **Correction (2026-12-09): Expo Go's `exp://` is no
+  longer trusted automatically.** It prefix-matches any host, which was a session-leak risk. For
+  Expo Go, put your exact `exp://<lan-ip>:<port>` in `TRUSTED_ORIGINS` locally (see
+  `expo-client.md`), or use a development build with `address://`. Checked on a local Worker: `expo-origin: address://` → 200, and `expo-origin: evil://`
   → 403 `INVALID_ORIGIN`.
 - **Turnstile:** deferred, so don't build native Turnstile handling yet. Develop against a backend
   where `TURNSTILE_SECRET_KEY` is unset (local dev already is).
