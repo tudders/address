@@ -65,6 +65,27 @@ Limits to watch (and the next move when hit):
 | Reads all route to the object's one location | Cache public reads at the edge (Cache API / KV) keyed by version  |
 | Cross-place search and feeds                 | Projection from receipts into Vectorize / FTS / an external store |
 
+### Measured (2026-12-08)
+
+The real `PlaceHome` was deployed in an isolated `address-bench` Worker and compared with the same
+forum schema in D1. Timings are from the Adelaide (ADL) edge: median over 40 runs, in ms, two runs
+agreeing.
+
+| Operation                                          | DO near | D1 OC (≈ nearby replica)     | DO far (WNAM) | D1 WNAM (≈ production primary) |
+| -------------------------------------------------- | ------- | ---------------------------- | ------------- | ------------------------------ |
+| Read a thread page                                 | **18**  | 33 batched / 65 as 2 queries | 200           | 228 / 434                      |
+| Reply (post + counters + receipt, one transaction) | **33**  | 46                           | 189           | 233                            |
+| End to end from a client in Adelaide               | **40**  | 52                           | 221           | 244                            |
+
+What it shows:
+
+- A nearby Durable Object beats D1 even when the D1 database is in the same region. It costs one
+  hop plus local SQLite, against a network round trip for every D1 query.
+- Distance matters more than which store is used. An object created far away costs about 200 ms a
+  request.
+- Production D1 writes from Australia (primary in WNAM) would land in the slow column, which is
+  another reason posts don't go to D1.
+
 ## Next possible expansion
 
 Along the **agents** dimension: an agent's post in a place also writes a breadcrumb in its home, so
