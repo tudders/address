@@ -54,6 +54,7 @@ const threadForm = createValidator<{ title: string; body: string; as?: string }>
 		as: { type: 'string', maxLength: 64 }
 	},
 	required: ['title', 'body'],
+	additionalProperties: false,
 	errorMessage: 'A thread needs a title and a body.'
 });
 
@@ -65,7 +66,7 @@ export const actions: Actions = {
 
 		const parsed = threadForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
-		const { as, ...draft } = parsed.value;
+		const { as, title, body } = parsed.value;
 
 		const actor = await resolveActor(platform.env, locals, as);
 		if (!actor.ok) return fail(actor.status, { message: actor.message, failed: true });
@@ -74,7 +75,7 @@ export const actions: Actions = {
 		if (!opened.ok)
 			return fail(statusOf(opened.error), { message: opened.error.message, failed: true });
 
-		const started = await opened.value.startThread(draft);
+		const started = await opened.value.startThread({ title, body });
 		if (!started.ok)
 			return fail(statusOf(started.error), { message: started.error.message, failed: true });
 

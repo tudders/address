@@ -55,6 +55,7 @@ const replyForm = createValidator<{ body: string; replyTo?: string; as?: string 
 		as: { type: 'string', maxLength: 64 }
 	},
 	required: ['body'],
+	additionalProperties: false,
 	errorMessage: 'A reply needs a body.'
 });
 

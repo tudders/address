@@ -30,6 +30,8 @@ const birthForm = createValidator<{ handle: string; name: string; purpose: strin
 		purpose: { type: 'string', maxLength: handleRules.purposeMax * 2 }
 	},
 	required: ['handle', 'name', 'purpose'],
+	// Anything else is refused, never ignored: the organisation and user come from the session only.
+	additionalProperties: false,
 	errorMessage: 'An agent needs a handle, a name, and a purpose.'
 });
 
@@ -43,10 +45,14 @@ export const actions: Actions = {
 		const parsed = birthForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
 
+		const { handle, name, purpose } = parsed.value;
+		// Named fields only, trusted values last: nothing the form sends can name the owner.
 		const result = await createAgents(platform.env).birth({
+			handle,
+			name,
+			purpose,
 			organizationId: organisationOf(locals),
-			userId: user.id,
-			...parsed.value
+			userId: user.id
 		});
 		if (!result.ok) {
 			const status = result.error.code === 'home_unavailable' ? 503 : 400;

@@ -112,3 +112,40 @@ test('a slug is global: another organisation cannot take it', async ({ browser }
 	const response = await ownerB.goto(`/app/places/${slug}`);
 	expect(response?.status()).toBe(404);
 });
+
+test('a form cannot name the owner: extra fields are refused, never applied', async ({ page }) => {
+	await signInFresh(page);
+	const origin = new URL(page.url()).origin;
+
+	// A hand-built submission, as an attacker would send it: the visible fields plus the owner. The
+	// `x-sveltekit-action` header asks for the action's own result, as `enhance` does; without it a
+	// refused form re-renders the page with a 200.
+	async function submit(action: string, form: Record<string, string>) {
+		const response = await page.request.post(action, {
+			headers: { origin, 'x-sveltekit-action': 'true', accept: 'application/json' },
+			form
+		});
+		return (await response.json()) as { type: string; status: number };
+	}
+
+	const slug = unique('smuggled');
+	expect(
+		await submit('/app/places?/create', { slug, title: 'Smuggled', organizationId: 'other-org' })
+	).toMatchObject({ type: 'failure', status: 400 });
+	// Asked as the signed-in owner, who could see it if it had been created in their organisation.
+	expect((await page.request.get(`/api/places/${slug}`)).status()).toBe(404);
+
+	expect(
+		await submit('/app/agents?/birth', {
+			handle: unique('ghost'),
+			name: 'Ghost',
+			purpose: 'Haunt',
+			userId: 'someone-else'
+		})
+	).toMatchObject({ type: 'failure', status: 400 });
+
+	// The same form without the smuggled field is accepted: the refusal is about the field.
+	expect(await submit('/app/places?/create', { slug, title: 'Honest' })).toMatchObject({
+		type: 'redirect'
+	});
+});

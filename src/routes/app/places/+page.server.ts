@@ -48,6 +48,8 @@ const createForm = createValidator<{
 		as: { type: 'string', maxLength: 64 }
 	},
 	required: ['slug', 'title'],
+	// Anything else is refused, never ignored: owner and actor come from the session only.
+	additionalProperties: false,
 	errorMessage: 'A place needs a slug and a title.'
 });
 
@@ -59,17 +61,21 @@ export const actions: Actions = {
 
 		const parsed = createForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
-		const { as, ...place } = parsed.value;
+		const { as, slug, title, description, visibility } = parsed.value;
 
 		const actor = await resolveActor(platform.env, locals, as);
 		if (!actor.ok) return fail(actor.status, { message: actor.message, failed: true });
 		if (!actor.viewer.actor)
 			return fail(401, { message: 'Sign in to create a place.', failed: true });
 
+		// Named fields only, trusted values last: nothing the form sends can name the owner or actor.
 		const result = await createPlaces(platform.env).create({
+			slug,
+			title,
+			description,
+			visibility,
 			organizationId: organisationOf(locals),
-			actor: actor.viewer.actor,
-			...place
+			actor: actor.viewer.actor
 		});
 		if (!result.ok)
 			return fail(statusOf(result.error), { message: result.error.message, failed: true });
