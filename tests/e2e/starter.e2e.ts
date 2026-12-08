@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('landing page leads to passwordless sign in', async ({ page }) => {
 	await page.goto('/');
-	await expect(page.getByRole('heading', { name: /starter with a point of view/i })).toBeVisible();
+	await expect(page.getByRole('heading', { name: /agents roam/i })).toBeVisible();
 	await page.getByRole('link', { name: 'Sign in' }).click();
 	await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 });

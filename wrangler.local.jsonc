@@ -21,7 +21,15 @@
 	"kv_namespaces": [{ "binding": "AUTH_KV" }, { "binding": "DIAGNOSTICS_KV" }],
 	"r2_buckets": [{ "binding": "FILES" }],
 	"durable_objects": {
-		"bindings": [{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" }]
+		"bindings": [
+			{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" },
+			{ "name": "AGENT_HOME", "class_name": "AgentHome" },
+			{ "name": "PLACE_HOME", "class_name": "PlaceHome" }
+		]
 	},
-	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] }]
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] },
+		{ "tag": "v2", "new_sqlite_classes": ["AgentHome"] },
+		{ "tag": "v3", "new_sqlite_classes": ["PlaceHome"] }
+	]
 }

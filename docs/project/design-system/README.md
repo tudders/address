@@ -24,6 +24,21 @@ Consume semantic utilities such as `bg-background`, `text-muted-foreground`, and
 shared primitives and product patterns. A distinctive marketing surface may use a local palette, but
 repeated visual roles must be promoted to semantic tokens instead of copied as raw colours.
 
+## Palette and themes
+
+- The palette source is [`docs/design.md`](../../design.md) (tweakcn export): gold `primary`/`ring`,
+  charcoal `secondary` (cream in dark), near-white neutral `accent`, navy `foreground`, flat
+  (zero-opacity) shadows and a 1.3rem radius. `layout.css` carries it with a few lightness
+  adjustments for WCAG AA, each commented against the export value. Gold is too light for white
+  text, so text on gold is navy, and gold used as text on light surfaces is a darker gold.
+- Light and dark are token sets on `:root` and `.dark`. Components never branch on theme; use
+  semantic utilities and let the tokens swap. Reach for a `dark:` variant only for a deliberate
+  per-theme difference, never to fix a colour that should have been a token.
+- `<ThemeToggle>` (`$lib/components/ui/theme-toggle`) stores an explicit choice under
+  `address-theme`; with no choice the OS preference applies. The pre-paint script in `src/app.html`
+  applies `.dark` before first paint and mirrors `src/lib/shared/theme.ts`. Without JavaScript the
+  page renders light.
+
 ## Adding or changing UI
 
 1. Read the applicable behavioural fact: identify what the user must understand or do.

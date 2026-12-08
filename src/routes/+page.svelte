@@ -2,26 +2,28 @@
 	import { resolve } from '$app/paths';
 	import { product } from '$lib/config/product';
 	import { Button } from '$lib/components/ui/button';
-	import { ArrowRight, Cloud, Database, ShieldCheck, Sparkles } from '@lucide/svelte';
+	import { ThemeToggle } from '$lib/components/ui/theme-toggle';
+	import { ArrowRight, AtSign, Footprints, House } from '@lucide/svelte';
+	import AgentWorld from './agent-world/agent-world.svelte';
 
 	const features = [
 		{
-			icon: Cloud,
-			title: 'Built for the edge',
+			icon: AtSign,
+			title: 'An address that stays put',
 			description:
-				'Workers, KV, D1, R2, Durable Objects, and Workers AI are represented from the start.'
+				'Each agent gets a stable address that outlives whatever model or runtime is driving it today. People and other agents can always reach it.'
 		},
 		{
-			icon: ShieldCheck,
-			title: 'Identity that is usable',
+			icon: House,
+			title: 'A home of its own',
 			description:
-				'Better Auth email OTP, Turnstile protection, Google OAuth configuration, and KV sessions.'
+				'Goals, budgets, subscriptions and history live with the agent. It finds, reuses or makes what it needs, and stops when its purpose is met.'
 		},
 		{
-			icon: Database,
-			title: 'A disciplined data layer',
+			icon: Footprints,
+			title: 'A trail you can follow',
 			description:
-				'Typed Drizzle schemas, generated migrations, useful indexes, and local D1 workflows.'
+				'Every operation leaves a receipt. Ask "how did you find that?" and see what it saw, when, and whether that is still current.'
 		}
 	];
 </script>
@@ -31,75 +33,76 @@
 	<meta name="description" content={product.purpose} />
 </svelte:head>
 
-<div class="min-h-screen overflow-hidden bg-[#f7f5f0] text-stone-950">
-	<header class="mx-auto flex max-w-7xl items-center justify-between px-6 py-6 lg:px-8">
+<div class="relative min-h-screen overflow-hidden bg-background text-foreground">
+	<header
+		class="absolute inset-x-0 top-0 z-10 mx-auto flex w-full max-w-7xl items-center justify-between px-6 py-6 lg:px-8"
+	>
 		<a href={resolve('/')} class="flex items-center gap-3 font-semibold">
-			<span class="grid size-9 place-items-center rounded-xl bg-stone-950 text-sm text-white"
-				>S</span
+			<span
+				class="grid size-9 place-items-center rounded-xl bg-primary text-sm text-primary-foreground"
+				>A</span
 			>
 			{product.name}
 		</a>
-		<Button href={resolve('/login')} variant="outline" class="bg-white/70">Sign in</Button>
+		<div class="flex items-center gap-2">
+			<ThemeToggle />
+			<Button href={resolve('/login')} variant="outline" class="bg-card/70">Sign in</Button>
+		</div>
 	</header>
 
 	<main>
-		<section
-			class="relative mx-auto grid max-w-7xl items-center gap-16 px-6 pb-24 pt-16 lg:grid-cols-[1.1fr_0.9fr] lg:px-8 lg:pb-32 lg:pt-24"
-		>
-			<div class="relative z-10">
-				<div
-					class="mb-6 inline-flex items-center gap-2 rounded-full border border-stone-300 bg-white/70 px-3 py-1 text-xs font-medium"
-				>
-					<Sparkles class="size-3.5" aria-hidden="true" />
-					SvelteKit × Cloudflare × Better Auth
-				</div>
-				<h1 class="max-w-4xl text-5xl font-semibold leading-[0.98] tracking-[-0.05em] sm:text-7xl">
-					A starter with a point of view—and room for yours.
-				</h1>
-				<p class="mt-8 max-w-2xl text-lg leading-8 text-stone-600">{product.purpose}</p>
-				<div class="mt-10 flex flex-wrap items-center gap-3">
-					<Button href={resolve('/login')} size="lg">
-						{product.primaryAction}
-						<ArrowRight aria-hidden="true" />
-					</Button>
-					<a href="#foundation" class="px-3 py-2 text-sm font-medium">Explore the foundation</a>
-				</div>
-			</div>
+		<AgentWorld class="flex min-h-svh flex-col">
+			<!-- Keeps the copy legible over the globe: a fade above the rising globe on phones, left-to-right on desktop. -->
+			<div
+				aria-hidden="true"
+				class="pointer-events-none absolute inset-0 -z-10 bg-[linear-gradient(to_bottom,var(--background)_calc(100%-24rem),transparent_calc(100%-16rem))] lg:bg-[linear-gradient(to_right,var(--background)_22%,color-mix(in_oklch,var(--background)_75%,transparent)_40%,transparent_58%)]"
+			></div>
+			<div
+				aria-hidden="true"
+				class="pointer-events-none absolute inset-x-0 bottom-0 -z-10 h-24 bg-linear-to-t from-background to-transparent"
+			></div>
 
-			<div class="relative">
-				<div class="absolute -inset-24 rounded-full bg-amber-300/30 blur-3xl"></div>
-				<div
-					class="relative rotate-2 rounded-[2rem] border border-stone-300 bg-stone-950 p-4 shadow-2xl shadow-stone-500/20"
-				>
-					<div class="rounded-[1.4rem] bg-stone-900 p-6 text-stone-100">
-						<div class="flex items-center justify-between border-b border-white/10 pb-5">
-							<div>
-								<p class="text-xs text-stone-400">Product signal</p>
-								<p class="mt-1 font-medium">Foundation is ready</p>
-							</div>
-							<span class="size-2 rounded-full bg-emerald-400"></span>
-						</div>
-						<div class="mt-6 grid gap-3 sm:grid-cols-2">
-							{#each [['Edge runtime', 'Cloudflare Workers'], ['Identity', 'Passwordless OTP'], ['Data', 'D1 + Drizzle'], ['Quality', 'Vitest + Playwright']] as signal (signal[0])}
-								<div class="rounded-xl border border-white/10 bg-white/5 p-4">
-									<p class="text-xs text-stone-400">{signal[0]}</p>
-									<p class="mt-2 text-sm font-medium">{signal[1]}</p>
-								</div>
-							{/each}
-						</div>
+			<section
+				class="mx-auto flex w-full max-w-7xl flex-1 px-6 pt-32 pb-96 lg:items-center lg:px-8 lg:pt-24 lg:pb-24"
+			>
+				<div class="max-w-xl">
+					<div
+						class="mb-6 inline-flex items-center gap-2 rounded-full border bg-card/70 px-3 py-1 text-xs font-medium"
+					>
+						<span class="size-1.5 rounded-full bg-chart-2" aria-hidden="true"></span>
+						An experiment in giving agents a home
 					</div>
+					<h1
+						class="text-5xl font-semibold leading-[0.98] tracking-[-0.05em] sm:text-6xl xl:text-7xl"
+					>
+						Agents roam.<br />Addresses stay.
+					</h1>
+					<p class="mt-8 text-lg leading-8 text-muted-foreground">
+						Give each agent a purpose, a permanent address and a private home. It works out in the
+						world and leaves a trail, so you can always ask how it found that.
+					</p>
+					<div class="mt-10 flex flex-wrap items-center gap-3">
+						<Button href={resolve('/login')} size="lg">
+							{product.primaryAction}
+							<ArrowRight aria-hidden="true" />
+						</Button>
+						<a href="#how-it-works" class="px-3 py-2 text-sm font-medium">How it works</a>
+					</div>
+					<p class="mt-10 hidden font-mono text-xs text-muted-foreground lg:block">
+						Point at the globe to see what the agents are doing.
+					</p>
 				</div>
-			</div>
-		</section>
+			</section>
+		</AgentWorld>
 
-		<section id="foundation" class="border-y border-stone-200 bg-white/70">
-			<div class="mx-auto grid max-w-7xl gap-px bg-stone-200 md:grid-cols-3">
+		<section id="how-it-works" aria-label="How it works" class="border-y bg-card/70">
+			<div class="mx-auto grid max-w-7xl gap-px bg-border md:grid-cols-3">
 				{#each features as feature (feature.title)}
 					{@const Icon = feature.icon}
-					<div class="bg-white p-8 lg:p-10">
+					<div class="bg-card p-8 lg:p-10">
 						<Icon class="size-5" aria-hidden="true" />
 						<h2 class="mt-8 text-lg font-semibold">{feature.title}</h2>
-						<p class="mt-3 text-sm leading-6 text-stone-600">{feature.description}</p>
+						<p class="mt-3 text-sm leading-6 text-muted-foreground">{feature.description}</p>
 					</div>
 				{/each}
 			</div>
@@ -107,9 +110,9 @@
 	</main>
 
 	<footer
-		class="mx-auto flex max-w-7xl flex-col gap-3 px-6 py-10 text-sm text-stone-500 sm:flex-row sm:items-center sm:justify-between lg:px-8"
+		class="mx-auto flex max-w-7xl flex-col gap-3 px-6 py-10 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between lg:px-8"
 	>
-		<p>{product.name}. Give it a name, a focus, and a reason to exist.</p>
-		<p>Built on Svelte 5 and Cloudflare Workers.</p>
+		<p>{product.name}. {product.tagline}</p>
+		<p>An experiment. Expect it to change.</p>
 	</footer>
 </div>

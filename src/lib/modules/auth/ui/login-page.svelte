@@ -2,6 +2,7 @@
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { Button } from '$lib/components/ui/button';
+	import { ThemeToggle } from '$lib/components/ui/theme-toggle';
 	import { Card, CardContent, CardDescription, CardHeader } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
@@ -69,7 +70,8 @@
 	}
 </script>
 
-<div class="grid min-h-screen lg:grid-cols-[0.9fr_1.1fr]">
+<div class="relative grid min-h-screen lg:grid-cols-[0.9fr_1.1fr]">
+	<ThemeToggle class="absolute top-4 right-4 z-10 lg:right-auto lg:left-4" />
 	<div class="flex min-h-screen items-center justify-center p-6 sm:p-10">
 		<div class="w-full max-w-md">
 			<a
@@ -155,18 +157,18 @@
 		</div>
 	</div>
 	<div
-		class="relative hidden overflow-hidden bg-stone-950 p-12 text-white lg:flex lg:flex-col lg:justify-between"
+		class="relative hidden overflow-hidden bg-secondary p-12 text-secondary-foreground lg:flex lg:flex-col lg:justify-between"
 	>
 		<div
-			class="absolute inset-0 bg-[radial-gradient(circle_at_75%_20%,rgba(251,191,36,0.25),transparent_30%)]"
+			class="absolute inset-0 bg-[radial-gradient(circle_at_75%_20%,color-mix(in_oklch,var(--primary)_35%,transparent),transparent_35%)]"
 		></div>
 		<p class="relative text-sm font-medium">{product.name}</p>
 		<div class="relative max-w-xl">
-			<ShieldCheck class="mb-8 size-10 text-amber-300" aria-hidden="true" />
+			<ShieldCheck class="mb-8 size-10 text-primary" aria-hidden="true" />
 			<blockquote class="text-4xl font-medium leading-tight tracking-tight">
 				Passwordless by design. Fast at the edge. Ready for the product decisions that matter.
 			</blockquote>
-			<p class="mt-8 text-sm text-stone-400">
+			<p class="mt-8 text-sm text-secondary-foreground/80">
 				Email OTP · Turnstile · KV sessions · D1 persistence
 			</p>
 		</div>

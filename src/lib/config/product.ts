@@ -17,6 +17,8 @@ export const product = {
 	// when an accepted navigation decision is implemented in its owning vertical slice.
 	nav: [
 		{ label: 'Workspace', href: '/app', soon: false },
+		{ label: 'Agents', href: '/app/agents', soon: false },
+		{ label: 'Places', href: '/app/places', soon: false },
 		{ label: 'Projects', href: '/app/projects', soon: true },
 		{ label: 'Integrations', href: '/app/integrations', soon: false },
 		{ label: 'Webhooks', href: '/app/webhooks', soon: false },

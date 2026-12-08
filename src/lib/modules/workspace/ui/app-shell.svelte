@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { Button } from '$lib/components/ui/button';
+	import { ThemeToggle } from '$lib/components/ui/theme-toggle';
 	import { product } from '$lib/config/product';
 	import { authClient } from '$lib/modules/auth/client';
 	import { Home, LogOut, Menu, X } from '@lucide/svelte';
@@ -46,12 +47,12 @@
 	{/if}
 	<aside
 		class:translate-x-0={mobileOpen}
-		class="fixed inset-y-0 left-0 z-40 flex w-72 -translate-x-full flex-col border-r bg-sidebar p-4 transition-transform lg:translate-x-0"
+		class="fixed inset-y-0 left-0 z-40 flex w-72 -translate-x-full flex-col border-r border-sidebar-border bg-sidebar p-4 transition-transform lg:translate-x-0"
 	>
 		<div class="flex h-12 items-center justify-between px-2">
 			<a href={resolve('/app')} class="flex items-center gap-2 font-semibold">
 				<span class="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground"
-					>S</span
+					>A</span
 				>
 				{product.name}
 			</a>
@@ -95,6 +96,7 @@
 			>
 				{initials || 'SC'}
 			</div>
+			<ThemeToggle />
 			<Button variant="ghost" size="icon" loading={signingOut} onclick={signOut}>
 				{#if !signingOut}<LogOut aria-hidden="true" />{/if}
 				<span class="sr-only">Sign out</span>

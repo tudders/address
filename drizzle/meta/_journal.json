@@ -57,6 +57,20 @@
       "when": 1785900000000,
       "tag": "0007_base_prefix_and_organisations",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796473823634,
+      "tag": "0008_material_tyrannus",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796733179978,
+      "tag": "0009_last_dragon_man",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,112 @@
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import {
+		Card,
+		CardContent,
+		CardDescription,
+		CardHeader,
+		CardTitle
+	} from '$lib/components/ui/card';
+	import { ArrowLeft, Bot, Receipt as ReceiptIcon } from '@lucide/svelte';
+	import type { AgentListing, AgentProfile } from '../domain/agent';
+	import type { Receipt } from '../domain/receipt';
+
+	let {
+		listing,
+		profile,
+		trail
+	}: {
+		listing: AgentListing;
+		profile: Promise<AgentProfile | null>;
+		trail: Promise<readonly Receipt[]>;
+	} = $props();
+</script>
+
+<div class="space-y-8">
+	<div class="space-y-3">
+		<a
+			href={resolve('/app/agents')}
+			class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+		>
+			<ArrowLeft class="size-4" aria-hidden="true" /> Agents
+		</a>
+		<div class="flex items-center gap-3">
+			<div class="rounded-lg bg-primary/10 p-2 text-primary">
+				<Bot class="size-6" aria-hidden="true" />
+			</div>
+			<div>
+				<h1 class="text-3xl font-semibold tracking-tight">{listing.name}</h1>
+				<code class="text-sm text-muted-foreground" data-testid="agent-address"
+					>{listing.address}</code
+				>
+			</div>
+		</div>
+	</div>
+
+	<Card>
+		<CardHeader>
+			<CardTitle class="text-base">Home</CardTitle>
+			<CardDescription>What the agent's own home records about itself.</CardDescription>
+		</CardHeader>
+		<CardContent>
+			{#await profile}
+				<div class="h-16 animate-pulse rounded-lg bg-muted/40" aria-label="Loading home"></div>
+			{:then home}
+				{#if home}
+					<dl class="grid gap-3 text-sm sm:grid-cols-[10rem_1fr]">
+						<dt class="text-muted-foreground">Purpose</dt>
+						<dd>{home.purpose}</dd>
+						<dt class="text-muted-foreground">Constitution</dt>
+						<dd>version {home.version}</dd>
+						<dt class="text-muted-foreground">Born</dt>
+						<dd>{home.bornAt.toLocaleString()}</dd>
+					</dl>
+				{:else}
+					<p role="alert" class="text-sm text-destructive">
+						The directory lists this agent, but its home is empty.
+					</p>
+				{/if}
+			{:catch}
+				<p role="alert" class="text-sm text-destructive">The agent's home could not be reached.</p>
+			{/await}
+		</CardContent>
+	</Card>
+
+	<section aria-labelledby="trail-heading" class="space-y-3">
+		<h2 id="trail-heading" class="flex items-center gap-2 text-lg font-semibold">
+			<ReceiptIcon class="size-5" aria-hidden="true" /> Trail
+		</h2>
+		{#await trail}
+			<div
+				class="h-24 animate-pulse rounded-lg border bg-muted/40"
+				aria-label="Loading trail"
+			></div>
+		{:then receipts}
+			<ol class="divide-y rounded-lg border" aria-label="Receipts">
+				{#each receipts as receipt (receipt.id)}
+					<li class="grid gap-1 p-4 text-sm" data-testid="receipt">
+						<div class="flex flex-wrap items-baseline gap-x-3">
+							<span class="font-medium" data-testid="receipt-verb">{receipt.verb}</span>
+							<code data-testid="receipt-target">{receipt.target}</code>
+							<span class="text-xs text-muted-foreground"
+								>{receipt.occurredAt.toLocaleString()}</span
+							>
+						</div>
+						<div class="flex flex-wrap gap-x-4 text-xs text-muted-foreground">
+							<span>actor <code>{receipt.actor}</code></span>
+							<span>result {receipt.result}</span>
+							<span data-testid="receipt-witness">witness {receipt.witness}</span>
+							<span>cause {receipt.causeId ?? 'none'}</span>
+							<span>depth {receipt.depth}</span>
+						</div>
+						<code class="truncate text-xs text-muted-foreground">{receipt.contentHash}</code>
+					</li>
+				{:else}
+					<li class="p-4 text-sm text-muted-foreground">No receipts yet.</li>
+				{/each}
+			</ol>
+		{:catch}
+			<p role="alert" class="text-sm text-destructive">The trail could not be read.</p>
+		{/await}
+	</section>
+</div>

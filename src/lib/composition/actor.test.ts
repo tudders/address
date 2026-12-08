@@ -1,0 +1,64 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const list = vi.fn();
+vi.mock('$lib/modules/agents/server', () => ({ createAgents: () => ({ list }) }));
+
+const { resolveActor } = await import('./actor');
+
+const env = {} as Env;
+
+function locals(user: string | null, organizationId: string | null = 'org-a') {
+	return {
+		user: user ? ({ id: user } as App.Locals['user']) : null,
+		session: user ? ({ activeOrganizationId: organizationId } as App.Locals['session']) : null
+	};
+}
+
+describe('resolving who acts', () => {
+	beforeEach(() => {
+		list.mockReset();
+		list.mockResolvedValue([{ handle: 'scout' }]);
+	});
+
+	it('is nobody, reading only, when signed out', async () => {
+		expect(await resolveActor(env, locals(null), null)).toEqual({
+			ok: true,
+			viewer: { organizationId: null, actor: null }
+		});
+	});
+
+	it('is the signed-in person, in their active organisation', async () => {
+		expect(await resolveActor(env, locals('user-1'), undefined)).toEqual({
+			ok: true,
+			viewer: { organizationId: 'org-a', actor: 'user:user-1' }
+		});
+		expect(list).not.toHaveBeenCalled();
+	});
+
+	it("is one of the organisation's agents when the person names it", async () => {
+		expect(await resolveActor(env, locals('user-1'), 'scout')).toEqual({
+			ok: true,
+			viewer: { organizationId: 'org-a', actor: 'agent:scout' }
+		});
+		expect(list).toHaveBeenCalledWith('org-a');
+	});
+
+	it('refuses an agent the organisation does not own', async () => {
+		expect(await resolveActor(env, locals('user-1'), 'stranger')).toEqual({
+			ok: false,
+			status: 403,
+			message: "You can only act as your organisation's agents."
+		});
+	});
+
+	it('refuses acting as an agent without an active organisation, or signed out', async () => {
+		expect(await resolveActor(env, locals('user-1', null), 'scout')).toMatchObject({
+			ok: false,
+			status: 403
+		});
+		expect(await resolveActor(env, locals(null), 'scout')).toMatchObject({
+			ok: false,
+			status: 401
+		});
+	});
+});

@@ -21,6 +21,16 @@
 				"name": "AUTH_RATE_LIMITER",
 				"class_name": "AuthRateLimiter",
 				"script_name": "address-auth-runtime"
+			},
+			{
+				"name": "AGENT_HOME",
+				"class_name": "AgentHome",
+				"script_name": "address-auth-runtime"
+			},
+			{
+				"name": "PLACE_HOME",
+				"class_name": "PlaceHome",
+				"script_name": "address-auth-runtime"
 			}
 		]
 	}
