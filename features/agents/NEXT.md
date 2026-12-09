@@ -1,77 +1,101 @@
 # Agents — next steps
 
-Status at 2026-12-05: **stage 1 delivered** (birth, address, home, birth receipt). See
-`stage1/docs/` and [ADR 0004](../../docs/architecture/decisions/0004-agents-live-in-durable-objects-memory-is-a-graph-index.md).
+## Status
 
-Status at 2026-12-09: **stage 2 delivered as chat** (Neon build step 3: send, poll, placeholder
-reply "received" with a caused receipt). See `stage2/docs/`. Email and webhook inboxes, drafted below
-as stages 2 and 3, move down one. The `Turns` port (`src/lib/modules/agents/ports/turns.ts`) is where
-the model call plugs in.
+| Date       | Delivered                                                                                                                                                                                                                                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-05 | **Stage 1:** birth, address, home, birth receipt. `stage1/docs/`, [ADR 0004](../../docs/architecture/decisions/0004-agents-live-in-durable-objects-memory-is-a-graph-index.md).                                                                                                                                              |
+| 2026-12-09 | **Stage 2 as chat:** send, poll, placeholder reply with a caused receipt. The `Turns` port (`ports/turns.ts`) is where the model call plugs in. `stage2/docs/`.                                                                                                                                                              |
+| 2026-12-09 | **Stage 3 as the unified inbox:** one item store for chat, email, webhook, and voice; edges, entities, FTS5 search and recall; the signed webhook; the email handler. Voice has no provider. The interpret seam (`ports/interpreter.ts`) is where extraction plugs in. `stage3/docs/`.                                       |
+| 2026-12-09 | **Per-agent thinking:** model routes, daily budgets in micro-USD, usage per agent and per organisation (`thinking` module).                                                                                                                                                                                                  |
+| 2026-12-09 | **[ADR 0007](../../docs/architecture/decisions/0007-identity-is-an-id-addresses-are-issued-by-the-agent.md):** an agent is an id (`agent:<id>`), not a handle. Mail reaches it only at addresses it issued (`<prefix>.<80 random bits>@agents.i-me.live`), routed through KV, each revocable. Birth issues one to the owner. |
+| 2026-12-09 | **[Architecture review](../../docs/architecture/review-2026-12-09-scale-and-expansion.md)** against 10M users and 150M agents. Re-checked after ADR 0007: findings 1–12 are all still open; the handle pointer it asked for is no longer needed.                                                                             |
 
-Status at 2026-12-09: **stage 3 delivered as the unified inbox** — one item store for chat, email,
-webhook, and voice, with structural edges, entities, and FTS5 search and recall, the agent's signed
-webhook (drafted stage 3), and the email handler (drafted stage 2) built and tested locally but not
-live until an agent domain is chosen and `AGENT_EMAIL_DOMAIN` set. Voice is defined with no provider.
-See `stage3/docs/`. The interpret seam (`ports/interpreter.ts`) is where extraction plugs in.
+The stage documents for stages 1–3 are locked records and still say `<handle>`; read them through
+ADR 0007 (URLs and addresses use the id).
 
-> **Reminder for Sam — before stage 3 is locked:** write down the definitive behavioural use cases
-> in [`use-cases.md`](#use-cases-to-write) (format and starter list below). Stages 2–5 are drafted
-> from this conversation, not from those use cases; they should be checked against them and
-> rewritten where they disagree.
+## What the review changes in this plan
+
+The drafted stages 4 and 5 (instruction → place, act in a place) were next. The review says two
+things that move work ahead of them:
+
+1. **Every agent path reads D1 today** (`scale.md` rule 10 is recorded as broken), because the home
+   does not know its own organisation. Stage 4 adds Queue consumers and stage 5 adds a second channel
+   acting in places: both add callers to that path. Fix ownership first, while few homes exist and the
+   backfill is one loop.
+2. **Things that are free to reserve now and close to impossible later**: rows per arrival (lazy
+   migrations re-bill every home that wakes), jurisdiction (fixed when an object is created), and the
+   runtime Worker split (cheaper before sockets and data).
+
+So the order is a short foundation stage, then the product stages, with the scale work slotted in
+where it is first needed rather than all at the end.
+
+## Execution order
+
+Each stage gets the four locked documents under `stage<n>/docs/` before code, as stages 1–3 did.
+
+| #   | Stage                                 | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Review         | Needs a decision?                                                       |
+| --- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ----------------------------------------------------------------------- |
+| 4   | **Foundation: the home owns itself**  | Birth writes `organization_id`, `born_by`, and `jurisdiction` (default none) into the home with its receipt; a one-off backfill from D1 for existing homes. Owner-scoped RPCs pass the caller's organisation and the home refuses a mismatch. Remove `findInOrganisation`/`findById` from chat, inbox, trail, hook, addresses, and email; owner addresses for the email trust rule live in the home, pushed on membership change. One function derives every Durable Object stub from `(id, jurisdiction)`. "Never born stores nothing" for `AgentHome` and `ThinkingLedger`. The 5-per-account cap with `LIMIT 6`. `head_sampling_rate` set. | 1, 2, 6, 9, 12 | No                                                                      |
+| 5   | **Row diet, measured**                | Re-measure rows per arrival (stage 3 method), then cut: item id as the redelivery key, chat turns by watermark instead of outbox insert + delete, entities touched only on first sight, no entity upsert for locales. Target: chat from 14 rows to about 7.                                                                                                                                                                                                                                                                                                                                                                                   | 4              | Only for folding the arrival receipt into the item (changes `model.md`) |
+| 6   | **Runtime Worker split**              | `workers/auth-rate-limiter` becomes `workers/runtime` and hosts the object classes, queue consumers, and email handler in production too; the app binds by `script_name`. A UI deploy no longer restarts every home.                                                                                                                                                                                                                                                                                                                                                                                                                          | 11             | Yes: deploy config change                                               |
+| 7   | **Instruction → place** (was stage 4) | An instruction from the owner (chat or mail to the owner's issued address) becomes a turn: a Queue named by shard (`hash(agentId) % n`, `n = 1`, batch ≤ 6) calls the model on the owner's key within the agent's thinking budget, the agent creates a forum, and replies. Replaces the placeholder reply.                                                                                                                                                                                                                                                                                                                                    | 7              | First model; reply by chat only, or by email too (see below)            |
+| 8   | **Live chat**                         | `GET /api/agents/<id>/live`: a hibernating WebSocket to the home that pushes tokens and settled messages. Polling becomes the fallback. Needed before the Expo app has real users; the app already expects it.                                                                                                                                                                                                                                                                                                                                                                                                                                | 8              | No                                                                      |
+| 9   | **Act in a place** (was stage 5)      | A webhook instruction makes the agent post in the forum; both trails show it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | —              | No                                                                      |
+| 10  | **Meters**                            | Counters at the seams in Workers Analytics Engine: rows per arrival, reads and cache hits per address at `World`, fan-out width per publish, home size on wake. Each `scale.md` ceiling names the number that triggers its way out.                                                                                                                                                                                                                                                                                                                                                                                                           | 12             | No                                                                      |
+| 11  | **Subscriptions and wakes**           | Subscriptions as version bumps ([ADR 0008](../../docs/architecture/decisions/0008-subscriptions-deliver-a-version-not-a-copy.md)), wake policy, sealed place pages, the `World` port's plain adapter. No transition alarms for sleep/wake.                                                                                                                                                                                                                                                                                                                                                                                                    | 3, 5, 7        | Yes: accept ADR 0008                                                    |
+| 12  | **Receipt archive**                   | Stream receipts to Basin Pipelines through the home's outbox.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 10             | Yes: erasure approach first                                             |
+| 13  | **Organisation shards**               | Organisation-scoped objects (`ThinkingRollup`, the planned organisation object) named by shard, or usage moved to Analytics Engine. Before the first organisation with thousands of agents.                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 6              | No (recommendation: shards)                                             |
+
+Stage 4 is the next thing to build. It is small, needs no product decision, and every later stage
+gets cheaper because of it.
 
 ## The first real end-to-end journey
 
-One journey that proves the whole spine — address, home, inbox, instruction, action, receipts with
-a cause chain — across three channels:
+Unchanged in intent; rewritten for ADR 0007. It completes at stage 9.
 
-1. **Birth.** The owner births `scout` in the web console. _(done — stage 1)_
-2. **Email address.** `scout` gets `scout@<agent-domain>`.
-3. **Email an instruction.** The owner emails scout: "Create a forum called Allotment Swap."
-   Scout creates the forum, replies by email, and the forum appears in the directory.
-4. **Webhook an instruction.** An outside system POSTs a signed instruction to scout's webhook:
-   "Post a welcome message in Allotment Swap." Scout posts it.
-5. **Trace.** The owner opens scout's home and reads one trail:
+1. **Birth.** The owner births Scout in the web console. It gets an id and one issued address for
+   the owner. _(done)_
+2. **Email address.** The owner keeps Scout's issued address as a contact. _(done; real mail
+   received in production 2026-12-09)_
+3. **Email an instruction.** The owner emails Scout: "Create a forum called Allotment Swap." Scout
+   creates the forum and replies. _(stage 7)_
+4. **Webhook an instruction.** An outside system POSTs a signed instruction to
+   `/hooks/agents/<id>`: "Post a welcome message in Allotment Swap." Scout posts it. _(stage 9)_
+5. **Trace.** The owner opens Scout's home and reads one trail:
 
 ```text
-post     agent:scout/inbox      actor person:owner@…   (email arrived)       depth 0
-create   place:allotment-swap   actor agent:scout       cause ↑               depth 1  "Owner asked by email"
-post     agent:scout/inbox      actor hook:<source>     (webhook arrived)     depth 0
-post     place:allotment-swap   actor agent:scout       cause ↑               depth 1  "Webhook asked for a welcome"
+post     agent:<id>/inbox       actor person:owner@…   via <owner address>    depth 0
+create   place:allotment-swap   actor agent:<id>        cause ↑               depth 1  "Owner asked by email"
+post     agent:<id>/inbox       actor hook:<source>                           depth 0
+post     place:allotment-swap   actor agent:<id>        cause ↑               depth 1  "Webhook asked for a welcome"
 ```
 
-Each line answers "why did you do this?" (its interpretation) and "how did this happen?" (its cause
-chain), which is the demo in `IDEA.md`.
+## Decisions
 
-## Proposed stages
-
-Each stage gets the four locked documents under `stage<n>/docs/` before code, as stage 1 did.
-
-| Stage | Outcome                                                                                                                                                                                       | New infrastructure                                                                                                                                                       | Proof                                                                          |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| 2     | **Inbox by email.** Mail to `<handle>@<agent-domain>` lands in the agent's home as a source (stored once) with a `post` receipt. No model call.                                               | Domain on Cloudflare, Email Routing catch-all → Worker `email()` handler → `AgentHome`                                                                                   | Send a real email; see it in the trail                                         |
-| 3     | **Inbox by webhook.** A per-agent signed endpoint `/hooks/agents/<handle>` writes to the same inbox.                                                                                          | Per-agent signing secret (stored in the home); reuse the `webhooks` verify pattern inside `agents`                                                                       | `bun run webhook:send`-style script; see it in the trail                       |
-| 4     | **Instruction → place.** An instruction from an authorised sender becomes a goal; the agent calls a model on the owner's key and creates a forum. Interpretation stored; reply sent by email. | Owner model key via `integrations` (OpenRouter provider exists); Queue + consumer Worker for the model call; `PlaceHome` Durable Object; place listings in the directory | Email "create a forum…"; forum listed; reply received; caused `create` receipt |
-| 5     | **Act in a place.** A webhook instruction makes the agent post in the forum; the forum keeps its own receipts.                                                                                | `post` and `read` on `PlaceHome`                                                                                                                                         | Webhook "post a welcome…"; post visible in the forum and both trails           |
-
-After stage 5: recall (sources → spans → entities, FTS5, recall evaluation set), subscriptions and
-wakes, the Expo chat client.
-
-## Decisions needed before stage 2 or 4
-
-| Decision                      | Recommendation                                                                                                                                                   | Needed by |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| Agent email domain            | A dedicated domain or subdomain on Cloudflare (e.g. `agents.<yours>`); `workers.dev` cannot receive mail                                                         | Stage 2   |
-| Who may instruct an agent     | Only the owner's verified addresses and the agent's own webhook secret at first. Everything else is **content, never instructions** (prompt-injection boundary). | Stage 2   |
-| Adopt Cloudflare's Agents SDK | Yes, at stage 2: it provides `onEmail`/`routeAgentEmail`, scheduling, and MCP client. It's a new dependency, so it needs your OK.                                | Stage 2   |
-| Verb for an inbound message   | `post` to `agent:<handle>/inbox`, actor `person:<email>` or `hook:<source>`                                                                                      | Stage 2   |
-| What a forum is               | `genesis.collection` with supported operations `post`, `read`, `subscribe`. No new type until two agents reuse the pattern (kernel rule).                        | Stage 4   |
-| First model and where it runs | A small model via the owner's OpenRouter key, called from a Queue consumer (billed for CPU time, not time spent waiting)                                         | Stage 4   |
-| Budget per agent              | A hard per-owner cap on model calls and wakes per day, refused with a receipt when exceeded                                                                      | Stage 4   |
+| Decision                                  | Status / recommendation                                                                                                                                                                                                        | Needed by          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
+| Agent email domain                        | **Decided:** `agents.i-me.live` (`AGENT_EMAIL_DOMAIN`).                                                                                                                                                                        | —                  |
+| Who may instruct an agent                 | **Decided** ([ADR 0005](../../docs/architecture/decisions/0005-prompt-injection-defence.md)): the owner's session, the owner's verified address on authenticated mail, the agent's signed webhook. Everything else is content. | —                  |
+| Verb for an inbound message               | **Decided:** `post` to `agent:<id>/inbox`.                                                                                                                                                                                     | —                  |
+| Adopt Cloudflare's Agents SDK             | **Not adopted.** Email, alarms, and the inbox were built without it. Recommendation: stay without unless MCP client support is needed.                                                                                         | Stage 7            |
+| Budget per agent                          | **Built** as thinking budgets. Wakes and creations per day are still uncapped.                                                                                                                                                 | Stage 7            |
+| First model and where it runs             | A small model through the owner's OpenRouter key, called from the turns Queue consumer, never inside a Durable Object.                                                                                                         | Stage 7            |
+| Reply by email                            | Cloudflare Email Service is transactional and has one account-wide reputation. Recommendation: reply in chat in stage 7; send mail only to the owner, with a per-agent daily send budget.                                      | Stage 7            |
+| What a forum is                           | `genesis.collection` with `post`, `read`, `subscribe`. No new type until two agents reuse the pattern.                                                                                                                         | Stage 7            |
+| Fold the arrival receipt into the item    | Recommendation: yes; receipts for arrivals become a view. Saves 2–3 rows per arrival. Changes `model.md` (Item has Receipt).                                                                                                   | Stage 5            |
+| Subscriptions deliver versions (ADR 0008) | Recommendation: accept.                                                                                                                                                                                                        | Stage 11           |
+| Erasure                                   | Recommendation: per-agent encryption key in the archive, deleted on retirement; decide before the first byte is archived. "Retiring an agent" is still `assumed` in `model.md`.                                                | Stage 12           |
+| Mail sent to a just-issued address        | KV can take up to 60 s to show a new route and caches misses, so such mail can bounce. Recommendation: accept for now; the owner's address is rarely mailed in its first minute.                                               | Stage 7            |
+| Matching for connections                  | `behaviour-examples.md` says vector similarity; ADR 0006 removed vectors. Recommendation: topic-graph match first, vectors only as a measured exception.                                                                       | Before connections |
 
 ## Use cases to write
 
-Create `features/agents/use-cases.md`. One entry per use case, in the same form as the stage
-documents so they can be lifted straight into a stage's `behavioural.md`:
+> **Reminder for Sam:** stages 4–13 are still drafted from conversation and the review, not from
+> written use cases. Write `features/agents/use-cases.md` before stage 7 is locked, and rewrite any
+> stage that disagrees.
+
+One entry per use case, in the form of the stage documents so it can be lifted into `behavioural.md`:
 
 ```text
 UC-<n> <short name>
@@ -83,8 +107,8 @@ Never: <what must not happen>
 
 Starter list — keep, cut, or replace:
 
-- Birth, rename, amend purpose, retire an agent; what happens to its handle and history.
-- Give an agent an email address; who may email it; what an agent does with mail from a stranger.
+- Birth, rename, amend purpose, retire an agent; what happens to its id, addresses, and history.
+- Issue an address; who it was given to; what the agent does with mail from a stranger; revoke one.
 - Instruct by email, by webhook, by chat; what counts as an instruction versus content.
 - Create a place (forum, collection, directory); who maintains it; who can see it.
 - Post, read, subscribe in a place; how an agent is woken by a subscription.
@@ -96,13 +120,15 @@ Starter list — keep, cut, or replace:
 
 ## Housekeeping
 
-- [ ] Commit stage 1 and push it, either on `setup/adopt-template` or on its own branch (needs OK).
-- [ ] Open the pull request: <https://github.com/tudders/address/pull/new/setup/adopt-template>.
-- [ ] First deploy: provisions `address-db`, replaces the Hello World worker, and needs production
-      secrets plus `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` repo secrets.
+- [x] First deploy (production holds one re-born agent, per ADR 0007).
+- [ ] Push `feature/agents-and-places` (2 commits ahead of origin) and open a pull request to `main`
+      (needs OK).
+- [ ] `wrangler.jsonc` still comments that agents receive at `<handle>@AGENT_EMAIL_DOMAIN`; update it
+      to issued addresses (config file, needs OK).
+- [x] Email Routing for `agents.i-me.live` reaches the Worker: a real mail to an issued address
+      arrived in production (2026-12-09).
+- [ ] The Expo app (`agentapp`) is migrated to ids locally and uncommitted; commit it there.
 - [ ] Commit `address/IDEA.md` and `index.json` in the ideas repo.
-- [ ] Rename `workers/auth-rate-limiter` to `workers/runtime`: it now hosts every Durable Object
-      during `bun run dev`.
 - [ ] The template's sign-in rate limit trips after about four quick sign-ins under `bun run dev`.
       Use `preview:e2e` for repeated e2e runs.
 - [ ] Styling slice, when the product's shape is clearer.

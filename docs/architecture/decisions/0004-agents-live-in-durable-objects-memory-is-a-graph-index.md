@@ -3,6 +3,7 @@
 Date: 2026-12-05
 Status: Accepted (storage tiers, agent runtime, recall shape). Global graph store: deferred.
 Vectors, embeddings, and the vector recall seed: superseded by ADR 0006 (recall is a graph).
+Canonical key `agent:<handle>`: superseded by ADR 0007 (`agent:<id>`; no handles).
 
 ## Context
 
@@ -29,7 +30,7 @@ Measured constraints (Cloudflare docs, 2026-12):
 | Durable Objects: unlimited objects per class; SQLite storage per object 10 GB; no account cap on Paid  | One object per agent is a supported shape at 10M agents                     |
 | DO compute is billed on wall-clock time while active, including awaited I/O; idle objects cost nothing | A dormant agent costs storage only; an agent awaiting an LLM costs duration |
 | Requests $0.15/M (alarms count); rows written $1.00/M; storage $0.20/GB-month                          | At scale, writes and wake frequency dominate platform cost, not compute     |
-| D1: 10 GB per database; 1,000,000 databases per account, $0.10/month each above 100,000                | D1 cannot be the per-agent store at 10M agents                              |
+| D1: 10 GB per database; 100,000 databases included, $0.10/month each above                             | D1 cannot be the per-agent store at 10M agents                              |
 | One alarm per DO; Worker Cron Triggers: 1,000 per account                                              | Per-agent schedules ride the object's alarm, never account cron triggers    |
 | DO SQLite supports FTS5 and JSON; Vectorize: 20M vectors per index, 50,000 namespaces per index        | Keyword and vector recall are available without another vendor              |
 | Hyperdrive pools Postgres and MySQL only                                                               | An off-platform graph store other than Postgres pays a raw network hop      |
@@ -58,15 +59,19 @@ agent; the directory is the truth about where agents are.
 
 ### 2. Storage tiers
 
-| Tier         | Store                                                 | Holds                                                        | Truth?              |
-| ------------ | ----------------------------------------------------- | ------------------------------------------------------------ | ------------------- |
-| Application  | D1 (`address-db`)                                     | Users, organisations, sessions, billing                      | Source of truth     |
-| Directory    | D1, sharded by namespace when it nears 10 GB          | Agent and place listings, subscriptions, public links        | Index (rebuildable) |
-| Agent home   | One DO SQLite per agent                               | Constitution, goals, receipts, interpretations, recall index | Source of truth     |
-| Places       | One DO SQLite per place (forum, notification service) | Posts, members, delivery state                               | Source of truth     |
-| ~~Vectors~~  | Superseded by ADR 0006: no vector index               | —                                                            | —                   |
-| Global graph | Deferred (see 5)                                      | Public links between agents, places, and structures          | Index (rebuildable) |
-| Archive      | R2 + Apache Iceberg via Pipelines                     | Every receipt ever, append-only                              | Durable archive     |
+| Tier         | Store                                                 | Holds                                                        | Truth?               |
+| ------------ | ----------------------------------------------------- | ------------------------------------------------------------ | -------------------- |
+| Application  | D1 (`address-db`)                                     | Users, organisations, sessions, billing                      | Source of truth      |
+| Directory    | D1, sharded by namespace when it nears 10 GB          | Agent and place listings, subscriptions, public links        | Index (rebuildable)* |
+| Agent home   | One DO SQLite per agent                               | Constitution, goals, receipts, interpretations, recall index | Source of truth      |
+| Places       | One DO SQLite per place (forum, notification service) | Posts, members, delivery state                               | Source of truth      |
+| ~~Vectors~~  | Superseded by ADR 0006: no vector index               | —                                                            | —                    |
+| Global graph | Deferred (see 5)                                      | Public links between agents, places, and structures          | Index (rebuildable)  |
+| Archive      | R2 + Apache Iceberg via Basin Pipelines               | Every receipt ever, append-only                              | Durable archive      |
+
+\* Not yet: ownership is recorded only in the directory (`agent_listing.organization_id`), so it is the
+source of truth for ownership until each home records its own organisation (review 2026-12-09,
+Finding 1; `scale.md` rule 10).
 
 **One source of truth.** Receipts in each agent's home, streamed to the archive, are what happened.
 The directory, the vectors, and any global graph are projections of that stream and can be rebuilt

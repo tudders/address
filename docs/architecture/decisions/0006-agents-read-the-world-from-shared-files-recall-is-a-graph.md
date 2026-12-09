@@ -24,6 +24,14 @@ Sharding into more objects splits that bill, it doesn't shrink it:
 | ------------------------------------------------------------ | ------------------------------------------------------- |
 | 10M agents each scanning 1M rows a day in D1 or DO SQLite    | 10^13 rows × $0.001/M ≈ **$10,000 a day**, plus latency |
 | Same agents, 100 queries a day, 3 index files each, 95% hits | 1.5 × 10^8 R2 reads × $0.36/M ≈ **$54 a day**, plus CPU |
+| The KV head pointer each of those 10^9 queries reads         | 10^9 KV reads × $0.50/M ≈ **$500 a day**                |
+
+Corrections (review 2026-12-09, Findings 5): the first row assumes full scans; an indexed lookup
+reads tens of rows, so row-read cost is not the real argument against D1. Its limit is queries a
+second (about 1,000 per instance) and one writer. The third row was missing: the head pointer, not
+R2, is the larger read bill, so a version should arrive with the notification or sit in the
+breadcrumb, and where a head is needed it comes from a per-shard manifest read through the Cache
+API.
 
 ADR 0004 also planned semantic recall with Vectorize (one embedding per span, a namespace per
 agent) and a Vectorize projection for directory search. Sam, 2026-12-09: "we're not vectorising but
@@ -48,11 +56,12 @@ Prices used (Cloudflare published pricing; re-verify before each build that depe
 | Control      | D1                                                  | Users, accounts, organisations, billing                                  | Low write, relational, people-scaled  |
 | Private      | One DO SQLite per agent (`AgentHome`)               | History, the agent's own graph, breadcrumbs, subscriptions               | Small, exact, single writer           |
 | Shared world | R2 immutable versions, edge cache, KV head pointers | Resources, places' published state, links, directory, fetched public web | Read-mostly, read by many, goes stale |
-| Archive      | R2 + Apache Iceberg via Pipelines                   | Every receipt and version, append-only                                   | Owner questions and index rebuilds    |
+| Archive      | R2 + Apache Iceberg via Basin Pipelines             | Every receipt and version, append-only                                   | Owner questions and index rebuilds    |
 
 **No agent read path touches D1.** Agents are addressed by id (ADR 0007), so their home is found
 with no lookup, and inbound mail resolves its issued address through a KV route written once when
-the address is given out. The agent's own home checks ownership. There are no handles to keep unique;
+the address is given out. The agent's own home checks ownership. _Not yet built: the home does not
+record its organisation, so every path still reads D1 for the owner check (`scale.md`, rule 10)._ There are no handles to keep unique;
 an organisation's agents, members, and invitations move to one per organisation (scale.md).
 
 The archive is never on an agent's read path.
@@ -82,7 +91,8 @@ Agents subscribe to the resources and topics they care about (purpose.md: subscr
 When a version changes, the owning object enqueues the change, and a Queue fans it out to subscribers'
 homes. A wake is cheap triage and never implies a model call (ADR 0004). No agent re-reads anything
 to stay current. Large subscriber lists are sharded across objects, so one popular resource does not
-fan out from a single writer.
+fan out from a single writer. What arrives in a subscriber's home is proposed in
+[ADR 0008](0008-subscriptions-deliver-a-version-not-a-copy.md): a version bump, never a copy.
 
 ### 5. Search and the shared graph: a log-structured index, built when measured
 
@@ -168,6 +178,6 @@ its search behind the same port, so callers never change.
 
 ## Not decided here
 
-Shard counts and keys; compaction cadence; the archive's query engine (R2 SQL pricing to verify);
+Shard counts and keys; compaction cadence; the archive's query engine (Basin SQL, formerly R2 SQL; pricing to verify);
 how subscriber lists are sharded; when shared derived summaries are allowed; the address format for
 shared resources beyond `agent:<id>` and `place:<uri>`.
