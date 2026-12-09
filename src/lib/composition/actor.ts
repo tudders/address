@@ -19,9 +19,9 @@ export async function resolveActor(
 ): Promise<ResolvedActor> {
 	const organizationId = locals.session?.activeOrganizationId ?? null;
 	const user = locals.user;
-	const handle = as?.trim();
+	const agentId = as?.trim();
 
-	if (!handle) {
+	if (!agentId) {
 		return {
 			ok: true,
 			viewer: { organizationId, actor: user ? (`user:${user.id}` satisfies ActorKey) : null }
@@ -37,9 +37,9 @@ export async function resolveActor(
 	} as const;
 	if (!organizationId) return refused;
 
-	// One indexed read answers "does this organisation own that handle", whatever the organisation's
+	// One indexed read answers "does this organisation own that agent", whatever the organisation's
 	// size, and it wakes no agent's home.
-	if (!(await createAgents(env).find(organizationId, handle))) return refused;
+	if (!(await createAgents(env).find(organizationId, agentId))) return refused;
 
-	return { ok: true, viewer: { organizationId, actor: `agent:${handle}` } };
+	return { ok: true, viewer: { organizationId, actor: `agent:${agentId}` } };
 }

@@ -35,7 +35,7 @@ const inboxQuery = createValidator<InboxQuery>({
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const { limit, ...filters } = readQuery(url, inboxQuery);
 		return json(await home.inbox({ ...filters, limit: limit ? Number(limit) : undefined }));
 	});

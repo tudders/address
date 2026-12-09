@@ -1,5 +1,7 @@
 import { decodeCursor, pageFrom, type Page } from '$lib/shared/keyset-cursor';
 import { addressOf, type AgentProfile } from '../../domain/agent';
+import { monotonicIds } from '../../domain/ids';
+import { addressTarget, type IssuedAddress, type MailPolicy } from '../../domain/mail-address';
 import {
 	chatLocale,
 	ftsQueryOf,
@@ -22,6 +24,7 @@ import {
 } from '../../domain/message';
 import { chainReceipt, type Receipt, type ReceiptDraft } from '../../domain/receipt';
 import type {
+	AddressIssue,
 	Arrived,
 	HomeAmendment,
 	HomeArrival,
@@ -129,7 +132,26 @@ const migrations: readonly (readonly string[])[] = [
 	],
 	// 4. The unified inbox (stage 3): every channel's items in one table, moved from `message`, with
 	// entities, structural edges, full-text search, and the webhook secret. See `inbox-schema.ts`.
-	inboxMigration
+	inboxMigration,
+	// 5. Identity is the id, and mail addresses are issued by the agent (ADR 0007). The handle goes:
+	// every address in the home is built from `agent_id`. `mail_address` holds each address the agent
+	// has given out, to whom, on what terms, and whether it has been taken back.
+	[
+		`ALTER TABLE profile DROP COLUMN handle`,
+		`CREATE TABLE mail_address (
+			id TEXT PRIMARY KEY,
+			local_part TEXT NOT NULL UNIQUE,
+			given_to TEXT NOT NULL,
+			label TEXT,
+			accept TEXT NOT NULL,
+			sender TEXT,
+			until INTEGER,
+			issued_at INTEGER NOT NULL,
+			revoked_at INTEGER,
+			receipt_id TEXT NOT NULL REFERENCES receipt (id)
+		)`,
+		`CREATE INDEX mail_address_issued_at_id_idx ON mail_address (issued_at, id)`
+	]
 ];
 
 export const schemaVersion = migrations.length;
@@ -149,7 +171,6 @@ export interface AgentStorage {
 
 type ProfileRow = {
 	agent_id: string;
-	handle: string;
 	name: string;
 	purpose: string;
 	version: number;
@@ -210,8 +231,7 @@ interface ItemInsert {
 function toProfile(row: ProfileRow): AgentProfile {
 	return {
 		agentId: row.agent_id,
-		handle: row.handle,
-		address: addressOf(row.handle),
+		address: addressOf(row.agent_id),
 		name: row.name,
 		purpose: row.purpose,
 		version: row.version,
@@ -238,6 +258,46 @@ function toReceipt(row: ReceiptRow): Receipt {
 	};
 }
 
+type AddressRow = {
+	id: string;
+	local_part: string;
+	given_to: string;
+	label: string | null;
+	accept: string;
+	sender: string | null;
+	until: number | null;
+	issued_at: number;
+	revoked_at: number | null;
+	receipt_id: string;
+};
+
+function toAddress(row: AddressRow): IssuedAddress {
+	const policy: MailPolicy =
+		row.accept === 'sender' && row.sender
+			? { accept: 'sender', sender: row.sender }
+			: { accept: 'anyone' };
+	return {
+		id: row.id,
+		localPart: row.local_part,
+		givenTo: row.given_to,
+		label: row.label,
+		policy,
+		until: row.until === null ? null : new Date(row.until),
+		issuedAt: new Date(row.issued_at),
+		revokedAt: row.revoked_at === null ? null : new Date(row.revoked_at)
+	};
+}
+
+/** The hashed content of an issued address: what was given, to whom, on what terms. */
+function grantOf(issue: AddressIssue): string {
+	return JSON.stringify({
+		localPart: issue.localPart,
+		givenTo: issue.givenTo,
+		policy: issue.policy,
+		until: issue.until?.toISOString() ?? null
+	});
+}
+
 async function sha256(value: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
 	return `sha256:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
@@ -250,10 +310,9 @@ function randomSecret(): string {
 
 /** The hashed content of a profile version: what the agent is, not when or by whom. */
 function constitutionOf(
-	profile: Pick<AgentProfile, 'handle' | 'name' | 'purpose'> & { discoverable?: boolean }
+	profile: Pick<AgentProfile, 'name' | 'purpose'> & { discoverable?: boolean }
 ) {
 	return JSON.stringify({
-		handle: profile.handle,
 		name: profile.name,
 		purpose: profile.purpose,
 		...(profile.discoverable === undefined ? {} : { discoverable: profile.discoverable })
@@ -280,7 +339,8 @@ function chatDraft(author: string, trust: Trust, body: string, contentHash: stri
 export class AgentStore {
 	constructor(
 		private readonly storage: AgentStorage,
-		private readonly newId: () => string = () => crypto.randomUUID()
+		// Time-ordered and monotonic, so receipts written in the same millisecond still read in order.
+		private readonly newId: () => string = monotonicIds()
 	) {}
 
 	/**
@@ -353,7 +413,7 @@ export class AgentStore {
 			const first = sql
 				.exec<ReceiptRow>(
 					`SELECT * FROM receipt WHERE verb = 'create' AND target = ? ORDER BY occurred_at LIMIT 1`,
-					addressOf(birth.handle)
+					addressOf(birth.agentId)
 				)
 				.toArray()[0];
 			if (first) return toReceipt(first);
@@ -362,7 +422,7 @@ export class AgentStore {
 		const draft: ReceiptDraft = {
 			actor: birth.actor,
 			verb: 'create',
-			target: addressOf(birth.handle),
+			target: addressOf(birth.agentId),
 			targetVersion: 1,
 			result: 'ok',
 			contentHash: await sha256(constitutionOf(birth))
@@ -373,15 +433,16 @@ export class AgentStore {
 			cause: null
 		});
 
-		// Both rows or neither: a home with a profile but no birth receipt would be an agent with no
-		// account of how it came to exist.
+		const grant = await this.grantReceipt(birth.agentId, birth.ownerAddress, receipt);
+
+		// All or nothing: a home with a profile but no birth receipt would be an agent with no account
+		// of how it came to exist, and one with no owner's address could not be written to.
 		this.storage.transactionSync(() => {
 			if (!existing) {
 				sql.exec(
-					`INSERT INTO profile (agent_id, handle, name, purpose, version, born_at, updated_at)
-					 VALUES (?, ?, ?, ?, 1, ?, ?)`,
+					`INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at)
+					 VALUES (?, ?, ?, 1, ?, ?)`,
 					birth.agentId,
-					birth.handle,
 					birth.name,
 					birth.purpose,
 					birth.bornAt.getTime(),
@@ -389,9 +450,137 @@ export class AgentStore {
 				);
 			}
 			this.insertReceipt(receipt);
+			this.insertAddress(birth.ownerAddress, grant);
 		});
 
 		return receipt;
+	}
+
+	/** The `grant` receipt for an issued address, caused by `cause` when issued as part of another act. */
+	private async grantReceipt(
+		agentId: string,
+		issue: AddressIssue,
+		cause: Receipt | null
+	): Promise<Receipt> {
+		return chainReceipt(
+			{
+				actor: issue.actor,
+				verb: 'grant',
+				target: addressTarget(agentId, issue.id),
+				targetVersion: 1,
+				result: 'ok',
+				contentHash: await sha256(grantOf(issue))
+			},
+			{ id: this.newId(), occurredAt: issue.at, cause }
+		);
+	}
+
+	/** Writes the address and its receipt. Must run inside the caller's transaction. */
+	private insertAddress(issue: AddressIssue, receipt: Receipt): void {
+		this.insertReceipt(receipt);
+		this.storage.sql.exec(
+			`INSERT INTO mail_address (id, local_part, given_to, label, accept, sender, until, issued_at,
+			 revoked_at, receipt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+			issue.id,
+			issue.localPart,
+			issue.givenTo,
+			issue.label,
+			issue.policy.accept,
+			issue.policy.accept === 'sender' ? issue.policy.sender : null,
+			issue.until?.getTime() ?? null,
+			issue.at.getTime(),
+			receipt.id
+		);
+	}
+
+	private addressRow(id: string): AddressRow | undefined {
+		return this.storage.sql
+			.exec<AddressRow>(`SELECT * FROM mail_address WHERE id = ?`, id)
+			.toArray()[0];
+	}
+
+	/** Records an issued address with its `grant` receipt. A repeat of the same id returns the first. */
+	async issueAddress(
+		issue: AddressIssue
+	): Promise<{ address: IssuedAddress; receipt: Receipt } | null> {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const existing = this.addressRow(issue.id);
+		if (existing) {
+			const receipt = this.receiptRow(existing.receipt_id);
+			if (receipt) return { address: toAddress(existing), receipt: toReceipt(receipt) };
+		}
+		const receipt = await this.grantReceipt(profile.agent_id, issue, null);
+		this.storage.transactionSync(() => this.insertAddress(issue, receipt));
+		return { address: toAddress(this.addressRow(issue.id)!), receipt };
+	}
+
+	address(id: string): IssuedAddress | null {
+		const row = this.addressRow(id);
+		return row ? toAddress(row) : null;
+	}
+
+	/** Every issued address, revoked ones included, newest first. */
+	addresses(cursor: string | null, limit: number): Page<IssuedAddress> {
+		const after = decodeCursor(cursor);
+		const rows = after
+			? this.storage.sql
+					.exec<AddressRow>(
+						`SELECT * FROM mail_address WHERE issued_at < ? OR (issued_at = ? AND id < ?)
+						 ORDER BY issued_at DESC, id DESC LIMIT ?`,
+						after.at.getTime(),
+						after.at.getTime(),
+						after.id,
+						limit + 1
+					)
+					.toArray()
+			: this.storage.sql
+					.exec<AddressRow>(
+						'SELECT * FROM mail_address ORDER BY issued_at DESC, id DESC LIMIT ?',
+						limit + 1
+					)
+					.toArray();
+		return pageFrom(rows.map(toAddress), limit, (address) => ({
+			at: address.issuedAt,
+			id: address.id
+		}));
+	}
+
+	/**
+	 * Takes an address back at once, with a `revoke` receipt. Revoking a revoked address changes
+	 * nothing and answers with no new receipt. Null when there is no such address.
+	 */
+	async revokeAddress(
+		id: string,
+		change: { actor: string; at: Date }
+	): Promise<{ address: IssuedAddress; receipt: Receipt | null } | null> {
+		const profile = this.profileRow();
+		const row = this.addressRow(id);
+		if (!profile || !row) return null;
+		if (row.revoked_at !== null) return { address: toAddress(row), receipt: null };
+
+		const receipt = chainReceipt(
+			{
+				actor: change.actor,
+				verb: 'revoke',
+				target: addressTarget(profile.agent_id, id),
+				targetVersion: 2,
+				result: 'ok',
+				contentHash: await sha256(
+					grantOf({ ...toAddress(row), id, actor: change.actor, at: change.at })
+				)
+			},
+			{ id: this.newId(), occurredAt: change.at, cause: null }
+		);
+		this.storage.transactionSync(() => {
+			this.insertReceipt(receipt);
+			this.storage.sql.exec(
+				`UPDATE mail_address SET revoked_at = ? WHERE id = ?`,
+				change.at.getTime(),
+				id
+			);
+		});
+		return { address: toAddress(this.addressRow(id)!), receipt };
 	}
 
 	profile(): AgentProfile | null {
@@ -646,7 +835,7 @@ export class AgentStore {
 				if (existing.channel !== 'chat' || existing.content_hash !== contentHash) return 'conflict';
 				const receipt = this.receiptRow(existing.receipt_id);
 				if (!receipt) throw new Error('A stored message has lost its receipt.');
-				return { message: toMessage(existing, profile.handle), receipt: toReceipt(receipt) };
+				return { message: toMessage(existing, profile.agent_id), receipt: toReceipt(receipt) };
 			}
 
 			const id = this.newId();
@@ -654,7 +843,7 @@ export class AgentStore {
 				{
 					actor: post.author,
 					verb: 'post',
-					target: messageTarget(profile.handle, id),
+					target: messageTarget(profile.agent_id, id),
 					targetVersion: 1,
 					result: 'ok',
 					contentHash
@@ -678,7 +867,7 @@ export class AgentStore {
 				JSON.stringify({ messageId: id }),
 				post.at.getTime()
 			);
-			return { message: toMessage(row, profile.handle), receipt };
+			return { message: toMessage(row, profile.agent_id), receipt };
 		});
 	}
 
@@ -703,7 +892,7 @@ export class AgentStore {
 				limit + 1
 			)
 			.toArray();
-		const items = rows.slice(0, limit).map((row) => toMessage(row, profile.handle));
+		const items = rows.slice(0, limit).map((row) => toMessage(row, profile.agent_id));
 		return { items, next: rows.length > limit ? (items.at(-1)?.cursor ?? null) : null };
 	}
 
@@ -715,10 +904,10 @@ export class AgentStore {
 		const profile = this.profileRow();
 		const row = this.messageRow(messageId);
 		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
-		if (row.author === addressOf(profile.handle)) return null;
+		if (row.author === addressOf(profile.agent_id)) return null;
 		return {
 			agentId: profile.agent_id,
-			agent: addressOf(profile.handle),
+			agent: addressOf(profile.agent_id),
 			name: profile.name,
 			purpose: profile.purpose,
 			messageId: row.id,
@@ -751,8 +940,8 @@ export class AgentStore {
 		const profile = this.profileRow();
 		if (!profile || !this.messageRow(messageId)) return null;
 
-		const handle = profile.handle;
-		const agent = addressOf(handle);
+		const agentId = profile.agent_id;
+		const agent = addressOf(agentId);
 		const contentHash = await sha256(
 			outcome.kind === 'answered' ? outcome.body : `${outcome.kind}:${outcome.reason}`
 		);
@@ -763,7 +952,7 @@ export class AgentStore {
 			const current = this.messageRow(messageId);
 			if (!current) return null;
 			if (isSettled(current.status as MessageStatus)) {
-				return { message: toMessage(current, handle), reply: null };
+				return { message: toMessage(current, agentId), reply: null };
 			}
 			const cause = this.receiptRow(current.receipt_id);
 			if (!cause) throw new Error('A stored message has lost its receipt.');
@@ -779,7 +968,7 @@ export class AgentStore {
 				seq,
 				messageId
 			);
-			const message = toMessage({ ...current, status, reason, seq }, handle);
+			const message = toMessage({ ...current, status, reason, seq }, agentId);
 
 			if (outcome.kind !== 'answered') {
 				this.insertReceipt(
@@ -787,7 +976,7 @@ export class AgentStore {
 						{
 							actor: agent,
 							verb: 'post',
-							target: messageTarget(handle, messageId),
+							target: messageTarget(agentId, messageId),
 							targetVersion: 1,
 							result: outcome.kind,
 							contentHash
@@ -803,7 +992,7 @@ export class AgentStore {
 				{
 					actor: agent,
 					verb: 'post',
-					target: messageTarget(handle, replyId),
+					target: messageTarget(agentId, replyId),
 					targetVersion: 1,
 					result: 'ok',
 					contentHash
@@ -822,7 +1011,7 @@ export class AgentStore {
 				status: 'delivered',
 				receiptId: receipt.id
 			});
-			return { message, reply: toMessage(reply, handle) };
+			return { message, reply: toMessage(reply, agentId) };
 		});
 	}
 
@@ -846,7 +1035,7 @@ export class AgentStore {
 				const receipt = this.receiptRow(existing.receipt_id);
 				if (!receipt) throw new Error('A stored item has lost its receipt.');
 				return {
-					item: toItem(existing, profile.handle),
+					item: toItem(existing, profile.agent_id),
 					receipt: toReceipt(receipt),
 					duplicate: true
 				};
@@ -857,7 +1046,7 @@ export class AgentStore {
 				{
 					actor: draft.author,
 					verb: 'post',
-					target: inboxTarget(profile.handle, id),
+					target: inboxTarget(profile.agent_id, id),
 					targetVersion: 1,
 					result: 'ok',
 					contentHash: draft.contentHash
@@ -875,7 +1064,7 @@ export class AgentStore {
 				status: null,
 				receiptId: receipt.id
 			});
-			return { item: toItem(row, profile.handle), receipt, duplicate: false };
+			return { item: toItem(row, profile.agent_id), receipt, duplicate: false };
 		});
 	}
 
@@ -937,17 +1126,17 @@ export class AgentStore {
 
 		const page = rows.slice(0, query.limit);
 		return {
-			items: page.map((row) => toEntry(row, profile.handle)),
+			items: page.map((row) => toEntry(row, profile.agent_id)),
 			next: rows.length > query.limit ? encodeArrival(page[page.length - 1].n) : null
 		};
 	}
 
 	private entries(where: string, ...bindings: SqlValue[]): InboxEntry[] {
-		const handle = this.profileRow()?.handle ?? '';
+		const agentId = this.profileRow()?.agent_id ?? '';
 		return this.storage.sql
 			.exec<EntryRow>(`SELECT ${entryColumns} FROM item i ${where}`, ...bindings)
 			.toArray()
-			.map((row) => toEntry(row, handle));
+			.map((row) => toEntry(row, agentId));
 	}
 
 	/** One item and the graph one hop around it. A handful of indexed reads; null when absent. */
@@ -1023,7 +1212,7 @@ export class AgentStore {
 
 		const receipt = this.receiptRow(row.receipt_id);
 		return {
-			item: toItem(row, profile.handle),
+			item: toItem(row, profile.agent_id),
 			receipt: receipt ? toReceipt(receipt) : null,
 			edges,
 			entities,
@@ -1070,7 +1259,7 @@ export class AgentStore {
 			{
 				actor: change.actor,
 				verb: 'update',
-				target: `${addressOf(profile.handle)}/hook`,
+				target: `${addressOf(profile.agent_id)}/hook`,
 				targetVersion: 1,
 				result: 'ok',
 				contentHash: await sha256(secret)
@@ -1101,7 +1290,7 @@ export class AgentStore {
 				limit
 			)
 			.toArray()
-			.map((row) => ({ ...toItem(row, profile.handle), n: row.n }));
+			.map((row) => ({ ...toItem(row, profile.agent_id), n: row.n }));
 	}
 
 	/** Moves the watermark forward once a batch has been handed on. Never backwards. */

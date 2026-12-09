@@ -23,7 +23,7 @@ export const placeListing = sqliteTable(
 	{
 		id: text('id').primaryKey(),
 		organizationId: text('organization_id').notNull(),
-		/** Canonical actor key: `user:<id>` or `agent:<handle>`. */
+		/** Canonical actor key: `user:<id>` or `agent:<id>`. */
 		createdBy: text('created_by').notNull(),
 		slug: text('slug').notNull(),
 		title: text('title').notNull(),

@@ -33,7 +33,7 @@ export const maxCauseDepth = 16;
 
 /** What the operation was, before the platform stamps it. */
 export interface ReceiptDraft {
-	/** Canonical key of who acted: `user:<id>` or `agent:<handle>`. */
+	/** Canonical key of who acted: `user:<id>` or `agent:<id>`. */
 	readonly actor: string;
 	readonly verb: Verb;
 	/** Canonical key of what was acted on. */

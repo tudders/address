@@ -10,14 +10,14 @@
 	const thought = $derived(form && 'thought' in form ? form.thought : null);
 </script>
 
-<svelte:head><title>Thinking · {data.handle}</title></svelte:head>
+<svelte:head><title>Thinking · {data.name}</title></svelte:head>
 
 <div class="space-y-10">
 	<header class="space-y-1">
 		<p class="text-sm text-muted-foreground">
 			<a
-				href={resolve('/app/agents/[handle]', { handle: data.handle })}
-				class="underline-offset-4 hover:underline"><code>agent:{data.handle}</code></a
+				href={resolve('/app/agents/[agent]', { agent: data.agentId })}
+				class="underline-offset-4 hover:underline">{data.name} <code>agent:{data.agentId}</code></a
 			>
 			·
 			<a href={resolve('/app/settings/thinking')} class="underline-offset-4 hover:underline"

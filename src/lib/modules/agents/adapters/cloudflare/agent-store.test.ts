@@ -12,11 +12,20 @@ const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
 
 const birth = {
 	agentId: 'agent-1',
-	handle: 'scout',
 	name: 'Scout',
 	purpose: 'Find forums',
 	actor: 'user:alice',
-	bornAt: t0
+	bornAt: t0,
+	ownerAddress: {
+		id: 'addr-owner',
+		localPart: 'scout.0000000000000000',
+		givenTo: 'user:alice',
+		label: 'Owner',
+		policy: { accept: 'anyone' as const },
+		until: null,
+		actor: 'user:alice',
+		at: t0
+	}
 };
 
 let storage: ReturnType<typeof memoryStorage>;
@@ -50,7 +59,13 @@ describe('migrations', () => {
 		const upgraded = new AgentStore(legacy);
 		upgraded.migrate();
 
-		expect(upgraded.profile()).toMatchObject({ handle: 'old', version: 1, discoverable: true });
+		expect(upgraded.profile()).toMatchObject({
+			agentId: 'agent-9',
+			address: 'agent:agent-9',
+			name: 'Old',
+			version: 1,
+			discoverable: true
+		});
 		expect(legacy.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({
 			value: schemaVersion
 		});
@@ -78,7 +93,7 @@ describe('a home', () => {
 		expect(amended?.receipt).toMatchObject({
 			verb: 'update',
 			actor: 'user:bob',
-			target: 'agent:scout',
+			target: 'agent:agent-1',
 			targetVersion: 2,
 			depth: 0
 		});
@@ -142,7 +157,7 @@ describe('the trail', () => {
 		} while (cursor);
 
 		const all = store.trail(null, 100).items.map((receipt) => receipt.id);
-		expect(all).toHaveLength(7); // birth + 6 amendments
+		expect(all).toHaveLength(8); // birth, the owner's address, and 6 amendments
 		expect(seen).toEqual(all);
 		expect(pages).toBe(4);
 		expect(store.trail(null, 100).items.at(-1)?.verb).toBe('create');
@@ -150,13 +165,13 @@ describe('the trail', () => {
 
 	it('ends with a null cursor', () => {
 		const page = store.trail(null, 10);
-		expect(page.items).toHaveLength(1);
+		expect(page.items).toHaveLength(2); // birth and the owner's address
 		expect(page.next).toBeNull();
 	});
 
 	it('treats a tampered cursor as the first page', () => {
 		expect(decodeCursor('garbage')).toBeNull();
-		expect(store.trail('garbage', 10).items).toHaveLength(1);
+		expect(store.trail('garbage', 10).items).toHaveLength(2);
 	});
 });
 
@@ -175,7 +190,7 @@ describe('a conversation', () => {
 
 		expect(sent.message).toEqual({
 			id: expect.any(String),
-			agent: 'agent:scout',
+			agent: 'agent:agent-1',
 			author: 'user:alice',
 			body: 'Find me an allotment forum',
 			createdAt: at(1),
@@ -188,7 +203,7 @@ describe('a conversation', () => {
 		expect(sent.receipt).toMatchObject({
 			actor: 'user:alice',
 			verb: 'post',
-			target: `agent:scout/message/${sent.message.id}`,
+			target: `agent:agent-1/message/${sent.message.id}`,
 			targetVersion: 1,
 			result: 'ok',
 			causeId: null,
@@ -206,7 +221,7 @@ describe('a conversation', () => {
 		]);
 		expect(store.turnFor(sent.message.id)).toEqual({
 			agentId: 'agent-1',
-			agent: 'agent:scout',
+			agent: 'agent:agent-1',
 			name: 'Scout',
 			purpose: 'Find forums',
 			messageId: sent.message.id,
@@ -262,8 +277,8 @@ describe('a conversation', () => {
 
 		expect(settled?.message).toMatchObject({ id: sent.message.id, status: 'answered' });
 		expect(settled?.reply).toMatchObject({
-			agent: 'agent:scout',
-			author: 'agent:scout',
+			agent: 'agent:agent-1',
+			author: 'agent:agent-1',
 			body: 'received',
 			causeId: sent.message.id,
 			status: 'delivered',
@@ -271,9 +286,9 @@ describe('a conversation', () => {
 			createdAt: at(2)
 		});
 		expect(store.trail(null, 1).items[0]).toMatchObject({
-			actor: 'agent:scout',
+			actor: 'agent:agent-1',
 			verb: 'post',
-			target: `agent:scout/message/${settled?.reply?.id}`,
+			target: `agent:agent-1/message/${settled?.reply?.id}`,
 			result: 'ok',
 			causeId: sent.receipt.id,
 			rootCauseId: sent.receipt.id,
@@ -307,9 +322,9 @@ describe('a conversation', () => {
 			reply: null
 		});
 		expect(store.trail(null, 1).items[0]).toMatchObject({
-			actor: 'agent:scout',
+			actor: 'agent:agent-1',
 			result: 'refused',
-			target: `agent:scout/message/${sent.message.id}`,
+			target: `agent:agent-1/message/${sent.message.id}`,
 			causeId: sent.receipt.id,
 			depth: 1
 		});
@@ -345,7 +360,7 @@ describe('the change feed', () => {
 		// The owner's message comes back with its new status and a new cursor, then the reply.
 		expect(caughtUp.items.map((message) => [message.author, message.status])).toEqual([
 			['user:alice', 'answered'],
-			['agent:scout', 'delivered']
+			['agent:agent-1', 'delivered']
 		]);
 		expect(caughtUp.items[0].cursor).not.toBe(sent.message.cursor);
 		expect(store.messages(caughtUp.items[1].cursor, 10)).toEqual({ items: [], next: null });
@@ -455,5 +470,81 @@ describe('delivering the outbox', () => {
 		);
 		expect(store.pending()).toHaveLength(1);
 		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'delivered' });
+	});
+});
+
+describe('mail addresses', () => {
+	const issue = (id: string, minutes: number) => ({
+		id,
+		localPart: `scout.${id.padStart(16, '0')}`,
+		givenTo: 'list:gardening',
+		label: null,
+		policy: { accept: 'sender' as const, sender: 'news@example.com' },
+		until: null,
+		actor: 'user:alice',
+		at: at(minutes)
+	});
+
+	it("records the owner's address with the birth, granted as part of it", () => {
+		const [grant, born] = store.trail(null, 10).items;
+		expect(store.address('addr-owner')).toMatchObject({
+			localPart: 'scout.0000000000000000',
+			givenTo: 'user:alice',
+			policy: { accept: 'anyone' },
+			revokedAt: null
+		});
+		expect(grant).toMatchObject({
+			verb: 'grant',
+			target: 'agent:agent-1/address/addr-owner',
+			causeId: born.id,
+			depth: 1
+		});
+	});
+
+	it('issues an address with a grant receipt, once, however often it is asked', async () => {
+		const first = await store.issueAddress(issue('a2', 1));
+		const again = await store.issueAddress(issue('a2', 2));
+
+		expect(first?.address).toMatchObject({
+			id: 'a2',
+			givenTo: 'list:gardening',
+			policy: { accept: 'sender', sender: 'news@example.com' },
+			issuedAt: at(1)
+		});
+		expect(first?.receipt).toMatchObject({ verb: 'grant', actor: 'user:alice', causeId: null });
+		expect(again).toEqual(first);
+	});
+
+	it('lists every address newest first, revoked ones included', async () => {
+		await store.issueAddress(issue('a2', 1));
+		await store.issueAddress(issue('a3', 2));
+		await store.revokeAddress('a2', { actor: 'user:alice', at: at(3) });
+
+		expect(store.addresses(null, 10).items.map((a) => [a.id, a.revokedAt])).toEqual([
+			['a3', null],
+			['a2', at(3)],
+			['addr-owner', null]
+		]);
+		const firstPage = store.addresses(null, 1);
+		expect(store.addresses(firstPage.next, 10).items.map((a) => a.id)).toEqual([
+			'a2',
+			'addr-owner'
+		]);
+	});
+
+	it('revokes once, with a receipt, and answers a second revocation with nothing new', async () => {
+		await store.issueAddress(issue('a2', 1));
+
+		const revoked = await store.revokeAddress('a2', { actor: 'user:bob', at: at(2) });
+		const again = await store.revokeAddress('a2', { actor: 'user:bob', at: at(3) });
+
+		expect(revoked?.receipt).toMatchObject({
+			verb: 'revoke',
+			actor: 'user:bob',
+			target: 'agent:agent-1/address/a2'
+		});
+		expect(again).toEqual({ address: revoked?.address, receipt: null });
+		expect(store.address('a2')?.revokedAt).toEqual(at(2));
+		expect(await store.revokeAddress('nope', { actor: 'user:bob', at: at(4) })).toBeNull();
 	});
 });

@@ -102,7 +102,7 @@ async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promi
  */
 export async function think(deps: ThinkingDependencies, input: ThinkInput): Promise<Thought> {
 	if (!isTaskKind(input.task)) throw new InvalidThoughtError(`"${input.task}" is not a task kind.`);
-	if (!input.agent?.id || !input.agent.handle) {
+	if (!input.agent?.id || !input.agent.name) {
 		throw new InvalidThoughtError('A thought is always for an agent.');
 	}
 	const problem = checkPrompt(input.messages);
@@ -172,7 +172,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		const started = deps.now().getTime();
 		const answer = await deps.gateway.complete({
 			organizationId: input.organizationId,
-			trace: { agent: input.agent.handle, task: input.task, causeId },
+			trace: { agent: input.agent.id, task: input.task, causeId },
 			model,
 			messages,
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),

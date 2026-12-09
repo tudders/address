@@ -12,7 +12,7 @@
 
 	/** One agent's line in the overview. */
 	interface AgentRow {
-		readonly handle: string;
+		readonly agentId: string;
 		readonly name: string;
 		readonly dailyBudgetMicroUsd: MicroUsd;
 		readonly todayMicroUsd: MicroUsd;
@@ -74,11 +74,11 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each rows as row (row.handle)}
-									<tr class="border-t" data-testid="thinking-agent-{row.handle}">
+								{#each rows as row (row.agentId)}
+									<tr class="border-t" data-testid="thinking-agent-{row.agentId}">
 										<td class="py-2 pr-3">
 											<div class="font-medium">{row.name}</div>
-											<code class="text-xs text-muted-foreground">agent:{row.handle}</code>
+											<code class="text-xs text-muted-foreground">agent:{row.agentId}</code>
 										</td>
 										<td class="min-w-40 py-2 pr-3">
 											<div class="tabular-nums">
@@ -90,7 +90,7 @@
 											<div
 												class="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"
 												role="meter"
-												aria-label="{row.handle}'s daily budget used"
+												aria-label="{row.name}'s daily budget used"
 												aria-valuemin={0}
 												aria-valuemax={100}
 												aria-valuenow={share(row.todayMicroUsd, row.dailyBudgetMicroUsd)}
@@ -105,9 +105,9 @@
 										<td class="py-2 text-right tabular-nums">{row.calls}</td>
 										<td class="py-2 pl-3 text-right">
 											<a
-												href={resolve('/app/agents/[handle]/thinking', { handle: row.handle })}
+												href={resolve('/app/agents/[agent]/thinking', { agent: row.agentId })}
 												class="underline underline-offset-4"
-												aria-label="Thinking settings for {row.handle}">Settings</a
+												aria-label="Thinking settings for {row.name}">Settings</a
 											>
 										</td>
 									</tr>

@@ -7,7 +7,7 @@ import type { RequestHandler } from './$types';
 // What the organisation's thinking cost across every agent: today and the last `days` days (1–31,
 // default 7), by day, model, and agent, against the agents' budgets added up. One read of the
 // organisation's rollup, which each agent's ledger reports to; it can lag by a few seconds. Each
-// agent's own ledger (`/api/thinking/agents/<handle>/usage`) is the exact figure.
+// agent's own ledger (`/api/thinking/agents/<id>/usage`) is the exact figure.
 
 const usageQuery = createValidator<{ days?: string }>({
 	type: 'object',

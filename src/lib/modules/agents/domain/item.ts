@@ -1,4 +1,4 @@
-import type { AgentAddress, Handle } from './agent';
+import type { AgentAddress, AgentId } from './agent';
 import { InvalidInboxQueryError } from './errors';
 
 // An item is anything that arrived in an agent's home, whatever the channel: a chat message, an
@@ -121,7 +121,8 @@ export const edgeKinds = [
 	'caused-by',
 	'reply-to',
 	'sent-to',
-	'mentions'
+	'mentions',
+	'via'
 ] as const;
 export type EdgeKind = (typeof edgeKinds)[number] | (string & {});
 
@@ -234,8 +235,8 @@ export const inboxRules = {
 } as const;
 
 /** The receipt target for an item that arrived in an agent's inbox. Chat keeps `message/<id>`. */
-export function inboxTarget(handle: Handle, itemId: string): string {
-	return `agent:${handle}/inbox/${itemId}`;
+export function inboxTarget(agentId: AgentId, itemId: string): string {
+	return `agent:${agentId}/inbox/${itemId}`;
 }
 
 export function previewOf(body: string): string {

@@ -29,7 +29,7 @@ const cheap = model('maker/cheap', 100_000, 500_000);
 const t0 = new Date('2026-12-09T10:00:00Z');
 const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
 
-const scope: LedgerScope = { organizationId: 'org-1', agent: { id: 'agent-1', handle: 'scout' } };
+const scope: LedgerScope = { organizationId: 'org-1', agent: { id: 'agent-1', name: 'Scout' } };
 
 function request(overrides: Partial<ReservationRequest> = {}): ReservationRequest {
 	return {
@@ -80,7 +80,7 @@ describe('ownership', () => {
 	it('belongs to the first agent and organisation that use it, and refuses any other', () => {
 		store.settings(scope);
 		expect(() => store.settings({ ...scope, organizationId: 'org-2' })).toThrow(/another agent/);
-		expect(() => store.reserve(request({ agent: { id: 'agent-2', handle: 'scout' } }))).toThrow(
+		expect(() => store.reserve(request({ agent: { id: 'agent-2', name: 'Scout' } }))).toThrow(
 			/another agent/
 		);
 		expect(store.recent(scope, 10)).toEqual([]);
@@ -135,7 +135,7 @@ describe('reserving', () => {
 		const usage = store.settle(scope, answered('id-0001', 1_200));
 		expect(usage).toMatchObject({
 			id: 'id-0001',
-			agent: 'scout',
+			agent: 'agent-1',
 			model: 'maker/fast',
 			costMicroUsd: 1_200,
 			costSource: 'reported',
@@ -153,7 +153,7 @@ describe('reserving', () => {
 			refusal: 'no_key',
 			costMicroUsd: 0,
 			model: null,
-			agent: 'scout'
+			agent: 'agent-1'
 		});
 		expect(store.totals(scope, '2026-12-09', '2026-12-09')).toEqual([
 			expect.objectContaining({ calls: 1, refused: 1, costMicroUsd: 0 })
@@ -224,7 +224,7 @@ describe('settling', () => {
 			expect.arrayContaining([
 				{
 					day: '2026-12-09',
-					agent: 'scout',
+					agent: 'agent-1',
 					model: 'maker/fast',
 					task: 'reply',
 					calls: 2,
@@ -263,7 +263,7 @@ describe('reporting to the rollup', () => {
 		const [report] = store.reports(at(2));
 		expect(report).toMatchObject({
 			organizationId: 'org-1',
-			agent: { id: 'agent-1', handle: 'scout' },
+			agent: { id: 'agent-1', name: 'Scout' },
 			day: '2026-12-09',
 			dailyBudgetMicroUsd: 1_000_000,
 			rows: [expect.objectContaining({ calls: 1, costMicroUsd: 1_200 })]

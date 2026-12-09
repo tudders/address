@@ -1,7 +1,7 @@
 <!--
 	The owner's conversation with one agent. It owns its data after the first page: it sends through
 	the page's `send` action (enhanced, never a document POST) and catches up by polling the same
-	change feed the Expo app reads, `GET /api/agents/<handle>/messages?after=<cursor>`. Messages are
+	change feed the Expo app reads, `GET /api/agents/<id>/messages?after=<cursor>`. Messages are
 	upserted by id, so a status change replaces the message it belongs to.
 -->
 <script lang="ts">
@@ -12,10 +12,10 @@
 	import type { Page } from '$lib/shared/keyset-cursor';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import { onMount, untrack } from 'svelte';
-	import type { AgentAddress, Handle } from '../domain/agent';
+	import type { AgentAddress, AgentId } from '../domain/agent';
 	import { isSettled, messageRules, type Message } from '../domain/message';
 
-	let { handle, agent, first }: { handle: Handle; agent: AgentAddress; first: Page<Message> } =
+	let { agentId, agent, first }: { agentId: AgentId; agent: AgentAddress; first: Page<Message> } =
 		$props();
 
 	/** Poll quickly while a reply is owed, slowly otherwise. */
@@ -52,7 +52,7 @@
 			for (;;) {
 				const query = cursor ? `?limit=200&after=${encodeURIComponent(cursor)}` : '?limit=200';
 				const response = await fetch(
-					`${resolve('/api/agents/[handle]/messages', { handle })}${query}`,
+					`${resolve('/api/agents/[agent]/messages', { agent: agentId })}${query}`,
 					{ headers: { accept: 'application/json' } }
 				);
 				if (!response.ok) {

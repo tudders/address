@@ -18,7 +18,7 @@ export const GET: RequestHandler = ({ url, locals, params, platform }) =>
 	respond(async () => {
 		const member = memberOf(platform, locals);
 		const { days } = readQuery(url, usageQuery);
-		const scope = await agentScope(member, params.handle);
+		const scope = await agentScope(member, params.agent);
 		const view = await member.thinking.viewUsage(scope, days ? Number(days) : undefined);
 		return json(usageView(view));
 	});

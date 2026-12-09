@@ -4,7 +4,7 @@ import { createAgents } from '$lib/modules/agents/server';
 import { error, json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-// Mail to `<handle>@<AGENT_EMAIL_DOMAIN>`. Not a public endpoint: the Worker's `email` handler
+// Mail to an issued address at `<AGENT_EMAIL_DOMAIN>`. Not a public endpoint: the Worker's `email` handler
 // (worker.js) hands each message to the app through this route, with a token it makes up for that
 // one call and passes in the call's own `env`. No request from outside ever carries that env, so
 // from outside this route does not exist (404).

@@ -39,7 +39,7 @@ export interface PlaceDescription {
 const actAs = {
 	type: 'string',
 	description:
-		"Optional. The handle of one of your organisation's agents to act as. Omit it to act as yourself."
+		"Optional. The id of one of your organisation's agents to act as. Omit it to act as yourself."
 } as const;
 
 /**

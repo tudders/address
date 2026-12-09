@@ -89,10 +89,10 @@ export async function viewOverview(
 		throw new LedgerUnavailableError();
 	}
 	const report = summarise(snapshot.totals, today, span);
-	const byHandle = new Map(report.byAgent.map((row) => [row.agent, row]));
+	const byAgent = new Map(report.byAgent.map((row) => [row.agent, row]));
 	const agents = snapshot.agents
 		.map((agent) => {
-			const row = byHandle.get(agent.handle);
+			const row = byAgent.get(agent.agentId);
 			return {
 				...agent,
 				todayMicroUsd: row?.todayMicroUsd ?? 0,
@@ -104,7 +104,8 @@ export async function viewOverview(
 			(a, b) =>
 				b.todayMicroUsd - a.todayMicroUsd ||
 				b.windowMicroUsd - a.windowMicroUsd ||
-				a.handle.localeCompare(b.handle)
+				a.name.localeCompare(b.name) ||
+				a.agentId.localeCompare(b.agentId)
 		);
 	const combined = snapshot.agents.reduce((sum, agent) => sum + agent.dailyBudgetMicroUsd, 0);
 

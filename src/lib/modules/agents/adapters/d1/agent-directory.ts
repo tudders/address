@@ -9,8 +9,7 @@ import type { AgentDirectory } from '../../ports/agent-directory';
 function toListing(row: schema.AgentListingRow): AgentListing {
 	return {
 		agentId: row.id,
-		handle: row.handle,
-		address: addressOf(row.handle),
+		address: addressOf(row.id),
 		name: row.name,
 		purpose: row.purpose,
 		organizationId: row.organizationId,
@@ -24,25 +23,21 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 	const table = schema.agentListing;
 
 	return {
-		async claim(listing) {
-			// The insert IS the uniqueness check: a taken handle conflicts and returns no row, with no
-			// read-then-write race between two owners reaching for the same name.
-			const inserted = await db
+		async register(listing) {
+			// A retried birth inserts the same id again; that is the same agent, not a conflict.
+			await db
 				.insert(table)
 				.values({
 					id: listing.agentId,
 					organizationId: listing.organizationId,
 					bornByUserId: listing.bornByUserId,
-					handle: listing.handle,
 					name: listing.name,
 					purpose: listing.purpose,
 					profileVersion: 1,
 					createdAt: listing.bornAt,
 					updatedAt: listing.bornAt
 				})
-				.onConflictDoNothing()
-				.returning({ id: table.id });
-			return inserted.length > 0 ? 'claimed' : 'taken';
+				.onConflictDoNothing();
 		},
 
 		async release(agentId) {
@@ -76,18 +71,17 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 			}));
 		},
 
-		async findInOrganisation(organizationId, handle) {
+		async findInOrganisation(organizationId, agentId) {
 			const row = await db
 				.select()
 				.from(table)
-				.where(and(eq(table.organizationId, organizationId), eq(table.handle, handle)))
+				.where(and(eq(table.id, agentId), eq(table.organizationId, organizationId)))
 				.get();
 			return row ? toListing(row) : null;
 		},
 
-		async findByHandle(handle) {
-			// The unique handle index answers this with one row.
-			const row = await db.select().from(table).where(eq(table.handle, handle)).get();
+		async findById(agentId) {
+			const row = await db.select().from(table).where(eq(table.id, agentId)).get();
 			return row ? toListing(row) : null;
 		},
 

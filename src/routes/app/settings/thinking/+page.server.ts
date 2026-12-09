@@ -1,5 +1,5 @@
 // The thinking settings tab: every agent's thinking at a glance. Each agent owns its models and its
-// budget (changed on `/app/agents/<handle>/thinking`); this is the owner's overview, read in one go
+// budget (changed on `/app/agents/<id>/thinking`); this is the owner's overview, read in one go
 // from the organisation's rollup, beside the directory's list of agents.
 
 import { thinkingFor } from '$lib/composition/thinking';
@@ -21,11 +21,11 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 	// The newest page of agents. One that has never thought or been set up has not reported to the
 	// rollup yet: it has the default budget and has spent nothing.
 	const agents = both.then(([page, view]) => {
-		const reported = new Map(view.agents.map((agent) => [agent.handle, agent]));
+		const reported = new Map(view.agents.map((agent) => [agent.agentId, agent]));
 		return page.items.map((listing) => {
-			const seen = reported.get(listing.handle);
+			const seen = reported.get(listing.agentId);
 			return {
-				handle: listing.handle,
+				agentId: listing.agentId,
 				name: listing.name,
 				reported: seen !== undefined,
 				dailyBudgetMicroUsd: seen?.dailyBudgetMicroUsd ?? defaultDailyBudget,

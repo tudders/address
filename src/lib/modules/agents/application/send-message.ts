@@ -12,7 +12,7 @@ import type { AgentsDependencies } from './dependencies';
 export interface SendMessageInput {
 	readonly organizationId: string;
 	readonly userId: string;
-	readonly handle: string;
+	readonly agentId: string;
 	readonly body: string;
 	readonly clientId: string;
 }
@@ -35,7 +35,7 @@ export async function sendMessage(
 		throw error;
 	}
 
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.handle);
+	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
 	if (!listing) return { ok: false, error: new AgentNotFoundError() };
 
 	try {

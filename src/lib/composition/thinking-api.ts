@@ -52,17 +52,15 @@ export function memberOf(platform: App.Platform | undefined, locals: App.Locals)
 export async function scopeOf(
 	env: Env,
 	organizationId: string,
-	handle: string
+	agentId: string
 ): Promise<LedgerScope | null> {
-	const listing = await createAgents(env).find(organizationId, handle);
-	return listing
-		? { organizationId, agent: { id: listing.agentId, handle: listing.handle } }
-		: null;
+	const listing = await createAgents(env).find(organizationId, agentId);
+	return listing ? { organizationId, agent: { id: listing.agentId, name: listing.name } } : null;
 }
 
-export async function agentScope(member: Member, handle: string): Promise<LedgerScope> {
-	const scope = await scopeOf(member.env, member.organizationId, handle);
-	if (!scope) throw new ApiRefusal(404, 'not_found', 'No agent with that handle here.');
+export async function agentScope(member: Member, agentId: string): Promise<LedgerScope> {
+	const scope = await scopeOf(member.env, member.organizationId, agentId);
+	if (!scope) throw new ApiRefusal(404, 'not_found', 'No agent with that id here.');
 	return scope;
 }
 
@@ -149,7 +147,8 @@ export function overviewView(view: OverviewView) {
 		byDay: view.report.byDay,
 		byModel: view.report.byModel,
 		agents: view.agents.map((agent) => ({
-			handle: agent.handle,
+			agentId: agent.agentId,
+			name: agent.name,
 			dailyBudgetMicroUsd: agent.dailyBudgetMicroUsd,
 			todayMicroUsd: agent.todayMicroUsd,
 			windowMicroUsd: agent.windowMicroUsd,

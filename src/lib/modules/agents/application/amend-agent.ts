@@ -11,7 +11,7 @@ import type { AgentsDependencies } from './dependencies';
 export interface AmendAgentInput {
 	readonly organizationId: string;
 	readonly userId: string;
-	readonly handle: string;
+	readonly agentId: string;
 	readonly name?: string;
 	readonly purpose?: string;
 	readonly discoverable?: boolean;
@@ -38,7 +38,7 @@ export async function amendAgent(
 		throw error;
 	}
 
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.handle);
+	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
 	if (!listing) return { ok: false, error: new AgentNotFoundError() };
 
 	try {

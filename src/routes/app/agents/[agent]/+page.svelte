@@ -14,6 +14,7 @@
 	inbox={data.inbox}
 	hook={data.hook}
 	hookUrl={data.hookUrl}
-	emailAddress={data.emailAddress}
+	emailDomain={data.emailDomain}
+	addresses={data.addresses}
 	trail={data.trail}
 />

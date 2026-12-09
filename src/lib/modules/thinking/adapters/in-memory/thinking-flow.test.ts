@@ -45,8 +45,8 @@ const catalogue: ModelCatalogue = {
 
 const now = new Date('2026-12-09T12:00:00Z');
 
-const scout: LedgerScope = { organizationId: 'org-1', agent: { id: 'a-scout', handle: 'scout' } };
-const atlas: LedgerScope = { organizationId: 'org-1', agent: { id: 'a-atlas', handle: 'atlas' } };
+const scout: LedgerScope = { organizationId: 'org-1', agent: { id: 'a-scout', name: 'Scout' } };
+const atlas: LedgerScope = { organizationId: 'org-1', agent: { id: 'a-atlas', name: 'Atlas' } };
 
 const instruction = (role: 'system' | 'user', content: string): PromptPart => ({
 	trust: 'instruction',
@@ -105,7 +105,7 @@ describe('think', () => {
 			attempts: 1,
 			screening: [],
 			usage: {
-				agent: 'scout',
+				agent: 'a-scout',
 				task: 'reply',
 				model: fast.id,
 				costMicroUsd: 321,
@@ -118,7 +118,7 @@ describe('think', () => {
 		expect(world.gateway.requests[0]).toMatchObject({
 			maxOutputTokens: 1_024,
 			requestId: 'r-1',
-			trace: { agent: 'scout', task: 'reply', causeId: 'message-1' }
+			trace: { agent: 'a-scout', task: 'reply', causeId: 'message-1' }
 		});
 		expect(ledger.held).toEqual([]);
 	});
@@ -153,7 +153,7 @@ describe('think', () => {
 		expect(thought).toMatchObject({ ok: false, refusal: { code: 'no_key' }, attempts: 0 });
 		expect(world.gateway.requests).toEqual([]);
 		expect(ledger.records).toMatchObject([
-			{ outcome: 'refused', refusal: 'no_key', costMicroUsd: 0, agent: 'scout' }
+			{ outcome: 'refused', refusal: 'no_key', costMicroUsd: 0, agent: 'a-scout' }
 		]);
 	});
 
@@ -205,7 +205,7 @@ describe('think', () => {
 			refusal: { code: 'budget_used', message: "This agent's daily model budget is used." }
 		});
 		const spent = ledger.records
-			.filter((r) => r.agent === 'scout')
+			.filter((r) => r.agent === 'a-scout')
 			.reduce((sum, r) => sum + r.costMicroUsd, 0);
 		expect(spent).toBeLessThanOrEqual(8_000);
 
@@ -369,7 +369,7 @@ describe('settings', () => {
 		const world = deps();
 		const view = await viewSettings(world, scout);
 		expect(view).toMatchObject({
-			agent: 'scout',
+			agent: 'a-scout',
 			keyConnected: true,
 			settings: { version: 0, dailyBudgetMicroUsd: 1_000_000 }
 		});
@@ -432,7 +432,7 @@ describe('usage', () => {
 			spentTodayMicroUsd: 2_500,
 			remainingTodayMicroUsd: 997_500
 		});
-		expect(view.recent.map((r) => r.agent)).toEqual(['scout', 'scout']);
+		expect(view.recent.map((r) => r.agent)).toEqual(['a-scout', 'a-scout']);
 	});
 
 	it('shows the owner every agent at once, against their budgets added up', async () => {
@@ -447,10 +447,12 @@ describe('usage', () => {
 		await think(world, ask('three', { agent: atlas.agent }));
 
 		const overview = await viewOverview(world, 'org-1', 7);
-		expect(overview.agents.map((a) => [a.handle, a.todayMicroUsd, a.dailyBudgetMicroUsd])).toEqual([
-			['atlas', 5_000, 3_000_000],
-			['scout', 2_500, 1_000_000]
-		]);
+		expect(overview.agents.map((a) => [a.agentId, a.todayMicroUsd, a.dailyBudgetMicroUsd])).toEqual(
+			[
+				['a-atlas', 5_000, 3_000_000],
+				['a-scout', 2_500, 1_000_000]
+			]
+		);
 		expect(overview.budget).toEqual({
 			dailyMicroUsd: 4_000_000,
 			spentTodayMicroUsd: 7_500,

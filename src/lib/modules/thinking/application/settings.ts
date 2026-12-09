@@ -46,7 +46,7 @@ export async function viewSettings(
 	const custom = settings.routes.map((route) => route.task).filter((task) => !(task in tasks));
 
 	return {
-		agent: scope.agent.handle,
+		agent: scope.agent.id,
 		settings,
 		keyConnected,
 		pricedOn: deps.catalogue.pricedOn,

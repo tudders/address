@@ -49,17 +49,21 @@ export class ClientIdConflictError extends AgentsError {
  */
 export class AgentNotFoundError extends AgentsError {
 	constructor() {
-		super('No agent with that handle here.', 'not_found');
+		super('No agent with that id here.', 'not_found');
 	}
 }
 
-/**
- * The handle already belongs to an agent, in this organisation or any other. Handles are global and
- * permanent: an address never changes hands.
- */
-export class HandleTakenError extends AgentsError {
-	constructor(handle: string) {
-		super(`The handle "${handle}" is taken. Choose another.`, 'handle_taken');
+/** A request to issue a mail address that can never succeed as written. The route answers 400. */
+export class InvalidAddressRequestError extends AgentsError {
+	constructor(message: string) {
+		super(message, 'invalid_address');
+	}
+}
+
+/** No such issued address in this agent's home. */
+export class AddressNotFoundError extends AgentsError {
+	constructor() {
+		super('This agent has issued no address with that id.', 'not_found');
 	}
 }
 
@@ -121,13 +125,19 @@ export function statusOf(error: AgentsError): number {
 		error instanceof InvalidAmendmentError ||
 		error instanceof InvalidMessageError ||
 		error instanceof InvalidInboxQueryError ||
+		error instanceof InvalidAddressRequestError ||
 		error instanceof HookNotConfiguredError ||
 		error instanceof InvalidSignatureError
 	)
 		return 400;
 	if (error instanceof InvalidArrivalError) return error.tooLarge ? 413 : 400;
-	if (error instanceof AgentNotFoundError || error instanceof ItemNotFoundError) return 404;
-	if (error instanceof HandleTakenError || error instanceof ClientIdConflictError) return 409;
+	if (
+		error instanceof AgentNotFoundError ||
+		error instanceof ItemNotFoundError ||
+		error instanceof AddressNotFoundError
+	)
+		return 404;
+	if (error instanceof ClientIdConflictError) return 409;
 	if (error instanceof HomeUnavailableError) return 503;
 	return 500;
 }

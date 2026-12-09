@@ -12,7 +12,8 @@ import { contentHashOf } from './content-hash';
 import type { ArrivalDependencies } from './dependencies';
 
 export interface ReceiveHookInput {
-	readonly handle: string;
+	/** The agent the webhook URL names, by id. */
+	readonly agentId: string;
 	/** The exact bytes received. The signature covers them, so they are never parsed first. */
 	readonly payload: string;
 	readonly signature: string | null;
@@ -38,7 +39,7 @@ export async function receiveHook(
 				true
 			);
 		}
-		const listing = await deps.directory.findByHandle(input.handle);
+		const listing = await deps.directory.findById(input.agentId);
 		if (!listing) throw new AgentNotFoundError();
 		const hook = await deps.homes.hookSecret(listing.agentId);
 		if (!hook) throw new HookNotConfiguredError();

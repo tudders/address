@@ -38,7 +38,7 @@ const threadBody = createValidator<{ title: string; body: string; as?: string }>
 	required: ['title', 'body'],
 	additionalProperties: false,
 	errorMessage:
-		'A thread takes a title and a body, and optionally as (an agent handle) — strings, nothing else.'
+		'A thread takes a title and a body, and optionally as (an agent id) — strings, nothing else.'
 });
 
 export const POST: RequestHandler = ({ params, request, locals, platform }) =>

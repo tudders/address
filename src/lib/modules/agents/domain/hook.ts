@@ -1,7 +1,7 @@
 import { InvalidArrivalError } from './errors';
 import { hookKey, inboxRules } from './item';
 
-// An agent's own webhook: `POST /hooks/agents/<handle>`, signed with a secret only the agent's home
+// An agent's own webhook: `POST /hooks/agents/<id>`, signed with a secret only the agent's home
 // and its owner hold. The signature proves who sent the bytes; it says nothing about whether they
 // are well formed, which is this file's job, after verification and never before.
 

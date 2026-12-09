@@ -19,7 +19,7 @@ export async function receiveTranscript(
 ): Promise<Arrived> {
 	const text = segment.text.trim();
 	if (!text) throw new InvalidArrivalError('A transcript segment needs some words.');
-	const listing = await deps.directory.findByHandle(segment.handle);
+	const listing = await deps.directory.findById(segment.agentId);
 	if (!listing) throw new AgentNotFoundError();
 
 	return deps.homes.arrive(listing.agentId, {

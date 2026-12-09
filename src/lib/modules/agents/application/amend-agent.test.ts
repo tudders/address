@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { amendAgent } from './amend-agent';
 import type { AgentsDependencies } from './dependencies';
-import { inboxNotUsed } from './not-used.testing';
+import { inboxNotUsed, routesNotUsed, testIds } from './not-used.testing';
 import type { AgentListing } from '../domain/agent';
 import { AgentNotFoundError, HomeUnavailableError, InvalidAmendmentError } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
@@ -13,8 +13,7 @@ const at = new Date('2026-12-09T10:00:00Z');
 
 const scout: AgentListing = {
 	agentId: 'agent-1',
-	handle: 'scout',
-	address: 'agent:scout',
+	address: 'agent:agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
 	organizationId: 'org-a',
@@ -27,12 +26,12 @@ function world(options: { homeFails?: boolean } = {}) {
 	const projections: unknown[] = [];
 
 	const directory: AgentDirectory = {
-		claim: async () => 'claimed',
+		register: async () => {},
 		release: async () => {},
 		listForOrganisation: async () => ({ items: [scout], next: null }),
-		findInOrganisation: async (organizationId, handle) =>
-			organizationId === scout.organizationId && handle === scout.handle ? scout : null,
-		findByHandle: async () => null,
+		findInOrganisation: async (organizationId, agentId) =>
+			organizationId === scout.organizationId && agentId === scout.agentId ? scout : null,
+		findById: async () => null,
 		project: async (projection) => {
 			projections.push(projection);
 		}
@@ -55,7 +54,6 @@ function world(options: { homeFails?: boolean } = {}) {
 			return {
 				profile: {
 					agentId,
-					handle: scout.handle,
 					address: scout.address,
 					name: change.amendment.name ?? scout.name,
 					purpose: change.amendment.purpose ?? scout.purpose,
@@ -78,11 +76,17 @@ function world(options: { homeFails?: boolean } = {}) {
 		}
 	};
 
-	const deps: AgentsDependencies = { directory, homes, newId: () => 'id', now: () => at };
+	const deps: AgentsDependencies = {
+		directory,
+		homes,
+		routes: routesNotUsed,
+		...testIds(),
+		now: () => at
+	};
 	return { deps, amendments, projections };
 }
 
-const caller = { organizationId: 'org-a', userId: 'user-9', handle: 'scout' };
+const caller = { organizationId: 'org-a', userId: 'user-9', agentId: 'agent-1' };
 
 describe('amending an agent', () => {
 	it("changes the home as the caller, and leaves the directory to the home's outbox", async () => {
@@ -107,7 +111,7 @@ describe('amending an agent', () => {
 		const { deps, amendments } = world();
 
 		const elsewhere = await amendAgent(deps, { ...caller, organizationId: 'org-b', name: 'X' });
-		const missing = await amendAgent(deps, { ...caller, handle: 'nobody', name: 'X' });
+		const missing = await amendAgent(deps, { ...caller, agentId: 'nobody', name: 'X' });
 
 		expect(elsewhere).toEqual({ ok: false, error: expect.any(AgentNotFoundError) });
 		expect(missing).toEqual(elsewhere);

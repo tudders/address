@@ -34,7 +34,12 @@
 			"migrations_dir": "drizzle"
 		}
 	],
-	"kv_namespaces": [{ "binding": "AUTH_KV" }, { "binding": "DIAGNOSTICS_KV" }],
+	"kv_namespaces": [
+		{ "binding": "AUTH_KV" },
+		{ "binding": "DIAGNOSTICS_KV" },
+		// Inbound mail routes: issued local part -> { agentId, addressId } (ADR 0007).
+		{ "binding": "MAIL_ROUTES" }
+	],
 	"r2_buckets": [{ "binding": "FILES" }],
 	"ai": { "binding": "AI" },
 	"durable_objects": {

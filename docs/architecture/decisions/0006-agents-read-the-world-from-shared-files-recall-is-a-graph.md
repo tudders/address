@@ -50,9 +50,9 @@ Prices used (Cloudflare published pricing; re-verify before each build that depe
 | Shared world | R2 immutable versions, edge cache, KV head pointers | Resources, places' published state, links, directory, fetched public web | Read-mostly, read by many, goes stale |
 | Archive      | R2 + Apache Iceberg via Pipelines                   | Every receipt and version, append-only                                   | Owner questions and index rebuilds    |
 
-**No agent read path touches D1.** Chat, mail, webhooks, and world reads resolve a handle through a
-KV entry (`handle:<h>` → `{agentId, orgId}`, written once at birth because handles never change),
-and the agent's own home checks ownership. Handle uniqueness moves to one Durable Object per handle;
+**No agent read path touches D1.** Agents are addressed by id (ADR 0007), so their home is found
+with no lookup, and inbound mail resolves its issued address through a KV route written once when
+the address is given out. The agent's own home checks ownership. There are no handles to keep unique;
 an organisation's agents, members, and invitations move to one per organisation (scale.md).
 
 The archive is never on an agent's read path.
@@ -170,4 +170,4 @@ its search behind the same port, so callers never change.
 
 Shard counts and keys; compaction cadence; the archive's query engine (R2 SQL pricing to verify);
 how subscriber lists are sharded; when shared derived summaries are allowed; the address format for
-shared resources beyond `agent:<handle>` and `place:<uri>`.
+shared resources beyond `agent:<id>` and `place:<uri>`.

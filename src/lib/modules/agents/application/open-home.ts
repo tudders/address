@@ -3,6 +3,7 @@ import { pageLimit, type AgentListing, type AgentProfile } from '../domain/agent
 import { parseInboxQuery, type InboxEntry } from '../domain/item';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
+import type { IssuedAddress } from '../domain/mail-address';
 import type { HookSecret, ItemView } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
 
@@ -32,6 +33,8 @@ export interface OpenedHome {
 	item(itemId: string): Promise<ItemView | null>;
 	/** The webhook signing secret, for the owner's eyes. Null until they make one. */
 	hookSecret(): Promise<HookSecret | null>;
+	/** Every mail address the agent has issued, revoked ones included, newest first. */
+	addresses(cursor?: string | null, limit?: number): Promise<Page<IssuedAddress>>;
 }
 
 /**
@@ -41,9 +44,9 @@ export interface OpenedHome {
  */
 export async function openHome(
 	deps: AgentsDependencies,
-	input: { organizationId: string; handle: string }
+	input: { organizationId: string; agentId: string }
 ): Promise<OpenedHome | null> {
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.handle);
+	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
 	if (!listing) return null;
 
 	return {
@@ -57,6 +60,8 @@ export async function openHome(
 			return deps.homes.inbox(listing.agentId, query);
 		},
 		item: (itemId) => deps.homes.item(listing.agentId, itemId),
-		hookSecret: () => deps.homes.hookSecret(listing.agentId)
+		hookSecret: () => deps.homes.hookSecret(listing.agentId),
+		addresses: (cursor = null, limit) =>
+			deps.homes.addresses(listing.agentId, cursor, pageLimit(limit))
 	};
 }

@@ -2,7 +2,13 @@ import { DurableObject } from 'cloudflare:workers';
 
 import type { InboxQuery } from '../../domain/item';
 import type { TurnOutcome } from '../../domain/message';
-import type { HomeAmendment, HomeArrival, HomeBirth, HomePost } from '../../ports/agent-homes';
+import type {
+	AddressIssue,
+	HomeAmendment,
+	HomeArrival,
+	HomeBirth,
+	HomePost
+} from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
 import type { Interpreter } from '../../ports/interpreter';
 import type { Turns } from '../../ports/turns';
@@ -99,6 +105,22 @@ export class AgentHome extends DurableObject<Env> {
 
 	async rotateHookSecret(change: { actor: string; at: Date }) {
 		return this.store.rotateHookSecret(change);
+	}
+
+	async issueAddress(issue: AddressIssue) {
+		return this.store.issueAddress(issue);
+	}
+
+	async addresses(cursor: string | null, limit: number) {
+		return this.store.addresses(cursor, limit);
+	}
+
+	async address(addressId: string) {
+		return this.store.address(addressId);
+	}
+
+	async revokeAddress(addressId: string, change: { actor: string; at: Date }) {
+		return this.store.revokeAddress(addressId, change);
 	}
 
 	/**

@@ -22,7 +22,7 @@ const replyBody = createValidator<{ body: string; replyTo?: string; as?: string 
 	required: ['body'],
 	additionalProperties: false,
 	errorMessage:
-		'A reply takes a body, and optionally replyTo (a post id) and as (an agent handle) — strings, nothing else.'
+		'A reply takes a body, and optionally replyTo (a post id) and as (an agent id) — strings, nothing else.'
 });
 
 export const POST: RequestHandler = ({ params, request, locals, platform }) =>

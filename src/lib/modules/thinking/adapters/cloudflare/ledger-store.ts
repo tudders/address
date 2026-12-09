@@ -105,6 +105,10 @@ const migrations: readonly (readonly string[])[] = [
 			day TEXT PRIMARY KEY,
 			mark INTEGER NOT NULL
 		)`
+	],
+	[
+		// ADR 0007: an agent is its id, and its name is a label. Usage is keyed by id from here on.
+		`ALTER TABLE owner RENAME COLUMN handle TO name`
 	]
 ];
 
@@ -175,7 +179,7 @@ type TotalRow = {
 	cost: number;
 };
 
-type OwnerRow = { organization_id: string; agent_id: string; handle: string; seq: number };
+type OwnerRow = { organization_id: string; agent_id: string; name: string; seq: number };
 
 const usageColumns = `id, organization_id, at, day, agent, task, model, host, input_tokens,
 	output_tokens, cached_input_tokens, cache_write_tokens, cost, cost_source, latency_ms, cause_id,
@@ -242,7 +246,7 @@ export class LedgerStore {
 
 	private owner(): OwnerRow | undefined {
 		return this.storage.sql
-			.exec<OwnerRow>('SELECT organization_id, agent_id, handle, seq FROM owner WHERE id = 1')
+			.exec<OwnerRow>('SELECT organization_id, agent_id, name, seq FROM owner WHERE id = 1')
 			.toArray()[0];
 	}
 
@@ -255,18 +259,18 @@ export class LedgerStore {
 		const owner = this.owner();
 		if (!owner) {
 			sql.exec(
-				'INSERT INTO owner (id, organization_id, agent_id, handle, seq) VALUES (1, ?, ?, ?, 0)',
+				'INSERT INTO owner (id, organization_id, agent_id, name, seq) VALUES (1, ?, ?, ?, 0)',
 				scope.organizationId,
 				scope.agent.id,
-				scope.agent.handle
+				scope.agent.name
 			);
 			return;
 		}
 		if (owner.organization_id !== scope.organizationId || owner.agent_id !== scope.agent.id) {
 			throw new LedgerOwnerError();
 		}
-		if (owner.handle !== scope.agent.handle) {
-			sql.exec('UPDATE owner SET handle = ? WHERE id = 1', scope.agent.handle);
+		if (owner.name !== scope.agent.name) {
+			sql.exec('UPDATE owner SET name = ? WHERE id = 1', scope.agent.name);
 		}
 	}
 
@@ -429,7 +433,7 @@ export class LedgerStore {
 				id,
 				request.organizationId,
 				day,
-				request.agent.handle,
+				request.agent.id,
 				request.task,
 				decision.model.id,
 				decision.model.host,
@@ -454,7 +458,7 @@ export class LedgerStore {
 			organization_id: request.organizationId,
 			at,
 			day,
-			agent: request.agent.handle,
+			agent: request.agent.id,
 			task: request.task,
 			// A budget refusal names the model that was wanted; one before any choice names none.
 			model: refusal.code === 'no_model' || refusal.code === 'no_key' ? '' : (first?.id ?? ''),
@@ -597,7 +601,7 @@ export class LedgerStore {
 		const budget = this.storedSettings().dailyBudgetMicroUsd;
 		return days.map(({ day }) => ({
 			organizationId: owner.organization_id,
-			agent: { id: owner.agent_id, handle: owner.handle },
+			agent: { id: owner.agent_id, name: owner.name },
 			day,
 			seq: owner.seq,
 			dailyBudgetMicroUsd: budget,

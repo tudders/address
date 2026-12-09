@@ -19,6 +19,7 @@
 	} from '@lucide/svelte';
 	import type { AgentListing, AgentProfile } from '../domain/agent';
 	import type { InboxEntry } from '../domain/item';
+	import type { IssuedAddress } from '../domain/mail-address';
 	import type { Message } from '../domain/message';
 	import type { Receipt } from '../domain/receipt';
 	import AgentAddresses from './agent-addresses.svelte';
@@ -32,7 +33,8 @@
 		inbox,
 		hook,
 		hookUrl,
-		emailAddress,
+		emailDomain,
+		addresses,
 		trail
 	}: {
 		listing: AgentListing;
@@ -44,7 +46,10 @@
 		/** Whether the agent has a webhook secret, and since when. Never the secret. */
 		hook: Promise<{ createdAt: Date } | null>;
 		hookUrl: string;
-		emailAddress: string | null;
+		/** The agent mail domain, or null when agent email is off. */
+		emailDomain: string | null;
+		/** The newest page of the mail addresses the agent has issued. */
+		addresses: Promise<readonly IssuedAddress[]>;
 		trail: Promise<readonly Receipt[]>;
 	} = $props();
 </script>
@@ -68,7 +73,7 @@
 				>
 			</div>
 			<a
-				href={resolve('/app/agents/[handle]/thinking', { handle: listing.handle })}
+				href={resolve('/app/agents/[agent]/thinking', { agent: listing.agentId })}
 				class="ml-auto inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
 			>
 				<Brain class="size-4" aria-hidden="true" /> Models and budget
@@ -112,7 +117,7 @@
 		{#await messages}
 			<div class="h-40 animate-pulse rounded-lg border bg-muted/40" aria-label="Loading chat"></div>
 		{:then first}
-			<AgentChat handle={listing.handle} agent={listing.address} {first} />
+			<AgentChat agentId={listing.agentId} agent={listing.address} {first} />
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The conversation could not be read.</p>
 		{/await}
@@ -131,7 +136,7 @@
 				aria-label="Loading inbox"
 			></div>
 		{:then first}
-			<AgentInbox handle={listing.handle} {first} />
+			<AgentInbox agentId={listing.agentId} {first} />
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The inbox could not be read.</p>
 		{/await}
@@ -143,13 +148,19 @@
 		</h2>
 		<Card>
 			<CardContent>
-				{#await hook}
+				{#await Promise.all([hook, addresses])}
 					<div
 						class="h-16 animate-pulse rounded-lg bg-muted/40"
 						aria-label="Loading addresses"
 					></div>
-				{:then current}
-					<AgentAddresses handle={listing.handle} {hookUrl} {emailAddress} hook={current} />
+				{:then [current, issued]}
+					<AgentAddresses
+						agentId={listing.agentId}
+						{hookUrl}
+						{emailDomain}
+						addresses={issued}
+						hook={current}
+					/>
 				{:catch}
 					<p role="alert" class="text-sm text-destructive">The addresses could not be read.</p>
 				{/await}

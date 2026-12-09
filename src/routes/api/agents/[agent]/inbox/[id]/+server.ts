@@ -8,7 +8,7 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = ({ params, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const view = await home.item(params.id);
 		if (!view) throw new ItemNotFoundError();
 		return json(view);

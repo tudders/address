@@ -1,4 +1,4 @@
-import { addressOf, type Handle } from '../../domain/agent';
+import { addressOf, type AgentId } from '../../domain/agent';
 import {
 	chatLocale,
 	inboxRules,
@@ -205,10 +205,10 @@ function json<T>(text: string | null, fallback: T): T {
 	}
 }
 
-export function toItem(row: ItemRow, handle: Handle): Item {
+export function toItem(row: ItemRow, agentId: AgentId): Item {
 	return {
 		id: row.id,
-		agent: addressOf(handle),
+		agent: addressOf(agentId),
 		channel: row.channel,
 		locale: row.locale,
 		author: row.author,
@@ -245,10 +245,10 @@ export function snippetParts(snippet: string): SnippetPart[] {
 	return parts;
 }
 
-export function toEntry(row: EntryRow, handle: Handle): InboxEntry {
+export function toEntry(row: EntryRow, agentId: AgentId): InboxEntry {
 	return {
 		id: row.id,
-		agent: addressOf(handle),
+		agent: addressOf(agentId),
 		channel: row.channel,
 		locale: row.locale,
 		author: row.author,
@@ -268,10 +268,10 @@ export function toEntry(row: EntryRow, handle: Handle): InboxEntry {
 }
 
 /** A chat item, as the chat contract has always shown it (docs/neon/expo-client.md, "Chat"). */
-export function toMessage(row: ItemRow, handle: Handle): Message {
+export function toMessage(row: ItemRow, agentId: AgentId): Message {
 	return {
 		id: row.id,
-		agent: addressOf(handle),
+		agent: addressOf(agentId),
 		author: row.author,
 		body: row.body,
 		createdAt: new Date(row.received_at),

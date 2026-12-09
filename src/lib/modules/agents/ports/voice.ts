@@ -4,8 +4,8 @@
  * shape one must produce. Audio, if kept, goes to R2 first and arrives here as a key.
  */
 export interface TranscriptSegment {
-	/** The agent called. */
-	readonly handle: string;
+	/** The agent called, by id. */
+	readonly agentId: string;
 	/** The provider's call id: every segment of one call shares the locale `call:<callId>`. */
 	readonly callId: string;
 	/** Position of this segment in the call, from 0. With the call id, the redelivery key. */

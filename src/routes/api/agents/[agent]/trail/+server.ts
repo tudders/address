@@ -11,7 +11,7 @@ const pageQuery = createValidator<PageQuery>(pageQuerySchema);
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const { cursor, limit } = pageOf(readQuery(url, pageQuery));
 		return json(await home.trail(cursor, limit));
 	});

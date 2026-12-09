@@ -24,7 +24,7 @@
 		/** Unawaited: each list is its own section with its own pending state. */
 		orgPlaces: Promise<readonly PlaceListing[]>;
 		publicPlaces: Promise<readonly PlaceListing[]>;
-		agents: Promise<readonly { handle: string; name: string }[]>;
+		agents: Promise<readonly { agentId: string; name: string }[]>;
 		message?: string | null;
 		messageFailed?: boolean;
 	} = $props();

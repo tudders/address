@@ -8,7 +8,7 @@ import type { AgentBudget, DailyTotal } from '../domain/usage';
 export interface RollupSnapshot {
 	/** Every agent that has reported, with its daily cap. */
 	readonly agents: readonly AgentBudget[];
-	/** Daily totals for the requested days, for every reporting agent (`agent` is the handle). */
+	/** Daily totals for the requested days, for every reporting agent (`agent` is the agent id). */
 	readonly totals: readonly DailyTotal[];
 }
 

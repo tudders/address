@@ -60,6 +60,11 @@ const migrations: readonly (readonly string[])[] = [
 			cost INTEGER NOT NULL,
 			PRIMARY KEY (day, agent_id, model, task)
 		)`
+	],
+	[
+		// ADR 0007: an agent is its id, and its name is a label. Totals are keyed by id alone.
+		`ALTER TABLE agent RENAME COLUMN handle TO name`,
+		`ALTER TABLE daily_total DROP COLUMN handle`
 	]
 ];
 
@@ -69,7 +74,7 @@ export const rollupRetentionDays = 400;
 
 type TotalRow = {
 	day: string;
-	handle: string;
+	agent_id: string;
 	model: string;
 	task: string;
 	calls: number;
@@ -130,12 +135,11 @@ export class RollupStore {
 			);
 			for (const row of report.rows) {
 				sql.exec(
-					`INSERT INTO daily_total (day, agent_id, handle, model, task, calls, answered, failed,
+					`INSERT INTO daily_total (day, agent_id, model, task, calls, answered, failed,
 						refused, input_tokens, output_tokens, cached_input_tokens, cost)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					report.day,
 					report.agent.id,
-					report.agent.handle,
 					row.model ?? '',
 					row.task,
 					row.calls,
@@ -148,15 +152,15 @@ export class RollupStore {
 					row.costMicroUsd
 				);
 			}
-			// The agent's cap and handle as of its newest report.
+			// The agent's cap and name as of its newest report.
 			sql.exec(
-				`INSERT INTO agent (agent_id, handle, daily_budget, seq, reported_at) VALUES (?, ?, ?, ?, ?)
-				 ON CONFLICT (agent_id) DO UPDATE SET handle = excluded.handle,
+				`INSERT INTO agent (agent_id, name, daily_budget, seq, reported_at) VALUES (?, ?, ?, ?, ?)
+				 ON CONFLICT (agent_id) DO UPDATE SET name = excluded.name,
 					daily_budget = excluded.daily_budget, seq = excluded.seq,
 					reported_at = excluded.reported_at
 				 WHERE excluded.seq > agent.seq`,
 				report.agent.id,
-				report.agent.handle,
+				report.agent.name,
 				report.dailyBudgetMicroUsd,
 				report.seq,
 				report.at.getTime()
@@ -185,19 +189,19 @@ export class RollupStore {
 	read(fromDay: string, toDay: string): RollupSnapshot {
 		const sql = this.storage.sql;
 		const agents: AgentBudget[] = sql
-			.exec<{ agent_id: string; handle: string; daily_budget: number; reported_at: number }>(
-				'SELECT agent_id, handle, daily_budget, reported_at FROM agent ORDER BY handle'
+			.exec<{ agent_id: string; name: string; daily_budget: number; reported_at: number }>(
+				'SELECT agent_id, name, daily_budget, reported_at FROM agent ORDER BY name, agent_id'
 			)
 			.toArray()
 			.map((row) => ({
 				agentId: row.agent_id,
-				handle: row.handle,
+				name: row.name,
 				dailyBudgetMicroUsd: row.daily_budget,
 				reportedAt: new Date(row.reported_at)
 			}));
 		const totals: DailyTotal[] = sql
 			.exec<TotalRow>(
-				`SELECT day, handle, model, task, calls, answered, failed, refused, input_tokens,
+				`SELECT day, agent_id, model, task, calls, answered, failed, refused, input_tokens,
 					output_tokens, cached_input_tokens, cost
 				 FROM daily_total WHERE day >= ? AND day <= ? ORDER BY day`,
 				fromDay,
@@ -206,7 +210,7 @@ export class RollupStore {
 			.toArray()
 			.map((row) => ({
 				day: row.day,
-				agent: row.handle,
+				agent: row.agent_id,
 				model: row.model || null,
 				task: row.task,
 				calls: row.calls,

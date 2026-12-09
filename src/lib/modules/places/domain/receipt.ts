@@ -8,7 +8,7 @@ export type ReceiptResult = 'ok' | 'refused' | 'failed';
 
 export interface PlaceReceipt {
 	readonly id: string;
-	/** `user:<id>` or `agent:<handle>`. */
+	/** `user:<id>` or `agent:<id>`. */
 	readonly actor: string;
 	readonly verb: PlaceVerb;
 	/** `place:<slug>`, `place:<slug>/thread/<id>`, or `place:<slug>/post/<id>`. */

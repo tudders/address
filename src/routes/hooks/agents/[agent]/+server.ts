@@ -20,7 +20,7 @@ export const POST: RequestHandler = ({ params, request, platform }) =>
 		const payload = await request.text();
 		const arrived = unwrap(
 			await agents.receiveHook({
-				handle: params.handle,
+				agentId: params.agent,
 				payload,
 				signature: request.headers.get(hookRules.signatureHeader)
 			})

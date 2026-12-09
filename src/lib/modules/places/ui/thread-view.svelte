@@ -32,7 +32,7 @@
 		/** Posts in the order the place received them. */
 		posts: Page<Post>;
 		/** Unawaited: only the "post as" choices depend on it. */
-		agents: Promise<readonly { handle: string; name: string }[]>;
+		agents: Promise<readonly { agentId: string; name: string }[]>;
 		/** True when showing a page after the first, so a link back to the start is offered. */
 		paged?: boolean;
 		message?: string | null;

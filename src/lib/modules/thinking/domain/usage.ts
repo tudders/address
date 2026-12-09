@@ -17,7 +17,7 @@ export type CostSource = 'reported' | 'catalogue' | 'none';
 export interface UsageRecord {
 	readonly id: string;
 	readonly organizationId: string;
-	/** The handle of the agent the thinking was for. */
+	/** The id of the agent the thinking was for. */
 	readonly agent: string;
 	readonly task: TaskKind;
 	/** Null when the call was refused before a model was chosen. */
@@ -37,7 +37,7 @@ export interface UsageRecord {
 /** A running total for one day, agent, model, and task. The ledger keeps these as it records. */
 export interface DailyTotal {
 	readonly day: string;
-	/** The agent's handle. */
+	/** The agent's id. */
 	readonly agent: string;
 	readonly model: ModelId | null;
 	readonly task: TaskKind;
@@ -54,7 +54,8 @@ export interface DailyTotal {
 /** What the organisation's overview knows about one agent's budget, as the agent last reported it. */
 export interface AgentBudget {
 	readonly agentId: string;
-	readonly handle: string;
+	/** The agent's name as of its newest report. */
+	readonly name: string;
 	readonly dailyBudgetMicroUsd: MicroUsd;
 	/** When the agent's ledger last reported. The overview can lag the ledger by moments. */
 	readonly reportedAt: Date;

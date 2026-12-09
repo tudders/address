@@ -18,7 +18,7 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = ({ locals, params, platform }) =>
 	respond(async () => {
 		const member = memberOf(platform, locals);
-		const scope = await agentScope(member, params.handle);
+		const scope = await agentScope(member, params.agent);
 		const [view, canChange] = await Promise.all([
 			member.thinking.viewSettings(scope),
 			canChangeThinking(locals)
@@ -71,7 +71,7 @@ export const PUT: RequestHandler = ({ request, locals, params, platform }) =>
 				'Only an organisation admin can change models or the budget.'
 			);
 		}
-		const scope = await agentScope(member, params.handle);
+		const scope = await agentScope(member, params.agent);
 
 		await member.thinking.changeSettings({
 			scope,

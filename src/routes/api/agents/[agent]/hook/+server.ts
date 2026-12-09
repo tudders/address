@@ -8,16 +8,16 @@ import type { RequestHandler } from './$types';
 // The agent's own webhook: where outside systems send it signed instructions, and the secret they
 // sign with. Only the owner sees the secret; rotating it stops the old one at once.
 
-function hookUrl(url: URL, handle: string): string {
-	return new URL(resolve('/hooks/agents/[handle]', { handle }), url.origin).href;
+function hookUrl(url: URL, agentId: string): string {
+	return new URL(resolve('/hooks/agents/[agent]', { agent: agentId }), url.origin).href;
 }
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const hook = await home.hookSecret();
 		return json({
-			url: hookUrl(url, home.listing.handle),
+			url: hookUrl(url, home.listing.agentId),
 			secret: hook?.secret ?? null,
 			createdAt: hook?.createdAt ?? null
 		});
@@ -38,13 +38,13 @@ export const POST: RequestHandler = ({ params, request, url, locals, platform })
 		await readBody(request, rotateBody);
 		const rotated = unwrap(
 			await owner.agents.rotateHook({
-				handle: params.handle,
+				agentId: params.agent,
 				organizationId: owner.organizationId,
 				userId: owner.userId
 			})
 		);
 		return json({
-			url: hookUrl(url, params.handle),
+			url: hookUrl(url, params.agent),
 			secret: rotated.hook.secret,
 			createdAt: rotated.hook.createdAt,
 			receipt: rotated.receipt

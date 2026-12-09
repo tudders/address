@@ -15,11 +15,20 @@ const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
 
 const birth = {
 	agentId: 'agent-1',
-	handle: 'scout',
 	name: 'Scout',
 	purpose: 'Find forums',
 	actor: 'user:alice',
-	bornAt: t0
+	bornAt: t0,
+	ownerAddress: {
+		id: 'addr-owner',
+		localPart: 'scout.0000000000000000',
+		givenTo: 'user:alice',
+		label: 'Owner',
+		policy: { accept: 'anyone' as const },
+		until: null,
+		actor: 'user:alice',
+		at: t0
+	}
 };
 
 let storage: ReturnType<typeof memoryStorage>;
@@ -92,7 +101,7 @@ describe('an arrival', () => {
 		expect(receipt).toMatchObject({
 			actor: 'person:owner@example.com',
 			verb: 'post',
-			target: `agent:scout/inbox/${item.id}`,
+			target: `agent:agent-1/inbox/${item.id}`,
 			contentHash: 'sha256:aaa',
 			depth: 0
 		});
@@ -298,10 +307,10 @@ describe('an item and the graph around it', () => {
 		const view = store.item(sent.message.id);
 		expect(view?.item).toMatchObject({ trust: 'instruction', status: 'answered' });
 		expect(view?.caused.items.map((entry) => [entry.author, entry.trust])).toEqual([
-			['agent:scout', 'content']
+			['agent:agent-1', 'content']
 		]);
 		expect(view?.caused.receipts.map((receipt) => [receipt.actor, receipt.depth])).toEqual([
-			['agent:scout', 1]
+			['agent:agent-1', 1]
 		]);
 		const reply = view?.caused.items[0];
 		expect(store.item(reply?.id ?? '')?.causedBy?.id).toBe(sent.message.id);
@@ -343,7 +352,7 @@ describe('the webhook secret', () => {
 		expect(second?.receipt).toMatchObject({
 			actor: 'user:alice',
 			verb: 'update',
-			target: 'agent:scout/hook',
+			target: 'agent:agent-1/hook',
 			contentHash: expect.stringMatching(/^sha256:/)
 		});
 		// The receipt proves which secret was in force without holding it.
@@ -373,7 +382,7 @@ describe('the interpret seam', () => {
 		await deliverOutbox(store, targets);
 
 		expect(batches).toHaveLength(1);
-		expect(batches[0]).toMatchObject({ agentId: 'agent-1', agent: 'agent:scout' });
+		expect(batches[0]).toMatchObject({ agentId: 'agent-1', agent: 'agent:agent-1' });
 		expect(batches[0].items.map((item) => item.externalId)).toEqual(['m1@example.com', 'm2']);
 		expect(store.uninterpreted()).toEqual([]);
 	});
@@ -400,18 +409,22 @@ describe('moving a stage 2 home into the inbox', () => {
 	it('keeps every message, its id, order, and cursor, and makes it searchable', async () => {
 		newStore();
 		store.migrate(3);
-		await store.birth(birth);
 		const db = storage.db;
+		// A home as stage 2 left it: born with a handle, which migration 5 drops (ADR 0007).
+		db.exec(`
+			INSERT INTO profile (agent_id, handle, name, purpose, version, discoverable, born_at, updated_at)
+			VALUES ('agent-1', 'scout', 'Scout', 'Find forums', 1, 1, 0, 0);
+		`);
 		const digest = await crypto.subtle.digest(
 			'SHA-256',
 			new TextEncoder().encode('Find me an allotment forum')
 		);
 		const hash = `sha256:${Buffer.from(digest).toString('hex')}`;
 		db.exec(`
-			INSERT INTO receipt VALUES ('r1', 'user:alice', 'post', 'agent:scout/message/m1', 1, 'ok', '${hash}', 1000, NULL, 'r1', 0, 'platform', NULL);
-			INSERT INTO receipt VALUES ('r2', 'agent:scout', 'post', 'agent:scout/message/m2', 1, 'ok', 'sha256:2', 2000, 'r1', 'r1', 1, 'platform', NULL);
+			INSERT INTO receipt VALUES ('r1', 'user:alice', 'post', 'agent:agent-1/message/m1', 1, 'ok', '${hash}', 1000, NULL, 'r1', 0, 'platform', NULL);
+			INSERT INTO receipt VALUES ('r2', 'agent:agent-1', 'post', 'agent:agent-1/message/m2', 1, 'ok', 'sha256:2', 2000, 'r1', 'r1', 1, 'platform', NULL);
 			INSERT INTO message VALUES ('m1', 2, 'user:alice', 'c-1', 'Find me an allotment forum', '${hash}', 1000, NULL, 'answered', NULL, 'r1');
-			INSERT INTO message VALUES ('m2', 3, 'agent:scout', NULL, 'received', 'sha256:2', 2000, 'm1', 'delivered', NULL, 'r2');
+			INSERT INTO message VALUES ('m2', 3, 'agent:agent-1', NULL, 'received', 'sha256:2', 2000, 'm1', 'delivered', NULL, 'r2');
 		`);
 		// The cursors a client already holds: base64url of `m<seq>`, as stage 2 handed them out.
 		const cursor = (seq: number) => btoa(`m${seq}`).replace(/=+$/, '');

@@ -10,7 +10,7 @@ interface Env {
 	PUBLIC_TURNSTILE_SITE_KEY?: string;
 	MAIL_FROM?: string;
 
-	// Agents. The domain agents receive mail at: `<handle>@<AGENT_EMAIL_DOMAIN>`, routed to the
+	// Agents. The domain agents receive mail at: `<issued local part>@<AGENT_EMAIL_DOMAIN>`, routed to the
 	// Worker's `email` handler by a Cloudflare Email Routing catch-all. Empty switches email off, and
 	// mail is rejected at SMTP time.
 	AGENT_EMAIL_DOMAIN?: string;

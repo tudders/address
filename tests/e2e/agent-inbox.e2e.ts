@@ -21,18 +21,18 @@ async function signInFresh(page: Page): Promise<void> {
 	await expect(page).toHaveURL(/\/app$/);
 }
 
+/** Births an agent and returns its id (ADR 0007). */
 async function birth(api: APIRequestContext): Promise<string> {
-	const handle = unique('scout');
 	const born = await api.post('/api/agents', {
-		data: { handle, name: 'Scout', purpose: 'Find gardening forums' }
+		data: { name: 'Scout', purpose: 'Find gardening forums' }
 	});
 	expect(born.status()).toBe(201);
-	return handle;
+	return (await born.json()).agent.id;
 }
 
 /** What an outside system does: sign the exact bytes, send them. */
-function hook(api: APIRequestContext, handle: string, payload: string, secret: string) {
-	return api.post(`/hooks/agents/${handle}`, {
+function hook(api: APIRequestContext, agentId: string, payload: string, secret: string) {
+	return api.post(`/hooks/agents/${agentId}`, {
 		headers: {
 			'content-type': 'application/json',
 			'x-webhook-signature': createHmac('sha256', secret).update(payload).digest('hex')
@@ -62,22 +62,22 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = await birth(api);
+	const agentId = await birth(api);
 
 	// No secret yet: the agent refuses every delivery until its owner makes one.
-	const early = await hook(api, handle, welcome, 'guess');
+	const early = await hook(api, agentId, welcome, 'guess');
 	expect(early.status()).toBe(400);
 	expect((await early.json()).error.code).toBe('hook_not_configured');
 
-	const made = await api.post(`/api/agents/${handle}/hook`, { data: {} });
+	const made = await api.post(`/api/agents/${agentId}/hook`, { data: {} });
 	expect(made.status()).toBe(200);
 	const { secret, url, receipt } = await made.json();
 	expect(secret).toMatch(/^[0-9a-f]{64}$/);
-	expect(url).toMatch(new RegExp(`/hooks/agents/${handle}$`));
-	expect(receipt).toMatchObject({ verb: 'update', target: `agent:${handle}/hook` });
-	expect((await (await api.get(`/api/agents/${handle}/hook`)).json()).secret).toBe(secret);
+	expect(url).toMatch(new RegExp(`/hooks/agents/${agentId}$`));
+	expect(receipt).toMatchObject({ verb: 'update', target: `agent:${agentId}/hook` });
+	expect((await (await api.get(`/api/agents/${agentId}/hook`)).json()).secret).toBe(secret);
 
-	const delivered = await hook(api, handle, welcome, secret);
+	const delivered = await hook(api, agentId, welcome, secret);
 	expect(delivered.status()).toBe(202);
 	const first = await delivered.json();
 	expect(first).toEqual({
@@ -87,46 +87,48 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 	});
 
 	// A redelivery is the same item; a wrong signature stores nothing.
-	expect(await (await hook(api, handle, welcome, secret)).json()).toEqual({
+	expect(await (await hook(api, agentId, welcome, secret)).json()).toEqual({
 		...first,
 		duplicate: true
 	});
-	const forged = await hook(api, handle, welcome.replace('welcome', 'goodbye'), 'not-the-secret');
+	const forged = await hook(api, agentId, welcome.replace('welcome', 'goodbye'), 'not-the-secret');
 	expect(forged.status()).toBe(400);
 	expect((await forged.json()).error.code).toBe('invalid_signature');
 
 	// Chat is an item too, and its contract is unchanged.
-	const sent = await api.post(`/api/agents/${handle}/messages`, {
+	const sent = await api.post(`/api/agents/${agentId}/messages`, {
 		data: { body: 'How is the allotment forum going?', clientId: crypto.randomUUID() }
 	});
 	expect(sent.status()).toBe(202);
 	const { message } = await sent.json();
 	await expect
-		.poll(async () => (await (await api.get(`/api/agents/${handle}/messages`)).json()).items.length)
+		.poll(
+			async () => (await (await api.get(`/api/agents/${agentId}/messages`)).json()).items.length
+		)
 		.toBe(2);
 
-	const inbox = await (await api.get(`/api/agents/${handle}/inbox`)).json();
+	const inbox = await (await api.get(`/api/agents/${agentId}/inbox`)).json();
 	expect(inbox.next).toBeNull();
 	expect(inbox.items.map((item: WireEntry) => [item.channel, item.author, item.trust])).toEqual([
-		['chat', `agent:${handle}`, 'content'],
+		['chat', `agent:${agentId}`, 'content'],
 		['chat', message.author, 'instruction'],
 		['webhook', 'hook:zapier', 'instruction']
 	]);
 
-	const found = await (await api.get(`/api/agents/${handle}/inbox?q=welcom`)).json();
+	const found = await (await api.get(`/api/agents/${agentId}/inbox?q=welcom`)).json();
 	expect(found.items.map((item: WireEntry) => item.id)).toEqual([first.id]);
 	const hits = found.items[0].snippet.filter((part: { hit: boolean }) => part.hit);
 	expect(hits.length).toBeGreaterThan(0);
 	for (const part of hits) expect(part.text).toMatch(/^welcome$/i);
 	expect(
-		(await (await api.get(`/api/agents/${handle}/inbox?author=hook:zapier`)).json()).items
+		(await (await api.get(`/api/agents/${agentId}/inbox?author=hook:zapier`)).json()).items
 	).toHaveLength(1);
 	expect(
-		(await (await api.get(`/api/agents/${handle}/inbox?channel=chat&limit=1`)).json()).next
+		(await (await api.get(`/api/agents/${agentId}/inbox?channel=chat&limit=1`)).json()).next
 	).not.toBeNull();
 
 	// Who sent it and what it names; and what the owner's chat message caused.
-	const item = await (await api.get(`/api/agents/${handle}/inbox/${first.id}`)).json();
+	const item = await (await api.get(`/api/agents/${agentId}/inbox/${first.id}`)).json();
 	expect(item.item).toMatchObject({ channel: 'webhook', body: expect.stringMatching(/welcome/) });
 	expect(item.edges).toEqual(
 		expect.arrayContaining([
@@ -134,18 +136,18 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 			expect.objectContaining({ kind: 'mentions', to: 'place:allotment-swap' })
 		])
 	);
-	const chat = await (await api.get(`/api/agents/${handle}/inbox/${message.id}`)).json();
-	expect(chat.caused.items.map((entry: WireEntry) => entry.author)).toEqual([`agent:${handle}`]);
-	expect(chat.caused.receipts[0]).toMatchObject({ actor: `agent:${handle}`, depth: 1 });
+	const chat = await (await api.get(`/api/agents/${agentId}/inbox/${message.id}`)).json();
+	expect(chat.caused.items.map((entry: WireEntry) => entry.author)).toEqual([`agent:${agentId}`]);
+	expect(chat.caused.receipts[0]).toMatchObject({ actor: `agent:${agentId}`, depth: 1 });
 
 	// The trail records the webhook's arrival by its sender.
-	const trail = await (await api.get(`/api/agents/${handle}/trail`)).json();
+	const trail = await (await api.get(`/api/agents/${agentId}/trail`)).json();
 	expect(trail.items).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
 				verb: 'post',
 				actor: 'hook:zapier',
-				target: `agent:${handle}/inbox/${first.id}`
+				target: `agent:${agentId}/inbox/${first.id}`
 			})
 		])
 	);
@@ -154,8 +156,8 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 test('the inbox API refuses what it must, in the documented shape', async ({ page, browser }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = await birth(api);
-	const base = `/api/agents/${handle}/inbox`;
+	const agentId = await birth(api);
+	const base = `/api/agents/${agentId}/inbox`;
 
 	for (const [path, status, code] of [
 		[`${base}?cursor=x`, 400, 'invalid_request'],
@@ -183,8 +185,8 @@ test('the inbox API refuses what it must, in the documented shape', async ({ pag
 	await signInFresh(stranger);
 	for (const response of [
 		await stranger.request.get(base),
-		await stranger.request.get(`/api/agents/${handle}/hook`),
-		await stranger.request.post(`/api/agents/${handle}/hook`, { data: {} })
+		await stranger.request.get(`/api/agents/${agentId}/hook`),
+		await stranger.request.post(`/api/agents/${agentId}/hook`, { data: {} })
 	]) {
 		expect(response.status()).toBe(404);
 	}
@@ -192,11 +194,11 @@ test('the inbox API refuses what it must, in the documented shape', async ({ pag
 
 test('an owner makes a webhook secret, then finds and opens what arrived', async ({ page }) => {
 	await signInFresh(page);
-	const handle = await birth(page.request);
+	const agentId = await birth(page.request);
 
-	await page.goto(`/app/agents/${handle}`);
+	await page.goto(`/app/agents/${agentId}`);
 	await expect(page.getByText('Nothing has arrived yet.')).toBeVisible();
-	await expect(page.getByTestId('hook-url')).toContainText(`/hooks/agents/${handle}`);
+	await expect(page.getByTestId('hook-url')).toContainText(`/hooks/agents/${agentId}`);
 	await page.evaluate(() => {
 		(window as unknown as { __alive?: boolean }).__alive = true;
 	});
@@ -206,7 +208,7 @@ test('an owner makes a webhook secret, then finds and opens what arrived', async
 	expect(secret).toMatch(/^[0-9a-f]{64}$/);
 	await expect(page.getByRole('button', { name: 'Rotate secret' })).toBeVisible();
 
-	expect((await hook(page.request, handle, welcome, secret)).status()).toBe(202);
+	expect((await hook(page.request, agentId, welcome, secret)).status()).toBe(202);
 	await page.getByRole('button', { name: 'Refresh' }).click();
 	const entries = page.getByTestId('inbox-entry');
 	await expect(entries).toHaveCount(1);

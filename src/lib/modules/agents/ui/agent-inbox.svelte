@@ -1,7 +1,7 @@
 <!--
 	The agent's unified inbox: everything that arrived, on every channel, newest first. It owns its
 	data after the first page: search, filters, paging, and the item view all read the same API the
-	Expo app does (`GET /api/agents/<handle>/inbox`, `…/inbox/<id>`), so nothing here reloads the page.
+	Expo app does (`GET /api/agents/<id>/inbox`, `…/inbox/<item id>`), so nothing here reloads the page.
 	Picking an author or a thread in an item's graph filters the inbox to it: "everything from X",
 	"the thread this came from".
 -->
@@ -13,11 +13,11 @@
 	import { Label } from '$lib/components/ui/label';
 	import type { Page } from '$lib/shared/keyset-cursor';
 	import { untrack } from 'svelte';
-	import type { Handle } from '../domain/agent';
+	import type { AgentId } from '../domain/agent';
 	import { inboxRules, type Edge, type Entity, type InboxEntry, type Item } from '../domain/item';
 	import type { Receipt } from '../domain/receipt';
 
-	let { handle, first }: { handle: Handle; first: Page<InboxEntry> } = $props();
+	let { agentId, first }: { agentId: AgentId; first: Page<InboxEntry> } = $props();
 
 	type Wire<T> = Omit<T, 'receivedAt'> & { receivedAt: string };
 	interface View {
@@ -71,7 +71,7 @@
 			const query = { limit: '25', q: q.trim(), ...filters, before: more ? (next ?? '') : '' };
 			const params = new URLSearchParams(Object.entries(query).filter(([, value]) => value));
 			const page = await read<{ items: Wire<InboxEntry>[]; next: string | null }>(
-				`${resolve('/api/agents/[handle]/inbox', { handle })}?${params}`
+				`${resolve('/api/agents/[agent]/inbox', { agent: agentId })}?${params}`
 			);
 			if (!page) return;
 			const items = page.items.map(entry);
@@ -84,7 +84,9 @@
 
 	async function open(id: string) {
 		viewing = id;
-		const wire = await read<View>(resolve('/api/agents/[handle]/inbox/[id]', { handle, id }));
+		const wire = await read<View>(
+			resolve('/api/agents/[agent]/inbox/[id]', { agent: agentId, id })
+		);
 		if (!wire || viewing !== id) return;
 		view = {
 			...wire,

@@ -1,16 +1,16 @@
 import { openOwned, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
 import { ApiRefusal, readBody } from '$lib/composition/json-api';
-import { handleRules, type AgentProfile } from '$lib/modules/agents/client';
+import { agentRules, type AgentProfile } from '$lib/modules/agents/client';
 import { createValidator } from '$lib/shared/validation';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
 // One agent's profile, read from and changed in its home.
 
-/** The internal agent id stays inside. The handle and address are the public identity. */
+/** The agent's id is its identity (ADR 0007); its address is `agent:<id>`. */
 function profileView(profile: AgentProfile) {
 	return {
-		handle: profile.handle,
+		id: profile.agentId,
 		address: profile.address,
 		name: profile.name,
 		purpose: profile.purpose,
@@ -22,7 +22,7 @@ function profileView(profile: AgentProfile) {
 
 export const GET: RequestHandler = ({ params, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const profile = await home.profile();
 		// Listed in the directory but with no profile in its home: the two stores disagree, and that
 		// is transient, not "not found".
@@ -32,18 +32,18 @@ export const GET: RequestHandler = ({ params, locals, platform }) =>
 		return json({ profile: profileView(profile) });
 	});
 
-// Shape only. The handle is absent on purpose: addresses are permanent, so sending one is refused
-// like any other unknown field.
+// Shape only. The id is absent on purpose: identity is permanent, so sending one is refused like
+// any other unknown field.
 const amendBody = createValidator<{ name?: string; purpose?: string; discoverable?: boolean }>({
 	type: 'object',
 	properties: {
-		name: { type: 'string', maxLength: handleRules.nameMax * 2 },
-		purpose: { type: 'string', maxLength: handleRules.purposeMax * 2 },
+		name: { type: 'string', maxLength: agentRules.nameMax * 2 },
+		purpose: { type: 'string', maxLength: agentRules.purposeMax * 2 },
 		discoverable: { type: 'boolean' }
 	},
 	additionalProperties: false,
 	errorMessage:
-		'An agent can change its name and purpose (strings) and discoverable (true or false), nothing else. The handle never changes.'
+		'An agent can change its name and purpose (strings) and discoverable (true or false), nothing else.'
 });
 
 export const PATCH: RequestHandler = ({ params, request, locals, platform }) =>
@@ -53,7 +53,7 @@ export const PATCH: RequestHandler = ({ params, request, locals, platform }) =>
 		const amended = unwrap(
 			await owner.agents.amend({
 				...body,
-				handle: params.handle,
+				agentId: params.agent,
 				organizationId: owner.organizationId,
 				userId: owner.userId
 			})

@@ -21,13 +21,13 @@ async function signInFresh(page: Page): Promise<void> {
 	await expect(page).toHaveURL(/\/app$/);
 }
 
+/** Births an agent and returns its id (ADR 0007). */
 async function birth(api: APIRequestContext): Promise<string> {
-	const handle = unique('scout');
 	const born = await api.post('/api/agents', {
-		data: { handle, name: 'Scout', purpose: 'Find gardening forums' }
+		data: { name: 'Scout', purpose: 'Find gardening forums' }
 	});
 	expect(born.status()).toBe(201);
-	return handle;
+	return (await born.json()).agent.id;
 }
 
 interface WireMessage {
@@ -42,17 +42,17 @@ interface WireMessage {
 test('the chat API: send, retry, and catch up on the reply by polling', async ({ page }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = await birth(api);
+	const agentId = await birth(api);
 	const clientId = crypto.randomUUID();
 
-	const sent = await api.post(`/api/agents/${handle}/messages`, {
+	const sent = await api.post(`/api/agents/${agentId}/messages`, {
 		data: { body: '  Find me an allotment forum ', clientId }
 	});
 	expect(sent.status()).toBe(202);
 	const { message, receipt } = await sent.json();
 	expect(message).toEqual({
 		id: expect.any(String),
-		agent: `agent:${handle}`,
+		agent: `agent:${agentId}`,
 		author: expect.stringMatching(/^user:/),
 		body: 'Find me an allotment forum',
 		createdAt: expect.any(String),
@@ -65,12 +65,12 @@ test('the chat API: send, retry, and catch up on the reply by polling', async ({
 	expect(receipt).toMatchObject({
 		verb: 'post',
 		actor: message.author,
-		target: `agent:${handle}/message/${message.id}`,
+		target: `agent:${agentId}/message/${message.id}`,
 		depth: 0
 	});
 
 	// A retry is the same message and the same receipt, never a second one.
-	const retried = await api.post(`/api/agents/${handle}/messages`, {
+	const retried = await api.post(`/api/agents/${agentId}/messages`, {
 		data: { body: 'Find me an allotment forum', clientId }
 	});
 	expect(retried.status()).toBe(202);
@@ -80,34 +80,34 @@ test('the chat API: send, retry, and catch up on the reply by polling', async ({
 	let caughtUp: WireMessage[] = [];
 	await expect
 		.poll(async () => {
-			const feed = await api.get(`/api/agents/${handle}/messages?after=${message.cursor}`);
+			const feed = await api.get(`/api/agents/${agentId}/messages?after=${message.cursor}`);
 			caughtUp = (await feed.json()).items;
 			return caughtUp.map((item) => [item.author, item.status, item.body]);
 		})
 		.toEqual([
 			[message.author, 'answered', 'Find me an allotment forum'],
-			[`agent:${handle}`, 'delivered', 'received']
+			[`agent:${agentId}`, 'delivered', 'received']
 		]);
 	expect(caughtUp[0].id).toBe(message.id);
 	expect(caughtUp[1].causeId).toBe(message.id);
 
 	// Nothing new after the last cursor.
 	const quiet = await (
-		await api.get(`/api/agents/${handle}/messages?after=${caughtUp[1].cursor}`)
+		await api.get(`/api/agents/${agentId}/messages?after=${caughtUp[1].cursor}`)
 	).json();
 	expect(quiet).toEqual({ items: [], next: null });
 
 	// The whole conversation pages from the start.
-	const firstPage = await (await api.get(`/api/agents/${handle}/messages?limit=1`)).json();
+	const firstPage = await (await api.get(`/api/agents/${agentId}/messages?limit=1`)).json();
 	expect(firstPage.items).toHaveLength(1);
 	expect(firstPage.next).toEqual(expect.any(String));
 
 	// The trail: the agent's post, caused by the owner's, one link down the chain.
-	const trail = await (await api.get(`/api/agents/${handle}/trail`)).json();
+	const trail = await (await api.get(`/api/agents/${agentId}/trail`)).json();
 	expect(trail.items.slice(0, 2)).toMatchObject([
 		{
 			verb: 'post',
-			actor: `agent:${handle}`,
+			actor: `agent:${agentId}`,
 			causeId: receipt.id,
 			rootCauseId: receipt.id,
 			depth: 1
@@ -120,8 +120,8 @@ test('the chat API: send, retry, and catch up on the reply by polling', async ({
 test('the chat API refuses what it must, in the documented shape', async ({ page, browser }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = await birth(api);
-	const url = `/api/agents/${handle}/messages`;
+	const agentId = await birth(api);
+	const url = `/api/agents/${agentId}/messages`;
 	await api.post(url, { data: { body: 'first', clientId: 'c-1' } });
 
 	const refusals: [Promise<import('@playwright/test').APIResponse>, number, string][] = [
@@ -184,15 +184,15 @@ test('the chat API refuses what it must, in the documented shape', async ({ page
 
 test('an owner chats with an agent in the console and sees the reply arrive', async ({ page }) => {
 	await signInFresh(page);
-	const handle = await birth(page.request);
+	const agentId = await birth(page.request);
 
-	await page.goto(`/app/agents/${handle}`);
-	await expect(page.getByText(`No messages yet. Say something to agent:${handle}.`)).toBeVisible();
+	await page.goto(`/app/agents/${agentId}`);
+	await expect(page.getByText(`No messages yet. Say something to agent:${agentId}.`)).toBeVisible();
 	await page.evaluate(() => {
 		(window as unknown as { __alive?: boolean }).__alive = true;
 	});
 
-	await page.getByPlaceholder(`Message agent:${handle}`).fill('Hello, Scout');
+	await page.getByPlaceholder(`Message agent:${agentId}`).fill('Hello, Scout');
 	await page.getByRole('button', { name: 'Send' }).click();
 
 	const messages = page.getByTestId('chat-message');
@@ -202,7 +202,7 @@ test('an owner chats with an agent in the console and sees the reply arrive', as
 	await expect(messages.nth(0).getByTestId('chat-status')).toHaveText('answered');
 	await expect(messages.nth(1)).toHaveAttribute('data-author', 'agent');
 	await expect(messages.nth(1).getByTestId('chat-body')).toHaveText('received');
-	await expect(page.getByPlaceholder(`Message agent:${handle}`)).toHaveValue('');
+	await expect(page.getByPlaceholder(`Message agent:${agentId}`)).toHaveValue('');
 
 	// Sent and answered without throwing the document away.
 	expect(await page.evaluate(() => (window as unknown as { __alive?: boolean }).__alive)).toBe(
@@ -210,6 +210,6 @@ test('an owner chats with an agent in the console and sees the reply arrive', as
 	);
 
 	// The conversation is in the home, so it is there after a fresh visit.
-	await page.goto(`/app/agents/${handle}`);
+	await page.goto(`/app/agents/${agentId}`);
 	await expect(page.getByTestId('chat-message')).toHaveCount(2);
 });

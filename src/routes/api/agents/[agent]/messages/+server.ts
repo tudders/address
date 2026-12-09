@@ -24,7 +24,7 @@ const feedQuery = createValidator<{ after?: string; limit?: string }>({
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.handle);
+		const home = await openOwned(ownerOf(platform, locals), params.agent);
 		const { after, limit } = readQuery(url, feedQuery);
 		return json(await home.messages(after || null, limit ? Number(limit) : undefined));
 	});
@@ -50,7 +50,7 @@ export const POST: RequestHandler = ({ params, request, locals, platform }) =>
 		const sent = unwrap(
 			await owner.agents.send({
 				...body,
-				handle: params.handle,
+				agentId: params.agent,
 				organizationId: owner.organizationId,
 				userId: owner.userId
 			})

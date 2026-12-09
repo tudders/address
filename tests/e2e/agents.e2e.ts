@@ -1,10 +1,11 @@
-// Agents stage 1: birth an agent, see its address, and open its home to find the birth receipt.
-// See features/agents/stage1/docs/E2E.md for the journeys and what each one proves.
+// Agents: birth an agent, see its id and address, and open its home to find the birth receipt and
+// the mail address it gave its owner (ADR 0007). See features/agents/stage1/docs/E2E.md.
 
 import { expect, test, type Page } from '@playwright/test';
 
 /** `DEV_OTP` fixes the code in the e2e environment (see `preview:e2e`). */
 const OTP = '111111';
+const agentId = /[0-9a-hjkmnp-tv-z]{26}/;
 
 function unique(prefix: string): string {
 	return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
@@ -20,15 +21,16 @@ async function signInFresh(page: Page): Promise<void> {
 	await expect(page).toHaveURL(/\/app$/);
 }
 
-async function birth(page: Page, handle: string, name = 'Scout'): Promise<void> {
-	await page.getByLabel('Handle').fill(handle);
+async function birth(page: Page, name = 'Scout'): Promise<void> {
 	await page.getByLabel('Name').fill(name);
 	await page.getByLabel('Purpose').fill('Find gardening forums worth joining');
 	await page.getByRole('button', { name: 'Birth agent' }).click();
 }
 
-test('an owner births an agent and finds its birth receipt in its home', async ({ page }) => {
-	const handle = unique('scout');
+test('an owner births an agent and finds its birth and its first address in its home', async ({
+	page
+}) => {
+	const name = unique('Scout');
 	await signInFresh(page);
 
 	await page.getByRole('link', { name: 'Agents' }).click();
@@ -38,86 +40,133 @@ test('an owner births an agent and finds its birth receipt in its home', async (
 	await page.evaluate(() => {
 		(window as unknown as { __alive?: boolean }).__alive = true;
 	});
-	await birth(page, handle);
+	await birth(page, name);
 
-	await expect(page.getByRole('status')).toContainText(`agent:${handle}`);
-	const listed = page.getByRole('link', { name: new RegExp(`agent:${handle}`) });
+	await expect(page.getByRole('status')).toContainText(`${name} was born.`);
+	const listed = page.getByRole('link', { name: new RegExp(name) });
 	await expect(listed).toBeVisible();
+	await expect(listed).toContainText(new RegExp(`agent:${agentId.source}`));
 	expect(await page.evaluate(() => (window as unknown as { __alive?: boolean }).__alive)).toBe(
 		true
 	);
 
 	await listed.click();
-	await expect(page).toHaveURL(new RegExp(`/app/agents/${handle}$`));
-	await expect(page.getByTestId('agent-address')).toHaveText(`agent:${handle}`);
+	await expect(page).toHaveURL(new RegExp(`/app/agents/${agentId.source}$`));
+	const id = page.url().split('/').pop()!;
+	await expect(page.getByTestId('agent-address')).toHaveText(`agent:${id}`);
 	await expect(page.getByText('Find gardening forums worth joining')).toBeVisible();
 
 	const receipts = page.getByTestId('receipt');
-	await expect(receipts).toHaveCount(1);
-	await expect(receipts.getByTestId('receipt-verb')).toHaveText('create');
-	await expect(receipts.getByTestId('receipt-target')).toHaveText(`agent:${handle}`);
-	await expect(receipts.getByTestId('receipt-witness')).toHaveText('witness platform');
+	await expect(receipts).toHaveCount(2);
+	await expect(receipts.getByTestId('receipt-verb')).toHaveText(['grant', 'create']);
+	await expect(receipts.nth(1).getByTestId('receipt-target')).toHaveText(`agent:${id}`);
+	await expect(receipts.nth(1).getByTestId('receipt-witness')).toHaveText('witness platform');
+
+	const addresses = page.getByTestId('mail-address');
+	await expect(addresses).toHaveCount(1);
+	await expect(addresses.getByTestId('mail-address-given-to')).toContainText('user:');
+	await expect(addresses.getByTestId('mail-address-given-to')).toContainText('(Owner)');
+	await expect(addresses.getByTestId('mail-address-email')).toHaveText(
+		/^scout-[0-9a-f]{8}\.[0-9a-hjkmnp-tv-z]{16}/
+	);
 });
 
-test('a handle is global: another organisation cannot take it or see the agent', async ({
+test('two owners can give their agents the same name; neither sees the other', async ({
 	browser
 }) => {
-	const handle = unique('scout');
-
 	const ownerA = await browser.newPage();
 	await signInFresh(ownerA);
 	await ownerA.goto('/app/agents');
-	await birth(ownerA, handle);
-	await expect(ownerA.getByRole('status')).toContainText(`agent:${handle}`);
+	await birth(ownerA, 'Scout');
+	await expect(ownerA.getByRole('status')).toContainText('Scout was born.');
+	await ownerA.getByRole('link', { name: /Scout/ }).click();
+	await expect(ownerA).toHaveURL(new RegExp(`/app/agents/${agentId.source}$`));
+	const path = new URL(ownerA.url()).pathname;
 
 	const ownerB = await (await browser.newContext()).newPage();
 	await signInFresh(ownerB);
 	await ownerB.goto('/app/agents');
-	await birth(ownerB, handle, 'Impostor');
-	await expect(ownerB.getByRole('alert')).toContainText('is taken');
-	await expect(ownerB.getByText('No agents yet.')).toBeVisible();
+	await birth(ownerB, 'Scout');
+	await expect(ownerB.getByRole('status')).toContainText('Scout was born.');
 
-	const response = await ownerB.goto(`/app/agents/${handle}`);
+	const response = await ownerB.goto(path);
 	expect(response?.status()).toBe(404);
 });
 
-test('a malformed handle is refused with the rule', async ({ page }) => {
+test('an owner gives out an address for one sender, then takes it back', async ({ page }) => {
+	await signInFresh(page);
+	await page.goto('/app/agents');
+	await birth(page);
+	await page.getByRole('link', { name: /Scout/ }).click();
+	await expect(page).toHaveURL(new RegExp(`/app/agents/${agentId.source}$`));
+
+	await page.getByLabel('Give an address to').fill('list:gardening-weekly');
+	await page.getByLabel('Who may write to it').selectOption('sender');
+	await page.getByLabel("That sender's email").fill('news@example.com');
+	await page.getByRole('button', { name: 'Give out an address' }).click();
+
+	const addresses = page.getByTestId('mail-address');
+	await expect(addresses).toHaveCount(2);
+	const given = addresses.first();
+	await expect(given.getByTestId('mail-address-given-to')).toContainText('list:gardening-weekly');
+	await expect(given).toContainText('only from news@example.com');
+
+	await given.getByRole('button', { name: 'Revoke' }).click();
+	await expect(given.getByTestId('mail-address-revoked')).toBeVisible();
+	await expect(addresses.nth(1).getByRole('button', { name: 'Revoke' })).toBeVisible();
+
+	// Both survive a reload, with the grants and the revocation in the trail.
+	await page.reload();
+	await expect(page.getByTestId('mail-address')).toHaveCount(2);
+	await expect(page.getByTestId('mail-address-revoked')).toHaveCount(1);
+	await expect(page.getByTestId('receipt-verb')).toHaveText(['revoke', 'grant', 'grant', 'create']);
+});
+
+test('a birth without a purpose is refused with the rule', async ({ page }) => {
 	await signInFresh(page);
 	await page.goto('/app/agents');
 
-	await birth(page, 'Bad Handle!');
+	await page.getByLabel('Name').fill('Scout');
+	await page.getByLabel('Purpose').fill('   ');
+	await page.getByRole('button', { name: 'Birth agent' }).click();
 
-	await expect(page.getByRole('alert')).toContainText('A handle is');
+	await expect(page.getByRole('alert')).toContainText('needs a purpose');
 	await expect(page.getByText('No agents yet.')).toBeVisible();
 });
 
 // The JSON agents API the Expo app builds against (docs/neon/expo-client.md, questions.md Q5).
 
-test('the agents API: birth, list, profile, amend, and the amendment in the trail', async ({
-	page
-}) => {
+test('the agents API: birth, list, profile, amend, addresses, and the trail', async ({ page }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = unique('scout');
 
 	const born = await api.post('/api/agents', {
-		data: { handle, name: 'Scout', purpose: 'Find gardening forums' }
+		data: { name: 'Scout', purpose: 'Find gardening forums' }
 	});
 	expect(born.status()).toBe(201);
 	const birthJson = await born.json();
+	const id: string = birthJson.agent.id;
+	expect(id).toMatch(new RegExp(`^${agentId.source}$`));
 	expect(birthJson.agent).toEqual({
-		handle,
-		address: `agent:${handle}`,
+		id,
+		address: `agent:${id}`,
 		name: 'Scout',
 		purpose: 'Find gardening forums',
 		bornAt: expect.any(String)
 	});
-	expect(birthJson.receipt).toMatchObject({ verb: 'create', target: `agent:${handle}` });
+	expect(birthJson.ownerAddress).toMatchObject({
+		givenTo: expect.stringMatching(/^user:/),
+		label: 'Owner',
+		accept: 'anyone',
+		localPart: expect.stringMatching(/^scout\.[0-9a-hjkmnp-tv-z]{16}$/),
+		revokedAt: null
+	});
+	expect(birthJson.receipt).toMatchObject({ verb: 'create', target: `agent:${id}` });
 
-	const profile = await (await api.get(`/api/agents/${handle}`)).json();
-	expect(profile.profile).toMatchObject({ handle, version: 1, discoverable: true });
+	const profile = await (await api.get(`/api/agents/${id}`)).json();
+	expect(profile.profile).toMatchObject({ id, version: 1, discoverable: true });
 
-	const amended = await api.patch(`/api/agents/${handle}`, {
+	const amended = await api.patch(`/api/agents/${id}`, {
 		data: { name: 'Scout II', discoverable: false }
 	});
 	expect(amended.status()).toBe(200);
@@ -130,9 +179,31 @@ test('the agents API: birth, list, profile, amend, and the amendment in the trai
 		.poll(async () => (await (await api.get('/api/agents')).json()).items[0]?.name)
 		.toBe('Scout II');
 
-	const trail = await (await api.get(`/api/agents/${handle}/trail`)).json();
+	const issued = await api.post(`/api/agents/${id}/addresses`, {
+		data: { givenTo: 'list:gardening', accept: 'sender', sender: 'news@example.com' }
+	});
+	expect(issued.status()).toBe(201);
+	const address = (await issued.json()).address;
+	expect(address).toMatchObject({
+		givenTo: 'list:gardening',
+		accept: 'sender',
+		sender: 'news@example.com'
+	});
+	const listed = await (await api.get(`/api/agents/${id}/addresses`)).json();
+	expect(listed.items.map((item: { givenTo: string }) => item.givenTo)).toEqual([
+		'list:gardening',
+		expect.stringMatching(/^user:/)
+	]);
+	const revoked = await api.delete(`/api/agents/${id}/addresses/${address.id}`);
+	expect(revoked.status()).toBe(200);
+	expect((await revoked.json()).address.revokedAt).not.toBeNull();
+
+	const trail = await (await api.get(`/api/agents/${id}/trail`)).json();
 	expect(trail.items.map((receipt: { verb: string }) => receipt.verb)).toEqual([
+		'revoke',
+		'grant',
 		'update',
+		'grant',
 		'create'
 	]);
 	expect(trail.next).toBeNull();
@@ -141,53 +212,54 @@ test('the agents API: birth, list, profile, amend, and the amendment in the trai
 test('the agents API pages a list with no gaps or repeats', async ({ page }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handles = [unique('a'), unique('b'), unique('c')];
-	for (const handle of handles) {
-		expect(
-			(await api.post('/api/agents', { data: { handle, name: 'N', purpose: 'P' } })).status()
-		).toBe(201);
+	const ids: string[] = [];
+	for (const name of ['A', 'B', 'C']) {
+		const born = await api.post('/api/agents', { data: { name, purpose: 'P' } });
+		expect(born.status()).toBe(201);
+		ids.push((await born.json()).agent.id);
 	}
 
 	const seen: string[] = [];
 	let cursor = '';
 	do {
 		const page = await (await api.get(`/api/agents?limit=2&cursor=${cursor}`)).json();
-		seen.push(...page.items.map((agent: { handle: string }) => agent.handle));
+		seen.push(...page.items.map((agent: { id: string }) => agent.id));
 		cursor = page.next ?? '';
 	} while (cursor);
 
-	expect(seen).toEqual([...handles].reverse());
+	expect(seen).toEqual([...ids].reverse());
 });
 
 test('the agents API refuses what it must, in the documented shape', async ({ page, browser }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = unique('scout');
-	await api.post('/api/agents', { data: { handle, name: 'Scout', purpose: 'P' } });
+	const id: string = (
+		await (await api.post('/api/agents', { data: { name: 'Scout', purpose: 'P' } })).json()
+	).agent.id;
 
 	const refusals: [Promise<import('@playwright/test').APIResponse>, number, string][] = [
-		// Unknown fields, including a handle change and an owner, are refused, never ignored.
-		[api.patch(`/api/agents/${handle}`, { data: { handle: 'renamed' } }), 400, 'invalid_request'],
-		[api.patch(`/api/agents/${handle}`, { data: { voice: 'calm' } }), 400, 'invalid_request'],
+		// Unknown fields, including an id, a handle, and an owner, are refused, never ignored.
+		[api.patch(`/api/agents/${id}`, { data: { id: 'renamed' } }), 400, 'invalid_request'],
+		[api.patch(`/api/agents/${id}`, { data: { voice: 'calm' } }), 400, 'invalid_request'],
 		[
-			api.post('/api/agents', {
-				data: { handle: unique('x'), name: 'N', purpose: 'P', organizationId: 'o' }
-			}),
+			api.post('/api/agents', { data: { handle: 'scout', name: 'N', purpose: 'P' } }),
 			400,
 			'invalid_request'
 		],
-		[api.patch(`/api/agents/${handle}`, { data: {} }), 400, 'invalid_amendment'],
-		[api.patch(`/api/agents/${handle}`, { data: { discoverable: 'no' } }), 400, 'invalid_request'],
 		[
-			api.post('/api/agents', { data: { handle, name: 'Again', purpose: 'P' } }),
-			409,
-			'handle_taken'
-		],
-		[
-			api.post('/api/agents', { data: { handle: 'Bad!', name: 'N', purpose: 'P' } }),
+			api.post('/api/agents', { data: { name: 'N', purpose: 'P', organizationId: 'o' } }),
 			400,
-			'invalid_birth'
+			'invalid_request'
 		],
+		[api.patch(`/api/agents/${id}`, { data: {} }), 400, 'invalid_amendment'],
+		[api.patch(`/api/agents/${id}`, { data: { discoverable: 'no' } }), 400, 'invalid_request'],
+		[api.post('/api/agents', { data: { name: ' ', purpose: 'P' } }), 400, 'invalid_birth'],
+		[
+			api.post(`/api/agents/${id}/addresses`, { data: { givenTo: 'x', accept: 'sender' } }),
+			400,
+			'invalid_address'
+		],
+		[api.delete(`/api/agents/${id}/addresses/nope`), 404, 'not_found'],
 		[
 			api.post('/api/agents', { headers: { 'content-type': 'application/xml' }, data: '<agent/>' }),
 			415,
@@ -205,9 +277,10 @@ test('the agents API refuses what it must, in the documented shape', async ({ pa
 	const stranger = await (await browser.newContext()).newPage();
 	await signInFresh(stranger);
 	for (const response of [
-		await stranger.request.get(`/api/agents/${handle}`),
-		await stranger.request.patch(`/api/agents/${handle}`, { data: { name: 'Mine now' } }),
-		await stranger.request.get(`/api/agents/${handle}/trail`)
+		await stranger.request.get(`/api/agents/${id}`),
+		await stranger.request.patch(`/api/agents/${id}`, { data: { name: 'Mine now' } }),
+		await stranger.request.get(`/api/agents/${id}/trail`),
+		await stranger.request.get(`/api/agents/${id}/addresses`)
 	]) {
 		expect(response.status()).toBe(404);
 	}

@@ -9,9 +9,10 @@ import {
 } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
 import type { AgentDirectory } from '../ports/agent-directory';
+import type { IssuedAddress } from '../domain/mail-address';
 import type { AgentHomes, HomeArrival, HookSecret } from '../ports/agent-homes';
 import type { ArrivalDependencies } from './dependencies';
-import { inboxNotUsed } from './not-used.testing';
+import { inboxNotUsed, testIds } from './not-used.testing';
 import { receiveEmail } from './receive-email';
 import { receiveHook } from './receive-hook';
 import { receiveTranscript } from './receive-transcript';
@@ -20,8 +21,7 @@ const at = new Date('2026-12-09T10:00:00Z');
 
 const scout: AgentListing = {
 	agentId: 'agent-1',
-	handle: 'scout',
-	address: 'agent:scout',
+	address: 'agent:agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
 	organizationId: 'org-a',
@@ -29,16 +29,37 @@ const scout: AgentListing = {
 	bornAt: at
 };
 
-function world(options: { secret?: HookSecret | null; emailDomain?: string | null } = {}) {
+/** The address scout gave out and that the tests mail: `scout@agents.test`. */
+function issued(overrides: Partial<IssuedAddress> = {}): IssuedAddress {
+	return {
+		id: 'addr-1',
+		localPart: 'scout',
+		givenTo: 'user:user-1',
+		label: 'Owner',
+		policy: { accept: 'anyone' },
+		until: null,
+		issuedAt: at,
+		revokedAt: null,
+		...overrides
+	};
+}
+
+function world(
+	options: {
+		secret?: HookSecret | null;
+		emailDomain?: string | null;
+		address?: Partial<IssuedAddress>;
+	} = {}
+) {
 	const arrivals: { agentId: string; arrival: HomeArrival }[] = [];
 	const stored: { agentId: string; type: string; size: number }[] = [];
 
 	const directory: AgentDirectory = {
-		claim: async () => 'claimed',
+		register: async () => {},
 		release: async () => {},
 		listForOrganisation: async () => ({ items: [scout], next: null }),
 		findInOrganisation: async () => null,
-		findByHandle: async (handle) => (handle === scout.handle ? scout : null),
+		findById: async (agentId) => (agentId === scout.agentId ? scout : null),
 		project: async () => {}
 	};
 	const homes: AgentHomes = {
@@ -57,6 +78,8 @@ function world(options: { secret?: HookSecret | null; emailDomain?: string | nul
 		},
 		hookSecret: async () =>
 			options.secret === undefined ? { secret: 'top-secret', createdAt: at } : options.secret,
+		address: async (agentId, addressId) =>
+			agentId === scout.agentId && addressId === 'addr-1' ? issued(options.address) : null,
 		async arrive(agentId, arrival) {
 			arrivals.push({ agentId, arrival });
 			const receipt = chainReceipt(
@@ -89,7 +112,12 @@ function world(options: { secret?: HookSecret | null; emailDomain?: string | nul
 	const deps: ArrivalDependencies = {
 		directory,
 		homes,
-		newId: () => 'id',
+		routes: {
+			put: async () => {},
+			find: async (localPart) =>
+				localPart === 'scout' ? { agentId: scout.agentId, addressId: 'addr-1' } : null
+		},
+		...testIds(),
 		now: () => at,
 		attachments: {
 			async put(agentId, bytes, type) {
@@ -170,12 +198,14 @@ describe('receiving an email', () => {
 			meta: expect.objectContaining({
 				raw: 'agents/agent-1/files/1',
 				envelope: { from: 'bounce@example.com', to: 'scout@agents.test' },
+				via: { addressId: 'addr-1', givenTo: 'user:user-1' },
 				authenticated: true
 			}),
 			labels: { 'person:carol@example.org': 'Carol' }
 		});
 		// The agent's own address is not an edge: everything in its home was sent to it.
 		expect(draft.edges).toEqual([
+			{ kind: 'via', to: 'agent:agent-1/address/addr-1' },
 			{ kind: 'reply-to', to: 'email:m1@example.com' },
 			{ kind: 'sent-to', to: 'person:carol@example.org' },
 			{ kind: 'mentions', to: 'agent:helper' }
@@ -191,6 +221,43 @@ describe('receiving an email', () => {
 			await receiveEmail(deps, { to: 'scout@agents.test', from, raw: mail(from, authenticated) });
 			expect(arrivals[0].arrival.draft.trust).toBe('content');
 		}
+	});
+
+	it('turns mail away at an address the agent has taken back, or that has expired', async () => {
+		for (const [address, reason] of [
+			[{ revokedAt: new Date('2026-12-09T09:00:00Z') }, 'revoked'],
+			[{ until: new Date('2026-12-09T09:00:00Z') }, 'expired']
+		] as const) {
+			const { deps, arrivals } = world({ address });
+			const result = await receiveEmail(deps, {
+				to: 'scout@agents.test',
+				from: 'a@example.com',
+				raw: mail('a@example.com', true)
+			});
+			expect(result).toMatchObject({ ok: false, reason });
+			expect(arrivals).toHaveLength(0);
+		}
+	});
+
+	it('takes mail at a one-sender address only from that sender', async () => {
+		const { deps, arrivals } = world({
+			address: { policy: { accept: 'sender', sender: 'news@example.com' } }
+		});
+		expect(
+			await receiveEmail(deps, {
+				to: 'scout@agents.test',
+				from: 'x@example.com',
+				raw: mail('other@example.com', true)
+			})
+		).toMatchObject({ ok: false, reason: 'sender' });
+		expect(
+			await receiveEmail(deps, {
+				to: 'scout@agents.test',
+				from: 'x@example.com',
+				raw: mail('news@example.com', true)
+			})
+		).toMatchObject({ ok: true });
+		expect(arrivals).toHaveLength(1);
 	});
 
 	it('turns mail away when email is off, for an unknown agent, or at another domain', async () => {
@@ -233,7 +300,7 @@ describe("receiving a webhook on the agent's own endpoint", () => {
 	it('stores a correctly signed delivery as an instruction by hook:<source>', async () => {
 		const { deps, arrivals } = world();
 
-		const result = await receiveHook(deps, { handle: 'scout', payload, signature: signed });
+		const result = await receiveHook(deps, { agentId: 'agent-1', payload, signature: signed });
 
 		expect(result.ok).toBe(true);
 		expect(arrivals[0].arrival.draft).toMatchObject({
@@ -251,7 +318,7 @@ describe("receiving a webhook on the agent's own endpoint", () => {
 	it('refuses, and stores nothing, for a wrong or missing signature', async () => {
 		const { deps, arrivals } = world();
 		for (const signature of ['wrong', null]) {
-			const result = await receiveHook(deps, { handle: 'scout', payload, signature });
+			const result = await receiveHook(deps, { agentId: 'agent-1', payload, signature });
 			expect(result.ok === false && result.error).toBeInstanceOf(InvalidSignatureError);
 		}
 		expect(arrivals).toEqual([]);
@@ -260,7 +327,7 @@ describe("receiving a webhook on the agent's own endpoint", () => {
 	it('refuses an agent with no secret yet, an unknown agent, and an oversized payload', async () => {
 		const unset = world({ secret: null });
 		const notConfigured = await receiveHook(unset.deps, {
-			handle: 'scout',
+			agentId: 'agent-1',
 			payload,
 			signature: signed
 		});
@@ -269,11 +336,11 @@ describe("receiving a webhook on the agent's own endpoint", () => {
 		);
 
 		const { deps } = world();
-		const unknown = await receiveHook(deps, { handle: 'nobody', payload, signature: signed });
+		const unknown = await receiveHook(deps, { agentId: 'nobody', payload, signature: signed });
 		expect(unknown.ok === false && unknown.error).toBeInstanceOf(AgentNotFoundError);
 
 		const huge = await receiveHook(deps, {
-			handle: 'scout',
+			agentId: 'agent-1',
 			payload: 'x'.repeat(64 * 1024 + 1),
 			signature: signed
 		});
@@ -287,7 +354,7 @@ describe('receiving a voice transcript', () => {
 		const { deps, arrivals } = world();
 
 		await receiveTranscript(deps, {
-			handle: 'scout',
+			agentId: 'agent-1',
 			callId: 'call-7',
 			segment: 0,
 			from: '+44 20 7946 0000',

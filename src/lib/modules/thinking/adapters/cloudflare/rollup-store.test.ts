@@ -9,7 +9,7 @@ import { RollupStore, rollupSchemaVersion, type RollupReport } from './rollup-st
 
 const total = (overrides: Partial<DailyTotal> = {}): DailyTotal => ({
 	day: '2026-12-09',
-	agent: 'scout',
+	agent: 'agent-1',
 	model: 'maker/fast',
 	task: 'reply',
 	calls: 1,
@@ -25,7 +25,7 @@ const total = (overrides: Partial<DailyTotal> = {}): DailyTotal => ({
 
 const report = (overrides: Partial<RollupReport> = {}): RollupReport => ({
 	organizationId: 'org-1',
-	agent: { id: 'agent-1', handle: 'scout' },
+	agent: { id: 'agent-1', name: 'Scout' },
 	day: '2026-12-09',
 	seq: 1,
 	dailyBudgetMicroUsd: 1_000_000,
@@ -55,20 +55,20 @@ describe('the rollup', () => {
 		store.report(report());
 		store.report(
 			report({
-				agent: { id: 'agent-2', handle: 'atlas' },
+				agent: { id: 'agent-2', name: 'Atlas' },
 				dailyBudgetMicroUsd: 2_000_000,
-				rows: [total({ agent: 'atlas', costMicroUsd: 900, task: 'plan' })]
+				rows: [total({ agent: 'agent-2', costMicroUsd: 900, task: 'plan' })]
 			})
 		);
 		const snapshot = store.read('2026-12-03', '2026-12-09');
-		expect(snapshot.agents.map((agent) => [agent.handle, agent.dailyBudgetMicroUsd])).toEqual([
-			['atlas', 2_000_000],
-			['scout', 1_000_000]
+		expect(snapshot.agents.map((agent) => [agent.name, agent.dailyBudgetMicroUsd])).toEqual([
+			['Atlas', 2_000_000],
+			['Scout', 1_000_000]
 		]);
 		expect(snapshot.totals.map((row) => [row.agent, row.task, row.costMicroUsd])).toEqual(
 			expect.arrayContaining([
-				['scout', 'reply', 500],
-				['atlas', 'plan', 900]
+				['agent-1', 'reply', 500],
+				['agent-2', 'plan', 900]
 			])
 		);
 	});

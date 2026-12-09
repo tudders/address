@@ -146,7 +146,7 @@ export function createInMemoryLedger(
 					{
 						id: newId(),
 						organizationId: request.organizationId,
-						agent: request.agent.handle,
+						agent: request.agent.id,
 						task: request.task,
 						model: null,
 						host: null,
@@ -169,7 +169,7 @@ export function createInMemoryLedger(
 				organizationId: request.organizationId,
 				agentId: request.agent.id,
 				day,
-				agent: request.agent.handle,
+				agent: request.agent.id,
 				task: request.task,
 				model: decision.model.id,
 				host: decision.model.host,
@@ -234,14 +234,14 @@ export function createInMemoryLedger(
 					if (owner.organizationId !== organizationId || !at) continue;
 					agents.push({
 						agentId,
-						handle: owner.agent.handle,
+						name: owner.agent.name,
 						dailyBudgetMicroUsd: (settings.get(agentId)?.stored ?? defaultSettings)
 							.dailyBudgetMicroUsd,
 						reportedAt: at
 					});
 					totals.push(...totalsOf(recordsOf(agentId), fromDay, toDay));
 				}
-				agents.sort((a, b) => a.handle.localeCompare(b.handle));
+				agents.sort((a, b) => a.name.localeCompare(b.name) || a.agentId.localeCompare(b.agentId));
 				return { agents, totals };
 			}
 		}

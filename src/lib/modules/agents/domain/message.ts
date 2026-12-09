@@ -1,4 +1,4 @@
-import type { AgentAddress, Handle } from './agent';
+import type { AgentAddress, AgentId } from './agent';
 import { InvalidMessageError } from './errors';
 
 // A message is an item in the conversation between an owner and their agent. The owner's message is
@@ -29,7 +29,7 @@ export function isSettled(status: MessageStatus): boolean {
 export interface Message {
 	readonly id: string;
 	readonly agent: AgentAddress;
-	/** Canonical key of who wrote it: `user:<id>` for the owner, `agent:<handle>` for a reply. */
+	/** Canonical key of who wrote it: `user:<id>` for the owner, `agent:<id>` for a reply. */
 	readonly author: string;
 	readonly body: string;
 	readonly createdAt: Date;
@@ -67,8 +67,8 @@ export function parseMessageDraft(input: { body: string; clientId: string }): Me
 }
 
 /** The receipt target for one message in an agent's conversation. */
-export function messageTarget(handle: Handle, messageId: string): string {
-	return `agent:${handle}/message/${messageId}`;
+export function messageTarget(agentId: AgentId, messageId: string): string {
+	return `agent:${agentId}/message/${messageId}`;
 }
 
 /**

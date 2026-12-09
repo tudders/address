@@ -2,14 +2,15 @@
 
 export {
 	addressOf,
-	handleRules,
+	agentRules,
+	isAgentId,
 	pageRules,
-	isHandle,
 	type AgentAddress,
+	type AgentId,
 	type AgentListing,
-	type AgentProfile,
-	type Handle
+	type AgentProfile
 } from './domain/agent';
+export { mailAddressRules, type IssuedAddress, type MailPolicy } from './domain/mail-address';
 export { verbs, type Receipt, type Verb, type WitnessType } from './domain/receipt';
 export {
 	isSettled,

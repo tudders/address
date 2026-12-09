@@ -1,7 +1,13 @@
 // The agents half of the JSON API (`/api/agents/**`): who the owner is, how an agents refusal
 // becomes JSON, and the public shape of a listing. Clients build against docs/neon/expo-client.md.
 
-import { AgentsError, createAgents, statusOf, type Agents } from '$lib/modules/agents/server';
+import {
+	AgentsError,
+	createAgents,
+	statusOf,
+	type Agents,
+	type IssuedAddress
+} from '$lib/modules/agents/server';
 import type { AgentListing } from '$lib/modules/agents/client';
 
 import { apiError, ApiRefusal, envOf, respondWith } from './json-api';
@@ -36,12 +42,12 @@ export function ownerOf(platform: App.Platform | undefined, locals: App.Locals):
 }
 
 /**
- * What a listing looks like on the wire. Internal ids (agent, organisation, user) stay inside: the
- * handle and address are the agent's public identity and are permanent.
+ * What a listing looks like on the wire. The agent's id is its identity (ADR 0007) and names it in
+ * every URL; organisation and user ids stay inside.
  */
 export function listingView(listing: AgentListing) {
 	return {
-		handle: listing.handle,
+		id: listing.agentId,
 		address: listing.address,
 		name: listing.name,
 		purpose: listing.purpose,
@@ -54,8 +60,24 @@ export function unwrap<T>(result: { ok: true; value: T } | { ok: false; error: A
 	return result.value;
 }
 
-export async function openOwned(owner: Owner, handle: string) {
-	const home = await owner.agents.open(owner.organizationId, handle);
-	if (!home) throw new ApiRefusal(404, 'not_found', 'No agent with that handle here.');
+/** What an issued mail address looks like on the wire, with its full address when mail is on. */
+export function addressView(address: IssuedAddress, domain: string | null) {
+	return {
+		id: address.id,
+		email: domain ? `${address.localPart}@${domain}` : null,
+		localPart: address.localPart,
+		givenTo: address.givenTo,
+		label: address.label,
+		accept: address.policy.accept,
+		sender: address.policy.accept === 'sender' ? address.policy.sender : null,
+		until: address.until,
+		issuedAt: address.issuedAt,
+		revokedAt: address.revokedAt
+	};
+}
+
+export async function openOwned(owner: Owner, agentId: string) {
+	const home = await owner.agents.open(owner.organizationId, agentId);
+	if (!home) throw new ApiRefusal(404, 'not_found', 'No agent with that id here.');
 	return home;
 }

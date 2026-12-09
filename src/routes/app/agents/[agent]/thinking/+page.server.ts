@@ -18,24 +18,25 @@ import type { Actions, PageServerLoad } from './$types';
 async function agentOf(
 	locals: App.Locals,
 	platform: App.Platform,
-	handle: string
+	agentId: string
 ): Promise<LedgerScope | null> {
 	const organizationId = locals.session?.activeOrganizationId;
 	if (!organizationId) return null;
-	return scopeOf(platform.env, organizationId, handle);
+	return scopeOf(platform.env, organizationId, agentId);
 }
 
 export const load: PageServerLoad = async ({ locals, params, platform }) => {
 	if (!locals.user) redirect(303, '/login');
 	if (!platform) error(503, 'Platform bindings are unavailable.');
-	const scope = await agentOf(locals, platform, params.handle);
+	const scope = await agentOf(locals, platform, params.agent);
 	if (!scope) error(404, 'Agent not found.');
 	const thinking = thinkingFor(platform.env);
 
 	// Both sections stream behind their own skeletons (ADR 0003); the agent check is one indexed
 	// read and the permission is the session's cached role.
 	return {
-		handle: scope.agent.handle,
+		agentId: scope.agent.id,
+		name: scope.agent.name,
 		canChange: await canChangeThinking(locals),
 		settings: thinking.viewSettings(scope),
 		usage: thinking.viewUsage(scope, 7)
@@ -67,7 +68,7 @@ export const actions: Actions = {
 		if (!(await canChangeThinking(locals))) {
 			return fail(403, { problem: 'Only an organisation admin can change models or the budget.' });
 		}
-		const scope = await agentOf(locals, platform, params.handle);
+		const scope = await agentOf(locals, platform, params.agent);
 		if (!scope) return fail(404, { problem: 'Agent not found.' });
 
 		const thinking = thinkingFor(platform.env);
@@ -95,7 +96,7 @@ export const actions: Actions = {
 				}
 			});
 			return {
-				message: `Saved. ${scope.agent.handle} now stops thinking at ${formatUsd(saved.dailyBudgetMicroUsd)} a day.`
+				message: `Saved. ${scope.agent.name} now stops thinking at ${formatUsd(saved.dailyBudgetMicroUsd)} a day.`
 			};
 		} catch (cause) {
 			if (cause instanceof InvalidSettingsError) return fail(400, { problem: cause.message });
@@ -116,7 +117,7 @@ export const actions: Actions = {
 		if (!(await canChangeThinking(locals))) {
 			return fail(403, { problem: 'Only an organisation admin can send a test thought.' });
 		}
-		const scope = await agentOf(locals, platform, params.handle);
+		const scope = await agentOf(locals, platform, params.agent);
 		if (!scope) return fail(404, { problem: 'Agent not found.' });
 
 		const thought = await thinkingFor(platform.env).think({

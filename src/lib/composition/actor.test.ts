@@ -17,8 +17,8 @@ function locals(user: string | null, organizationId: string | null = 'org-a') {
 describe('resolving who acts', () => {
 	beforeEach(() => {
 		find.mockReset();
-		find.mockImplementation(async (_organizationId: string, handle: string) =>
-			handle === 'scout' ? { handle: 'scout' } : null
+		find.mockImplementation(async (_organizationId: string, agentId: string) =>
+			agentId === 'agent-1' ? { agentId: 'agent-1' } : null
 		);
 	});
 
@@ -38,11 +38,11 @@ describe('resolving who acts', () => {
 	});
 
 	it("is one of the organisation's agents when the person names it", async () => {
-		expect(await resolveActor(env, locals('user-1'), 'scout')).toEqual({
+		expect(await resolveActor(env, locals('user-1'), 'agent-1')).toEqual({
 			ok: true,
-			viewer: { organizationId: 'org-a', actor: 'agent:scout' }
+			viewer: { organizationId: 'org-a', actor: 'agent:agent-1' }
 		});
-		expect(find).toHaveBeenCalledWith('org-a', 'scout');
+		expect(find).toHaveBeenCalledWith('org-a', 'agent-1');
 	});
 
 	it('refuses an agent the organisation does not own', async () => {
@@ -54,7 +54,7 @@ describe('resolving who acts', () => {
 	});
 
 	it('refuses acting as an agent without an active organisation, or signed out', async () => {
-		expect(await resolveActor(env, locals('user-1', null), 'scout')).toMatchObject({
+		expect(await resolveActor(env, locals('user-1', null), 'agent-1')).toMatchObject({
 			ok: false,
 			status: 403
 		});

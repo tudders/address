@@ -1,12 +1,14 @@
-import { listingView, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
+import { addressView, listingView, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
 import {
+	envOf,
 	pageOf,
 	pageQuerySchema,
 	readBody,
 	readQuery,
 	type PageQuery
 } from '$lib/composition/json-api';
-import { handleRules } from '$lib/modules/agents/client';
+import { agentRules } from '$lib/modules/agents/client';
+import { agentEmailDomain } from '$lib/modules/agents/server';
 import { createValidator } from '$lib/shared/validation';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
@@ -23,19 +25,18 @@ export const GET: RequestHandler = ({ url, locals, platform }) =>
 		return json({ items: page.items.map(listingView), next: page.next });
 	});
 
-// Shape only, at twice the domain's limits: the use case refuses a bad handle or an over-long name in
-// the product's own words.
-const birthBody = createValidator<{ handle: string; name: string; purpose: string }>({
+// Shape only, at twice the domain's limits: the use case refuses an over-long name in the product's
+// own words. There is no handle: an agent's identity is an id made at birth (ADR 0007).
+const birthBody = createValidator<{ name: string; purpose: string }>({
 	type: 'object',
 	properties: {
-		handle: { type: 'string', maxLength: handleRules.max * 2 },
-		name: { type: 'string', maxLength: handleRules.nameMax * 2 },
-		purpose: { type: 'string', maxLength: handleRules.purposeMax * 2 }
+		name: { type: 'string', maxLength: agentRules.nameMax * 2 },
+		purpose: { type: 'string', maxLength: agentRules.purposeMax * 2 }
 	},
-	required: ['handle', 'name', 'purpose'],
+	required: ['name', 'purpose'],
 	// Anything else is refused, never ignored: owner and actor come from the session only.
 	additionalProperties: false,
-	errorMessage: 'An agent is born with a handle, a name, and a purpose — strings, nothing else.'
+	errorMessage: 'An agent is born with a name and a purpose — strings, nothing else.'
 });
 
 export const POST: RequestHandler = ({ request, locals, platform }) =>
@@ -49,5 +50,12 @@ export const POST: RequestHandler = ({ request, locals, platform }) =>
 				userId: owner.userId
 			})
 		);
-		return json({ agent: listingView(born.listing), receipt: born.receipt }, { status: 201 });
+		return json(
+			{
+				agent: listingView(born.listing),
+				ownerAddress: addressView(born.ownerAddress, agentEmailDomain(envOf(platform))),
+				receipt: born.receipt
+			},
+			{ status: 201 }
+		);
 	});

@@ -1,17 +1,28 @@
 import type { Page } from '$lib/shared/keyset-cursor';
-import type { AgentAmendment, AgentProfile, Handle } from '../domain/agent';
+import type { AgentAmendment, AgentProfile } from '../domain/agent';
 import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
+import type { IssueRequest, IssuedAddress } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 
 export interface HomeBirth {
 	readonly agentId: string;
-	readonly handle: Handle;
 	readonly name: string;
 	readonly purpose: string;
 	/** Canonical key of who performed the birth, e.g. `user:<id>`. */
 	readonly actor: string;
 	readonly bornAt: Date;
+	/** The address issued to the owner at birth, recorded in the same transaction. */
+	readonly ownerAddress: AddressIssue;
+}
+
+/** An address the home is to record as issued. Its id and local part are made by the caller. */
+export interface AddressIssue extends IssueRequest {
+	readonly id: string;
+	readonly localPart: string;
+	/** Canonical key of who issued it: the agent itself, or its owner, `user:<id>`. */
+	readonly actor: string;
+	readonly at: Date;
 }
 
 export interface HomeAmendment {
@@ -125,4 +136,22 @@ export interface AgentHomes {
 	): Promise<{ hook: HookSecret; receipt: Receipt }>;
 	/** Newest first, one page at a time. */
 	trail(agentId: string, cursor: string | null, limit: number): Promise<Page<Receipt>>;
+	/** Records an issued address with its `grant` receipt. Idempotent by address id. */
+	issueAddress(
+		agentId: string,
+		issue: AddressIssue
+	): Promise<{ address: IssuedAddress; receipt: Receipt }>;
+	/** Every address the agent has issued, revoked ones included, newest first. */
+	addresses(agentId: string, cursor: string | null, limit: number): Promise<Page<IssuedAddress>>;
+	/** Null when the home issued no address with that id. */
+	address(agentId: string, addressId: string): Promise<IssuedAddress | null>;
+	/**
+	 * Revokes an address at once, with its `revoke` receipt. Throws `AddressNotFoundError` when there
+	 * is no such address. Revoking twice changes nothing and answers with no new receipt.
+	 */
+	revokeAddress(
+		agentId: string,
+		addressId: string,
+		change: { actor: string; at: Date }
+	): Promise<{ address: IssuedAddress; receipt: Receipt | null }>;
 }

@@ -318,10 +318,14 @@ export function isSenderAuthenticated(email: ParsedEmail): boolean {
 }
 
 /**
- * The handle an address delivers to, when it is `<handle>@<agentDomain>` (sub-addressing like
- * `scout+news@` still reaches `scout`). Null for any other domain, or when no domain is configured.
+ * The local part an address delivers to, when it is `<local part>@<agentDomain>` (sub-addressing
+ * like `scout.3kq9…+news@` still reaches `scout.3kq9…`). Null for any other domain, or when no
+ * domain is configured. Which agent, if any, holds that local part is the mail routes' answer.
  */
-export function handleAt(address: string, agentDomain: string | null | undefined): string | null {
+export function localPartAt(
+	address: string,
+	agentDomain: string | null | undefined
+): string | null {
 	const domain = agentDomain?.trim().toLowerCase();
 	if (!domain) return null;
 	const match = /^([^@\s]+)@([^@\s]+)$/.exec(address.trim().toLowerCase());

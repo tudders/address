@@ -26,7 +26,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 		publicPlaces: places.listPublic(null, placeRules.pageDefault).then((page) => page.items),
 		agents: createAgents(platform.env)
 			.list(organizationId)
-			.then((page) => page.items.map(({ handle, name }) => ({ handle, name })))
+			.then((page) => page.items.map(({ agentId, name }) => ({ agentId, name })))
 	};
 };
 

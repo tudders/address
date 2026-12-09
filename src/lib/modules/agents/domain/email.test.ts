@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	decodeWords,
-	handleAt,
+	localPartAt,
 	isSenderAuthenticated,
 	parseAddressList,
 	parseEmail,
@@ -159,13 +159,13 @@ describe('whether the sender is vouched for', () => {
 
 describe('which agent an address reaches', () => {
 	it('is the local part at the agent domain, sub-addresses included', () => {
-		expect(handleAt('Scout@Agents.Test', 'agents.test')).toBe('scout');
-		expect(handleAt('scout+news@agents.test', 'agents.test')).toBe('scout');
+		expect(localPartAt('Scout@Agents.Test', 'agents.test')).toBe('scout');
+		expect(localPartAt('scout+news@agents.test', 'agents.test')).toBe('scout');
 	});
 
 	it('is nobody at another domain, or when email is off', () => {
-		expect(handleAt('scout@elsewhere.test', 'agents.test')).toBeNull();
-		expect(handleAt('scout@agents.test', '')).toBeNull();
-		expect(handleAt('scout@agents.test', null)).toBeNull();
+		expect(localPartAt('scout@elsewhere.test', 'agents.test')).toBeNull();
+		expect(localPartAt('scout@agents.test', '')).toBeNull();
+		expect(localPartAt('scout@agents.test', null)).toBeNull();
 	});
 });

@@ -137,7 +137,6 @@ test('a form cannot name the owner: extra fields are refused, never applied', as
 
 	expect(
 		await submit('/app/agents?/birth', {
-			handle: unique('ghost'),
 			name: 'Ghost',
 			purpose: 'Haunt',
 			userId: 'someone-else'

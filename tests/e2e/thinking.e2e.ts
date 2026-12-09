@@ -19,14 +19,13 @@ async function signInFresh(page: Page): Promise<void> {
 	await expect(page).toHaveURL(/\/app$/);
 }
 
-/** Births an agent through the API and returns its handle. Handles are global, so each is fresh. */
+/** Births an agent and returns its id (ADR 0007). */
 async function birth(page: Page, name: string): Promise<string> {
-	const handle = `t${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`;
 	const born = await page.request.post('/api/agents', {
-		data: { handle, name, purpose: 'Tests thinking.' }
+		data: { name, purpose: 'Tests thinking.' }
 	});
 	expect(born.status()).toBe(201);
-	return handle;
+	return (await born.json()).agent.id;
 }
 
 test("an owner sets one agent's model and budget, sees a thought refused once it is spent, and sees it in the overview", async ({
@@ -44,7 +43,7 @@ test("an owner sets one agent's model and budget, sees a thought refused once it
 	await expect(page.getByTestId(`thinking-agent-${atlas}`)).toContainText('$0.00 of $1.00');
 	await expect(page.getByTestId('spent-today')).toContainText("of $2.00 all agents' daily budgets");
 
-	await page.getByRole('link', { name: `Thinking settings for ${scout}` }).click();
+	await page.getByRole('link', { name: 'Thinking settings for Scout' }).click();
 	await expect(page).toHaveURL(new RegExp(`/app/agents/${scout}/thinking$`));
 	await expect(page.getByTestId('key-status')).toContainText('Rehearsal.');
 	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-haiku-5.5');
@@ -60,9 +59,7 @@ test("an owner sets one agent's model and budget, sees a thought refused once it
 	await page.getByLabel('Chat reply').selectOption('anthropic/claude-sonnet-5.5');
 	await page.getByLabel('Daily budget (USD)').fill('2.5');
 	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status')).toContainText(
-		`${scout} now stops thinking at $2.50 a day`
-	);
+	await expect(page.getByRole('status')).toContainText('Scout now stops thinking at $2.50 a day');
 	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-sonnet-5.5');
 	await expect(page.getByTestId('fallbacks-reply')).toContainText(
 		'Then Claude Haiku 5.5, then DeepSeek V4.1 Flash. Chosen here.'
@@ -108,13 +105,13 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 }) => {
 	await signInFresh(page);
 	const api = page.request;
-	const handle = await birth(page, 'Scout');
+	const agentId = await birth(page, 'Scout');
 
-	const settings = await api.get(`/api/thinking/agents/${handle}/settings`);
+	const settings = await api.get(`/api/thinking/agents/${agentId}/settings`);
 	expect(settings.status()).toBe(200);
 	const body = await settings.json();
 	expect(body).toMatchObject({
-		agent: handle,
+		agent: agentId,
 		settings: { version: 0, dailyBudgetMicroUsd: 1_000_000, routes: [] },
 		keyConnected: false,
 		rehearsal: true,
@@ -129,7 +126,7 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		'reason'
 	]);
 
-	const saved = await api.put(`/api/thinking/agents/${handle}/settings`, {
+	const saved = await api.put(`/api/thinking/agents/${agentId}/settings`, {
 		data: {
 			dailyBudgetMicroUsd: 3_000_000,
 			routes: [{ task: 'plan', models: ['anthropic/claude-opus-5.5'] }]
@@ -142,7 +139,7 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		routes: [{ task: 'plan', models: ['anthropic/claude-opus-5.5'] }]
 	});
 
-	const usage = await api.get(`/api/thinking/agents/${handle}/usage?days=7`);
+	const usage = await api.get(`/api/thinking/agents/${agentId}/usage?days=7`);
 	expect(usage.status()).toBe(200);
 	expect(await usage.json()).toMatchObject({
 		days: 7,
@@ -161,7 +158,7 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 			},
 			{ timeout: 15_000 }
 		)
-		.toEqual([expect.objectContaining({ handle, dailyBudgetMicroUsd: 3_000_000, calls: 0 })]);
+		.toEqual([expect.objectContaining({ agentId, dailyBudgetMicroUsd: 3_000_000, calls: 0 })]);
 	expect(await (await api.get('/api/thinking/usage')).json()).toMatchObject({
 		days: 7,
 		budget: { dailyMicroUsd: 3_000_000, spentTodayMicroUsd: 0 },
@@ -171,14 +168,14 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 
 	const refusals: [Promise<import('@playwright/test').APIResponse>, number, string][] = [
 		[
-			api.put(`/api/thinking/agents/${handle}/settings`, {
+			api.put(`/api/thinking/agents/${agentId}/settings`, {
 				data: { dailyBudgetMicroUsd: 1, routes: [{ task: 'reply', models: ['who/knows'] }] }
 			}),
 			400,
 			'invalid_settings'
 		],
 		[
-			api.put(`/api/thinking/agents/${handle}/settings`, {
+			api.put(`/api/thinking/agents/${agentId}/settings`, {
 				data: { dailyBudgetMicroUsd: 1, routes: [], organizationId: 'someone-else' }
 			}),
 			400,
@@ -186,14 +183,14 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		],
 		[
 			// The organisation-wide settings shape is gone: an agent's settings have no `agents`.
-			api.put(`/api/thinking/agents/${handle}/settings`, {
+			api.put(`/api/thinking/agents/${agentId}/settings`, {
 				data: { dailyBudgetMicroUsd: 1, routes: [], agents: [] }
 			}),
 			400,
 			'invalid_request'
 		],
 		[
-			api.put(`/api/thinking/agents/${handle}/settings`, {
+			api.put(`/api/thinking/agents/${agentId}/settings`, {
 				headers: { 'content-type': 'application/xml' },
 				data: '<settings/>'
 			}),
@@ -202,7 +199,7 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		],
 		[api.get('/api/thinking/agents/nobody-here/settings'), 404, 'not_found'],
 		[api.get('/api/thinking/agents/nobody-here/usage'), 404, 'not_found'],
-		[api.get(`/api/thinking/agents/${handle}/usage?days=lots`), 400, 'invalid_request'],
+		[api.get(`/api/thinking/agents/${agentId}/usage?days=lots`), 400, 'invalid_request'],
 		[api.get('/api/thinking/usage?days=lots'), 400, 'invalid_request']
 	];
 	for (const [pending, status, code] of refusals) {
@@ -215,10 +212,10 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 test("another organisation's agent is not found", async ({ browser }) => {
 	const ownerA = await browser.newPage();
 	await signInFresh(ownerA);
-	const handle = await birth(ownerA, 'Private');
+	const agentId = await birth(ownerA, 'Private');
 
 	const ownerB = await browser.newPage();
 	await signInFresh(ownerB);
-	expect((await ownerB.request.get(`/api/thinking/agents/${handle}/settings`)).status()).toBe(404);
-	expect((await ownerB.goto(`/app/agents/${handle}/thinking`))?.status()).toBe(404);
+	expect((await ownerB.request.get(`/api/thinking/agents/${agentId}/settings`)).status()).toBe(404);
+	expect((await ownerB.goto(`/app/agents/${agentId}/thinking`))?.status()).toBe(404);
 });

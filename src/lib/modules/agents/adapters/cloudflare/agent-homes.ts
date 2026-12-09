@@ -1,4 +1,8 @@
-import { ClientIdConflictError, HomeUnavailableError } from '../../domain/errors';
+import {
+	AddressNotFoundError,
+	ClientIdConflictError,
+	HomeUnavailableError
+} from '../../domain/errors';
 import type { AgentHomes } from '../../ports/agent-homes';
 
 // Every agent's home is the Durable Object named by its agent id. There is no provisioning: the
@@ -44,6 +48,18 @@ export function createAgentHomes(namespace: Env['AGENT_HOME']): AgentHomes {
 			const rotated = await home(agentId).rotateHookSecret(change);
 			if (!rotated) throw unborn();
 			return rotated;
+		},
+		async issueAddress(agentId, issue) {
+			const issued = await home(agentId).issueAddress(issue);
+			if (!issued) throw unborn();
+			return issued;
+		},
+		addresses: async (agentId, cursor, limit) => await home(agentId).addresses(cursor, limit),
+		address: async (agentId, addressId) => await home(agentId).address(addressId),
+		async revokeAddress(agentId, addressId, change) {
+			const revoked = await home(agentId).revokeAddress(addressId, change);
+			if (!revoked) throw new AddressNotFoundError();
+			return revoked;
 		}
 	};
 }

@@ -6,7 +6,7 @@ import type { AgentsDependencies } from './dependencies';
 export interface RotateHookInput {
 	readonly organizationId: string;
 	readonly userId: string;
-	readonly handle: string;
+	readonly agentId: string;
 }
 
 export type RotateHookResult =
@@ -14,13 +14,13 @@ export type RotateHookResult =
 
 /**
  * The owner makes their agent a new webhook signing secret. The old one stops working at once, and
- * the rotation is an `update` receipt on `agent:<handle>/hook` by the owner.
+ * the rotation is an `update` receipt on `agent:<id>/hook` by the owner.
  */
 export async function rotateHook(
 	deps: AgentsDependencies,
 	input: RotateHookInput
 ): Promise<RotateHookResult> {
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.handle);
+	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
 	if (!listing) return { ok: false, error: new AgentNotFoundError() };
 	try {
 		const value = await deps.homes.rotateHookSecret(listing.agentId, {

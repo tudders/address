@@ -20,8 +20,8 @@ flowchart LR
   end
 
   subgraph Inbound["Inbound channels"]
-    Mail["Email to handle@agents.i-me.live"]:::building
-    Hook["Signed webhook /hooks/agents/handle"]:::built
+    Mail["Email to issued addresses<br/>@agents.i-me.live"]:::built
+    Hook["Signed webhook /hooks/agents/id"]:::built
     Voice["Voice transcripts"]:::planned
   end
 
@@ -35,7 +35,7 @@ flowchart LR
     Roll[["Org usage rollup DO"]]:::built
     Q["Queue + turn consumer"]:::planned
     R2[("R2 address-files<br/>attachments")]:::built
-    KV[("KV<br/>sessions; planned: handle and<br/>head pointers")]:::built
+    KV[("KV<br/>sessions, mail routes;<br/>planned: head pointers")]:::built
     World[("Shared world plane<br/>R2 immutable versions +<br/>edge cache (ADR 0006)")]:::planned
   end
 
@@ -114,7 +114,7 @@ flowchart TB
   classDef planned fill:#eeeeee,stroke:#888,stroke-dasharray:4 3,color:#333
 
   Chat["chat"]:::built --> Trust
-  Email["email"]:::building --> Trust
+  Email["email, via an issued address"]:::built --> Trust
   Hook["webhook"]:::built --> Trust
   Voice["voice transcript"]:::planned --> Trust
 
@@ -216,14 +216,14 @@ flowchart LR
     Home[["history, own graph,<br/>breadcrumbs, subscriptions"]]:::built
   end
   subgraph Shared["Shared world: read-mostly, read by many"]
-    Head[("KV head pointers<br/>handle:h, resource heads")]:::planned
+    Head[("KV: mail routes (built),<br/>resource heads")]:::planned
     Files[("R2 immutable versions<br/>+ index segments")]:::planned
     Cache["edge cache"]:::planned
   end
   subgraph Archive["Archive"]
     Ice[("Iceberg in R2 via Pipelines<br/>every receipt and version")]:::planned
   end
-  NewDir[["handle DO (uniqueness),<br/>org DO (agents, members)"]]:::planned
+  NewDir[["org DO<br/>(agents, members)"]]:::planned
 
   Dir -. move by job .-> NewDir
   NewDir --> Head

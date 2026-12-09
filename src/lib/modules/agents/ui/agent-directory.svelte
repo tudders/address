@@ -11,7 +11,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
 	import { Bot, Inbox } from '@lucide/svelte';
-	import { handleRules, type AgentListing } from '../domain/agent';
+	import { agentRules, type AgentListing } from '../domain/agent';
 
 	let {
 		agents,
@@ -37,37 +37,21 @@
 	<Card>
 		<CardHeader>
 			<CardTitle class="text-base">Birth an agent</CardTitle>
-			<CardDescription>The handle becomes its address and can never change.</CardDescription>
+			<CardDescription
+				>It gets a permanent id and one mail address, which is yours to keep as a contact.</CardDescription
+			>
 		</CardHeader>
 		<CardContent>
 			<SubmitForm action="?/birth" class="grid gap-4">
-				<div class="grid gap-4 sm:grid-cols-2">
-					<div class="grid gap-1.5">
-						<Label for="agent-handle">Handle</Label>
-						<Input
-							id="agent-handle"
-							name="handle"
-							required
-							autocomplete="off"
-							spellcheck="false"
-							maxlength={handleRules.max}
-							placeholder="scout"
-							aria-describedby="agent-handle-rule"
-						/>
-						<p id="agent-handle-rule" class="text-xs text-muted-foreground">
-							{handleRules.description}
-						</p>
-					</div>
-					<div class="grid gap-1.5">
-						<Label for="agent-name">Name</Label>
-						<Input
-							id="agent-name"
-							name="name"
-							required
-							maxlength={handleRules.nameMax}
-							placeholder="Scout"
-						/>
-					</div>
+				<div class="grid gap-1.5 sm:max-w-sm">
+					<Label for="agent-name">Name</Label>
+					<Input
+						id="agent-name"
+						name="name"
+						required
+						maxlength={agentRules.nameMax}
+						placeholder="Scout"
+					/>
 				</div>
 				<div class="grid gap-1.5">
 					<Label for="agent-purpose">Purpose</Label>
@@ -76,7 +60,7 @@
 						name="purpose"
 						required
 						rows="3"
-						maxlength={handleRules.purposeMax}
+						maxlength={agentRules.purposeMax}
 						placeholder="Find gardening forums worth joining"
 						class="w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
 					></textarea>
@@ -116,7 +100,7 @@
 					{#each list as agent (agent.agentId)}
 						<li>
 							<a
-								href={resolve('/app/agents/[handle]', { handle: agent.handle })}
+								href={resolve('/app/agents/[agent]', { agent: agent.agentId })}
 								class="flex items-start gap-3 p-4 transition-colors hover:bg-muted/40"
 							>
 								<div class="rounded-lg bg-primary/10 p-2 text-primary">

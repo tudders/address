@@ -1,6 +1,6 @@
 import { resolve } from '$app/paths';
 import { agentEmailDomain, createAgents, statusOf } from '$lib/modules/agents/server';
-import { messageRules } from '$lib/modules/agents/client';
+import { mailAddressRules, messageRules } from '$lib/modules/agents/client';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
@@ -12,7 +12,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	if (!organizationId) error(500, 'No active organisation for this session.');
 
 	// Another organisation's agent and a missing one get the same answer.
-	const home = await createAgents(platform.env).open(organizationId, params.handle);
+	const home = await createAgents(platform.env).open(organizationId, params.agent);
 	if (!home) error(404, 'Agent not found.');
 
 	// Unawaited: profile, chat, inbox, addresses, and trail are sections and each streams on its own
@@ -26,9 +26,10 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 		messages: home.messages(),
 		inbox: home.inbox({ limit: 25 }),
 		hook: home.hookSecret().then((hook) => (hook ? { createdAt: hook.createdAt } : null)),
-		hookUrl: new URL(resolve('/hooks/agents/[handle]', { handle: home.listing.handle }), url.origin)
+		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.listing.agentId }), url.origin)
 			.href,
-		emailAddress: emailDomain ? `${home.listing.handle}@${emailDomain}` : null,
+		emailDomain,
+		addresses: home.addresses().then((page) => page.items),
 		trail: home.trail().then((page) => page.items)
 	};
 };
@@ -45,6 +46,35 @@ const sendForm = createValidator<{ body: string; clientId: string }>({
 	errorMessage: 'A message needs some words.'
 });
 
+// Shape only; who an address is for and on what terms are checked by the domain.
+const issueForm = createValidator<{
+	givenTo: string;
+	accept?: string;
+	sender?: string;
+	until?: string;
+	label?: string;
+}>({
+	type: 'object',
+	properties: {
+		givenTo: { type: 'string', maxLength: mailAddressRules.givenToMax * 2 },
+		accept: { type: 'string', maxLength: 16 },
+		sender: { type: 'string', maxLength: 320 },
+		until: { type: 'string', maxLength: 40 },
+		label: { type: 'string', maxLength: mailAddressRules.labelMax * 2 }
+	},
+	required: ['givenTo'],
+	additionalProperties: false,
+	errorMessage: 'Say who the address is for.'
+});
+
+const revokeForm = createValidator<{ addressId: string }>({
+	type: 'object',
+	properties: { addressId: { type: 'string', maxLength: 64 } },
+	required: ['addressId'],
+	additionalProperties: false,
+	errorMessage: 'Name the address to revoke.'
+});
+
 export const actions: Actions = {
 	async send({ request, locals, params, platform }) {
 		if (!locals.user) redirect(303, '/login');
@@ -57,7 +87,7 @@ export const actions: Actions = {
 
 		const sent = await createAgents(platform.env).send({
 			...parsed.value,
-			handle: params.handle,
+			agentId: params.agent,
 			organizationId,
 			userId: locals.user.id
 		});
@@ -76,11 +106,51 @@ export const actions: Actions = {
 		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
 
 		const rotated = await createAgents(platform.env).rotateHook({
-			handle: params.handle,
+			agentId: params.agent,
 			organizationId,
 			userId: locals.user.id
 		});
 		if (!rotated.ok) return fail(statusOf(rotated.error), { message: rotated.error.message });
 		return { hook: rotated.value.hook };
+	},
+
+	/** Gives out a new mail address for the agent (ADR 0007). The domain rules apply in the use case. */
+	async issueAddress({ request, locals, params, platform }) {
+		if (!locals.user) redirect(303, '/login');
+		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
+		const organizationId = locals.session?.activeOrganizationId;
+		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+
+		const parsed = issueForm.parse(formDataToObject(await request.formData()));
+		if (!parsed.ok) return fail(400, { message: parsed.message });
+
+		const issued = await createAgents(platform.env).issueAddress({
+			...parsed.value,
+			agentId: params.agent,
+			organizationId,
+			userId: locals.user.id
+		});
+		if (!issued.ok) return fail(statusOf(issued.error), { message: issued.error.message });
+		return { issued: issued.value.address };
+	},
+
+	/** Takes an address back. Mail to it is turned away from this moment. */
+	async revokeAddress({ request, locals, params, platform }) {
+		if (!locals.user) redirect(303, '/login');
+		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
+		const organizationId = locals.session?.activeOrganizationId;
+		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+
+		const parsed = revokeForm.parse(formDataToObject(await request.formData()));
+		if (!parsed.ok) return fail(400, { message: parsed.message });
+
+		const revoked = await createAgents(platform.env).revokeAddress({
+			addressId: parsed.value.addressId,
+			agentId: params.agent,
+			organizationId,
+			userId: locals.user.id
+		});
+		if (!revoked.ok) return fail(statusOf(revoked.error), { message: revoked.error.message });
+		return { revoked: revoked.value.address };
 	}
 };

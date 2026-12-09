@@ -2,11 +2,20 @@
 
 import type { Page } from '$lib/shared/keyset-cursor';
 import { createAgentHomes } from './adapters/cloudflare/agent-homes';
+import { createKvMailRoutes } from './adapters/cloudflare/kv-mail-routes';
 import { createAgentDirectory } from './adapters/d1/agent-directory';
 import { createAttachmentStore } from './adapters/r2/attachment-store';
 import { hookVerifier } from './adapters/webhooks/hook-verifier';
 import { amendAgent, type AmendAgentInput, type AmendAgentResult } from './application/amend-agent';
 import { birthAgent, type BirthAgentInput, type BirthAgentResult } from './application/birth-agent';
+import {
+	issueAddress,
+	revokeAddress,
+	type IssueAddressInput,
+	type IssueAddressResult,
+	type RevokeAddressInput,
+	type RevokeAddressResult
+} from './application/manage-addresses';
 import { openHome, type OpenedHome } from './application/open-home';
 import {
 	receiveEmail,
@@ -25,19 +34,21 @@ import {
 	type SendMessageInput,
 	type SendMessageResult
 } from './application/send-message';
-import { pageLimit, type AgentListing } from './domain/agent';
+import { isAgentId, newAgentId, pageLimit, type AgentListing } from './domain/agent';
+import { localPartFor } from './domain/mail-address';
 import type { ArrivalDependencies } from './application/dependencies';
 import type { Arrived } from './ports/agent-homes';
 import type { OwnerContacts } from './ports/arrivals';
 import type { TranscriptSegment } from './ports/voice';
 
 export {
+	AddressNotFoundError,
 	AgentNotFoundError,
 	AgentsError,
 	ClientIdConflictError,
-	HandleTakenError,
 	HomeUnavailableError,
 	HookNotConfiguredError,
+	InvalidAddressRequestError,
 	InvalidAmendmentError,
 	InvalidArrivalError,
 	InvalidBirthError,
@@ -49,6 +60,14 @@ export {
 } from './domain/errors';
 export type { AmendAgentInput, AmendAgentResult } from './application/amend-agent';
 export type { BirthAgentInput, BirthAgentResult } from './application/birth-agent';
+export type {
+	IssueAddressInput,
+	IssueAddressResult,
+	RevokeAddressInput,
+	RevokeAddressResult
+} from './application/manage-addresses';
+export type { IssuedAddress } from './domain/mail-address';
+export { isAgentId };
 export type { InboxRequest, OpenedHome } from './application/open-home';
 export type { ReceiveEmailInput, ReceiveEmailResult } from './application/receive-email';
 export type { ReceiveHookInput, ReceiveHookResult } from './application/receive-hook';
@@ -70,7 +89,10 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 	const deps: ArrivalDependencies = {
 		directory: createAgentDirectory(env.DB),
 		homes: createAgentHomes(env.AGENT_HOME),
+		routes: createKvMailRoutes(env.MAIL_ROUTES),
+		newAgentId: () => newAgentId(),
 		newId: () => crypto.randomUUID(),
+		newLocalPart: (name) => localPartFor(name),
 		now: () => new Date(),
 		attachments: createAttachmentStore(env.FILES),
 		hookVerifier,
@@ -85,7 +107,7 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		send: (input: SendMessageInput): Promise<SendMessageResult> => sendMessage(deps, input),
 		/** A signed delivery to the agent's own webhook. Verified, then stored; nothing thinks. */
 		receiveHook: (input: ReceiveHookInput): Promise<ReceiveHookResult> => receiveHook(deps, input),
-		/** Mail to `<handle>@<agent domain>`, from the Worker's `email` handler. */
+		/** Mail to an issued address at the agent domain, from the Worker's `email` handler. */
 		receiveEmail: (input: ReceiveEmailInput): Promise<ReceiveEmailResult> =>
 			receiveEmail(deps, input),
 		/** A voice transcript segment, for whichever telephony adapter is added. */
@@ -93,6 +115,12 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 			receiveTranscript(deps, segment),
 		/** Makes a new webhook signing secret for the agent; the old one stops working at once. */
 		rotateHook: (input: RotateHookInput): Promise<RotateHookResult> => rotateHook(deps, input),
+		/** Gives out a new mail address for the agent, with a `grant` receipt. */
+		issueAddress: (input: IssueAddressInput): Promise<IssueAddressResult> =>
+			issueAddress(deps, input),
+		/** Takes an address back; mail to it is turned away from that moment. */
+		revokeAddress: (input: RevokeAddressInput): Promise<RevokeAddressResult> =>
+			revokeAddress(deps, input),
 		/** One page of the organisation's agents, newest first. */
 		list: (
 			organizationId: string,
@@ -101,10 +129,12 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		): Promise<Page<AgentListing>> =>
 			deps.directory.listForOrganisation(organizationId, cursor, pageLimit(limit)),
 		/** One indexed read. Use it to check ownership without waking the agent's home. */
-		find: (organizationId: string, handle: string): Promise<AgentListing | null> =>
-			deps.directory.findInOrganisation(organizationId, handle),
-		open: (organizationId: string, handle: string): Promise<OpenedHome | null> =>
-			openHome(deps, { organizationId, handle })
+		find: (organizationId: string, agentId: string): Promise<AgentListing | null> =>
+			isAgentId(agentId)
+				? deps.directory.findInOrganisation(organizationId, agentId)
+				: Promise.resolve(null),
+		open: (organizationId: string, agentId: string): Promise<OpenedHome | null> =>
+			isAgentId(agentId) ? openHome(deps, { organizationId, agentId }) : Promise.resolve(null)
 	};
 }
 

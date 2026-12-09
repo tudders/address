@@ -33,7 +33,7 @@
 		profile: Promise<PlaceProfile | null>;
 		threads: Promise<Page<Thread>>;
 		receipts: Promise<readonly PlaceReceipt[]>;
-		agents: Promise<readonly { handle: string; name: string }[]>;
+		agents: Promise<readonly { agentId: string; name: string }[]>;
 		/** True when showing a page after the first, so a link back to the newest is offered. */
 		paged?: boolean;
 		message?: string | null;
