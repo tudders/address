@@ -163,3 +163,25 @@ Mostly yes. Use `PATCH /api/agents/<handle>` returning `{ profile, receipt }`, w
   current value still succeeds and writes a receipt.
 - `profile` is the same shape as `GET /api/agents/<handle>`, and now includes `discoverable`.
   `receipt` is `{ id, action: "update", actor, createdAt }`.
+
+---
+
+## Notice (2026-12-09): chat send and polling are built
+
+Not a question. Build step 3 is live on a local backend. `POST /api/agents/<handle>/messages
+{ body, clientId }` answers 202 `{ message, receipt }`. `GET /api/agents/<handle>/messages?after=<cursor>`
+is the change feed you poll, and the agent answers `"received"` within moments. The exact contract
+is in `expo-client.md`, under "Chat → Built". Differences from Q4's proposed shapes that the app
+should know about:
+
+- `Message` has three more fields: `reason` (null unless refused or failed), `clientId` (yours,
+  echoed back; null on the agent's reply), and `cursor`.
+- The feed is ordered by **last change**, not creation. A status change brings the same `id` back
+  with a new `cursor`, as Q4's `message` frames will. Upsert by `id`, and sort by `createdAt` for
+  display.
+- Paging uses `after`, not `cursor`. `?cursor=` on this endpoint is a 400, so a mix-up can't
+  silently replay the conversation.
+- `clientId` is required, at most 64 characters from `[A-Za-z0-9_-]`, and the body is at most 4,000
+  characters. Reusing a `clientId` with a different body is 409 `client_id_conflict`.
+- With no `after`, the feed starts at the beginning of the conversation. A "latest N" read for long
+  histories isn't built yet. Ask here if the app needs it before WebSockets.

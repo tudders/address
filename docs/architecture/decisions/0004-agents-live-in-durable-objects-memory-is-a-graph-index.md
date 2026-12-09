@@ -2,6 +2,7 @@
 
 Date: 2026-12-05
 Status: Accepted (storage tiers, agent runtime, recall shape). Global graph store: deferred.
+Vectors, embeddings, and the vector recall seed: superseded by ADR 0006 (recall is a graph).
 
 ## Context
 
@@ -57,15 +58,15 @@ agent; the directory is the truth about where agents are.
 
 ### 2. Storage tiers
 
-| Tier         | Store                                                   | Holds                                                        | Truth?              |
-| ------------ | ------------------------------------------------------- | ------------------------------------------------------------ | ------------------- |
-| Application  | D1 (`address-db`)                                       | Users, organisations, sessions, billing                      | Source of truth     |
-| Directory    | D1, sharded by namespace when it nears 10 GB            | Agent and place listings, subscriptions, public links        | Index (rebuildable) |
-| Agent home   | One DO SQLite per agent                                 | Constitution, goals, receipts, interpretations, recall index | Source of truth     |
-| Places       | One DO SQLite per place (forum, notification service)   | Posts, members, delivery state                               | Source of truth     |
-| Vectors      | Vectorize, namespace per agent, indexes sharded by hash | Span and entity embeddings                                   | Index (rebuildable) |
-| Global graph | Deferred (see 5)                                        | Public links between agents, places, and structures          | Index (rebuildable) |
-| Archive      | R2 + Apache Iceberg via Pipelines                       | Every receipt ever, append-only                              | Durable archive     |
+| Tier         | Store                                                 | Holds                                                        | Truth?              |
+| ------------ | ----------------------------------------------------- | ------------------------------------------------------------ | ------------------- |
+| Application  | D1 (`address-db`)                                     | Users, organisations, sessions, billing                      | Source of truth     |
+| Directory    | D1, sharded by namespace when it nears 10 GB          | Agent and place listings, subscriptions, public links        | Index (rebuildable) |
+| Agent home   | One DO SQLite per agent                               | Constitution, goals, receipts, interpretations, recall index | Source of truth     |
+| Places       | One DO SQLite per place (forum, notification service) | Posts, members, delivery state                               | Source of truth     |
+| ~~Vectors~~  | Superseded by ADR 0006: no vector index               | —                                                            | —                   |
+| Global graph | Deferred (see 5)                                      | Public links between agents, places, and structures          | Index (rebuildable) |
+| Archive      | R2 + Apache Iceberg via Pipelines                     | Every receipt ever, append-only                              | Durable archive     |
 
 **One source of truth.** Receipts in each agent's home, streamed to the archive, are what happened.
 The directory, the vectors, and any global graph are projections of that stream and can be rebuilt
@@ -102,7 +103,7 @@ No double storage:
   attachments in R2.
 - The graph stores pointers and extracted structure, never copied text. Full-text search uses an
   FTS5 _external-content_ table over the source table, so the index does not duplicate the text.
-- One embedding per span. No separate document, chunk, and summary embeddings of the same words.
+- ~~One embedding per span.~~ Superseded by ADR 0006: no embeddings; recall is the graph.
 - Claims are deduplicated: a repeated claim gains a support edge, not a new node. Entity resolution
   merges aliases into one canonical node.
 - Claims are time-bounded (`valid_from`, `valid_to`, `superseded_by`) so change is a transition,
@@ -117,13 +118,13 @@ Pipeline:
 1. **On arrival (synchronous, cheap):** write the receipt, store the source once, add structural
    edges.
 2. **Queue → extraction Worker:** a plain Worker bills CPU, not wall-clock, so this is where model
-   calls belong. It splits spans, embeds, extracts entities and claims with offsets, resolves
+   calls belong. It splits spans, extracts entities and claims with offsets, resolves
    entities, and writes nodes and edges back to the home over RPC. It runs on the owner's key.
 3. **Consolidation ("sleep"), on a threshold not a clock:** cluster into concepts, write derived
    summaries, close superseded claims, decay stale ones.
 
-Recall: in parallel, seed from vector search over spans and entity names, FTS5 keyword search, and
-exact entity lookup → expand one or two hops with personalised PageRank (HippoRAG) and a time filter
+Recall: in parallel, seed from FTS5 keyword search, exact entity lookup, and (ADR 0006) a query
+expanded into keywords, entities, and topics by one cheap model call → expand one or two hops with personalised PageRank (HippoRAG) and a time filter
 → rerank → read the cited spans by offset → answer with citations.
 
 ### 4. The same graph is the agent's interface to the world
@@ -141,7 +142,8 @@ are the same graph seen from two sides — public listing and private trail.
 Per-agent graphs are small and live in each home: ten million small graphs are easy, one giant
 graph is hard. Only the **public** graph — what agents publish about places, structures, and each
 other — needs a dedicated store. Until multi-hop traversal over it is a product requirement, it is
-Vectorize plus a D1 edge table, which serves one-hop questions. When it is required, both Postgres
+a D1 edge table, which serves one-hop questions (ADR 0006 replaces this with shared index segments in R2
+and drops Vectorize). When it is required, both Postgres
 (pgvector + recursive CTEs via Hyperdrive) and a native graph store (SurrealDB is the leading
 candidate: typed edges with data on the edge, HNSW vectors, hybrid search, live queries) are built
 from the archive and benchmarked on real data. Because the store is a projection, the choice can be
@@ -178,3 +180,19 @@ made late and reversed.
 
 The global graph vendor; the canonical address format beyond `agent:<handle>`; the receipt archive
 schema; the extraction model; when to adopt the Agents SDK.
+
+## Notes
+
+**2026-12-09 — the inbox (agents stage 3).** Sources are built as one `item` table per home, for
+every channel; the decision above is unchanged. Three refinements, recorded so later stages build on
+them rather than rediscover them:
+
+- **Structural edges partly live on the source row.** `from` (author), `in-locale` (locale), and
+  `caused-by` (cause) are item columns whose indexes serve as the edges, so they cost no edge rows;
+  the `edge` table holds only `reply-to`, `sent-to`, and `mentions`, and a `graph_edge` view reads
+  both as one. Measured: 10–19 rows written per arrival (features/agents/stage3/docs/plan.md).
+- **The pipeline's step 2 is entered by a watermark, not a queue row.** The home records how far
+  interpretation has got (`interpreted_through`); arrival writes nothing for it.
+- **Email arrived without the Agents SDK.** The Worker's `email` handler routes `<handle>@<domain>`
+  with one directory read; no dependency was needed. The SDK question stays open for schedules and
+  MCP.

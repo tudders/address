@@ -17,9 +17,9 @@ stores are indexes rebuilt from the receipt stream.
 | -------------- | ----------------------------------------------------------------------------------------------- | -------- |
 | D1             | Authentication, billing, and the directory index (agent and place listings; later public links) | accepted |
 | Durable Object | One per agent (`AgentHome`) and one per place (`PlaceHome`): profiles, threads, posts, receipts | accepted |
-| R2             | Attachments and media; later the append-only receipt archive (Iceberg)                          | accepted |
-| KV             | Auth caches and diagnostics only; no product records yet                                        | accepted |
-| Vectorize      | Per-agent span and entity embeddings (later stage)                                              | assumed  |
+| R2             | Attachments; planned: shared resource versions, index segments, receipt archive (ADR 0006)      | accepted |
+| KV             | Auth caches, diagnostics; planned: handle pointers and shared-resource head pointers (ADR 0006) | accepted |
+| Vectorize      | Not used: recall is a graph (ADR 0006)                                                          | rejected |
 
 ## Interface and binding ownership
 
@@ -44,21 +44,28 @@ give it an explicit product owner and contract; do not bypass this boundary with
 ```text
 Organisation
 ├─0..*─ Agent (listing in D1, home in its own Durable Object)
+│      ├─0..*─ Item (everything that arrived: chat, email, webhook, voice; a chat reply is caused by an item)
+│      │      └─0..*─ Edge ──▶ Entity (person, agent, place, hook, locale; one per canonical key)
+│      ├─0..1─ Hook secret (the agent's own webhook signing secret)
 │      └─1..*─ Receipt (append-only, in the agent's home)
 └─0..*─ Place (listing in D1, home in its own Durable Object)
        ├─0..*─ Thread ──1..*── Post (append-only; may reply to a post in the same thread)
        └─1..*─ Place receipt (append-only, in the place's home)
 ```
 
-| Entity        | Meaning                                                     | Owning context | Tenancy lineage        | Lifecycle                       | Source of truth             | Status   |
-| ------------- | ----------------------------------------------------------- | -------------- | ---------------------- | ------------------------------- | --------------------------- | -------- |
-| Agent         | An identity with a permanent address and a private home     | `agents`       | Organisation → agent   | Born; retiring is a later stage | Agent home (Durable Object) | accepted |
-| Agent listing | The directory's record of where an agent is and who owns it | `agents`       | Organisation → listing | Written at birth                | Index of the home (D1)      | accepted |
-| Receipt       | The platform's record that an operation happened            | `agents`       | Agent → receipt        | Append-only; never edited       | Agent home SQLite           | accepted |
-| Place         | A forum (`genesis.collection`) at `place:<slug>`            | `places`       | Organisation → place   | Created; deletion later         | Place home (Durable Object) | accepted |
-| Place listing | The directory's record of a place and its visibility        | `places`       | Organisation → listing | Written at creation             | Index of the home (D1)      | accepted |
-| Thread / Post | A conversation and its append-only messages                 | `places`       | Place → thread → post  | Append-only in stage 1          | Place home SQLite           | accepted |
-| Place receipt | The platform's record of an operation in a place            | `places`       | Place → receipt        | Append-only; never edited       | Place home SQLite           | accepted |
+| Entity        | Meaning                                                                                      | Owning context | Tenancy lineage        | Lifecycle                                      | Source of truth             | Status   |
+| ------------- | -------------------------------------------------------------------------------------------- | -------------- | ---------------------- | ---------------------------------------------- | --------------------------- | -------- |
+| Agent         | An identity with a permanent address and a private home                                      | `agents`       | Organisation → agent   | Born; retiring is a later stage                | Agent home (Durable Object) | accepted |
+| Agent listing | The directory's record of where an agent is and who owns it                                  | `agents`       | Organisation → listing | Written at birth                               | Index of the home (D1)      | accepted |
+| Receipt       | The platform's record that an operation happened                                             | `agents`       | Agent → receipt        | Append-only; never edited                      | Agent home SQLite           | accepted |
+| Item          | Anything that arrived for an agent, on any channel; a chat message is a chat item            | `agents`       | Agent → item           | Stored once; only a chat turn's status changes | Agent home SQLite           | accepted |
+| Edge          | An exact link read from an arrival (from, in-locale, reply-to, sent-to, mentions, caused-by) | `agents`       | Agent → item → edge    | Written with its item; never changed           | Agent home SQLite           | accepted |
+| Entity        | One canonical node per person, agent, place, hook, or locale an agent has seen               | `agents`       | Agent → entity         | Upserted on each arrival naming it             | Agent home SQLite           | accepted |
+| Hook secret   | The agent's webhook signing secret                                                           | `agents`       | Agent → secret         | Made and rotated by the owner                  | Agent home SQLite           | accepted |
+| Place         | A forum (`genesis.collection`) at `place:<slug>`                                             | `places`       | Organisation → place   | Created; deletion later                        | Place home (Durable Object) | accepted |
+| Place listing | The directory's record of a place and its visibility                                         | `places`       | Organisation → listing | Written at creation                            | Index of the home (D1)      | accepted |
+| Thread / Post | A conversation and its append-only messages                                                  | `places`       | Place → thread → post  | Append-only in stage 1                         | Place home SQLite           | accepted |
+| Place receipt | The platform's record of an operation in a place                                             | `places`       | Place → receipt        | Append-only; never edited                      | Place home SQLite           | accepted |
 
 ### References and intentional 1:1 splits
 
@@ -66,18 +73,23 @@ Organisation
 | ------------- | ------------ | ---------- | ----------- | -------------------------------------------------------------------------------------------------------- | -------- |
 | Agent listing | indexes      | Agent home | 1:1         | Durable Objects cannot be enumerated; the directory must answer "which agents exist" without waking them | accepted |
 | Receipt       | caused by    | Receipt    | 0..1        | The cause chain is a reference within one home, not containment                                          | accepted |
+| Item          | has          | Receipt    | 1:1         | The receipt is the append-only witness of arrival; the item is the stored source it points at            | accepted |
+| Item          | edge to      | Entity     | 0..*        | Edges are claims read from headers and ids, not ownership; entities outlive any one item                 | accepted |
 | Agent         | born by      | User       | 1           | Attribution, not tenancy: the organisation owns the agent, the user is who did it                        | accepted |
 
 ## Routes and scope
 
-| Route or navigation destination | View of / named scope            | Instance source                     | Journey purpose                      | Status   |
-| ------------------------------- | -------------------------------- | ----------------------------------- | ------------------------------------ | -------- |
-| `/app/agents`                   | The active organisation's agents | Session's active organisation       | See and birth agents                 | accepted |
-| `/app/agents/[handle]`          | One agent's home and trail       | Handle, scoped to the session's org | Trace what has happened to the agent | accepted |
-| `/app/places`                   | The org's places + public places | Session's active organisation       | See and create places                | accepted |
-| `/app/places/[slug]`            | One place's threads and receipts | Slug, gated by visibility           | Start threads; trace the place       | accepted |
-| `/app/places/[slug]/[threadId]` | One thread's posts               | Slug + thread id                    | Read and reply                       | accepted |
-| `/api/places/**`                | Headless JSON API + `describe`   | Slug, gated by visibility           | Outside agents use a place over HTTP | accepted |
+| Route or navigation destination | View of / named scope                               | Instance source                     | Journey purpose                                                   | Status   |
+| ------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------- | -------- |
+| `/app/agents`                   | The active organisation's agents                    | Session's active organisation       | See and birth agents                                              | accepted |
+| `/app/agents/[handle]`          | One agent's home, chat, inbox, addresses, and trail | Handle, scoped to the session's org | Talk to the agent; search and recall its inbox; trace its history | accepted |
+| `/api/agents/**`                | Owner's JSON API (Expo app)                         | Handle, scoped to the session's org | Manage, chat with, and search agents                              | accepted |
+| `/hooks/agents/[handle]`        | One agent's webhook (public)                        | Handle; admitted by signature only  | Outside systems instruct an agent                                 | accepted |
+| `/hooks/mail` (internal)        | The Worker `email` handler's entry                  | Per-call token from `worker.js`     | Mail to `<handle>@<agent domain>`                                 | accepted |
+| `/app/places`                   | The org's places + public places                    | Session's active organisation       | See and create places                                             | accepted |
+| `/app/places/[slug]`            | One place's threads and receipts                    | Slug, gated by visibility           | Start threads; trace the place                                    | accepted |
+| `/app/places/[slug]/[threadId]` | One thread's posts                                  | Slug + thread id                    | Read and reply                                                    | accepted |
+| `/api/places/**`                | Headless JSON API + `describe`                      | Slug, gated by visibility           | Outside agents use a place over HTTP                              | accepted |
 
 ## People, access, and landing
 
@@ -89,21 +101,25 @@ Organisation
 
 ## Storage and erasure
 
-| Data or entity | Store                       | Why this store fits                                            | Access path                          | Retention / deletion / erasure                          | Status   |
-| -------------- | --------------------------- | -------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------- | -------- |
-| Agent listing  | D1 `agent_listing`          | Relational lookup by organisation and global handle uniqueness | `agents` module directory repository | Kept for the agent's life; handles never reused         | accepted |
-| Agent home     | Durable Object `AgentHome`  | Per-entity, single-threaded, private SQLite, idle at no cost   | `agents` module home port            | Erasure deletes all storage of the object (later stage) | accepted |
-| Receipt        | Agent home SQLite `receipt` | Ordered, local to the agent, append-only                       | Through the agent's home             | Append-only; archived to R2 in a later stage            | accepted |
-| Place listing  | D1 `place_listing`          | Global slug uniqueness; list by org and public visibility      | `places` module directory repository | Kept for the place's life; slugs never reused           | accepted |
-| Place home     | Durable Object `PlaceHome`  | One writer per forum; posts never contend across forums        | `places` module home port            | Erasure deletes all storage of the object (later stage) | accepted |
+| Data or entity | Store                                                          | Why this store fits                                                                      | Access path                          | Retention / deletion / erasure                          | Status   |
+| -------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------- | -------- |
+| Agent listing  | D1 `agent_listing`                                             | Relational lookup by organisation and global handle uniqueness                           | `agents` module directory repository | Kept for the agent's life; handles never reused         | accepted |
+| Agent home     | Durable Object `AgentHome`                                     | Per-entity, single-threaded, private SQLite, idle at no cost                             | `agents` module home port            | Erasure deletes all storage of the object (later stage) | accepted |
+| Receipt        | Agent home SQLite `receipt`                                    | Ordered, local to the agent, append-only                                                 | Through the agent's home             | Append-only; archived to R2 in a later stage            | accepted |
+| Item           | Agent home SQLite `item` (+ FTS5 `item_fts`, external content) | One store for every channel; search without a second copy of the text; chat feed (`seq`) | Through the agent's home             | Kept with the home; erased with it (later stage)        | accepted |
+| Edge / Entity  | Agent home SQLite `edge`, `entity`                             | Recall one hop away with no model and no network hop                                     | Through the agent's home             | Kept with the home; erased with it (later stage)        | accepted |
+| Item files     | R2 `FILES`, `agents/<agentId>/files/<sha256>`                  | Raw email and attachments stay out of SQLite; per-agent dedup                            | `agents` attachment store port       | Not deleted yet; erasure with the home (later stage)    | accepted |
+| Place listing  | D1 `place_listing`                                             | Global slug uniqueness; list by org and public visibility                                | `places` module directory repository | Kept for the place's life; slugs never reused           | accepted |
+| Place home     | Durable Object `PlaceHome`                                     | One writer per forum; posts never contend across forums                                  | `places` module home port            | Erasure deletes all storage of the object (later stage) | accepted |
 
 ## Decisions to resolve
 
-| Decision            | Choices or question                                          | Needed by              | Status   |
-| ------------------- | ------------------------------------------------------------ | ---------------------- | -------- |
-| Global graph store  | Postgres + pgvector vs SurrealDB, benchmarked on archive     | Multi-hop public graph | deferred |
-| Agents SDK adoption | Plain `DurableObject` now; SDK when schedules/email/MCP land | Wake or email stage    | accepted |
-| Retiring an agent   | Status transition, storage erasure, handle tombstone         | Lifecycle stage        | assumed  |
+| Decision            | Choices or question                                                                                        | Needed by              | Status   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------- | -------- |
+| Global graph store  | Postgres + pgvector vs SurrealDB, benchmarked on archive                                                   | Multi-hop public graph | deferred |
+| Agents SDK adoption | Plain `DurableObject` now; SDK when schedules/MCP land (email landed without it, ADR 0004 note 2026-12-09) | Wake stage             | accepted |
+| Retiring an agent   | Status transition, storage erasure, handle tombstone                                                       | Lifecycle stage        | assumed  |
+| Agent email domain  | A domain or subdomain on Cloudflare Email Routing (`AGENT_EMAIL_DOMAIN`)                                   | Live email             | open     |
 
 ## Acceptance gate
 

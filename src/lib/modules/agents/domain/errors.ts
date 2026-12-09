@@ -22,6 +22,27 @@ export class InvalidAmendmentError extends AgentsError {
 	}
 }
 
+/** A message that can never be delivered as written. The route answers 400. */
+export class InvalidMessageError extends AgentsError {
+	constructor(message: string) {
+		super(message, 'invalid_message');
+	}
+}
+
+/**
+ * A `clientId` already used for a different message to this agent. A retry carries the same body;
+ * a different body under the same id is a client bug, and silently answering with the old message
+ * would lose what the owner just wrote.
+ */
+export class ClientIdConflictError extends AgentsError {
+	constructor() {
+		super(
+			'That clientId was already used for a different message. Send a new clientId.',
+			'client_id_conflict'
+		);
+	}
+}
+
 /**
  * No such agent in the caller's organisation. The same answer whether it does not exist or belongs
  * to someone else, so an outsider learns nothing from it.
@@ -49,11 +70,64 @@ export class HomeUnavailableError extends AgentsError {
 	}
 }
 
+/** An inbox search or filter that can never be answered as written. The route answers 400. */
+export class InvalidInboxQueryError extends AgentsError {
+	constructor(message: string) {
+		super(message, 'invalid_query');
+	}
+}
+
+/** No such item in this agent's inbox. */
+export class ItemNotFoundError extends AgentsError {
+	constructor() {
+		super('No item with that id in this inbox.', 'not_found');
+	}
+}
+
+/**
+ * A webhook for an agent whose owner hasn't made it a signing secret yet. Permanent until they do,
+ * so the sender is told to stop (400), not to retry.
+ */
+export class HookNotConfiguredError extends AgentsError {
+	constructor() {
+		super(
+			"This agent has no webhook secret yet. Its owner makes one on the agent's page.",
+			'hook_not_configured'
+		);
+	}
+}
+
+/** The signature doesn't match the payload under the agent's secret. Nothing is stored. */
+export class InvalidSignatureError extends AgentsError {
+	constructor(reason: string) {
+		super(`The webhook signature is not valid: ${reason}.`, 'invalid_signature');
+	}
+}
+
+/** An arrival that can never be stored as sent: too large, or not the shape its channel promises. */
+export class InvalidArrivalError extends AgentsError {
+	constructor(
+		message: string,
+		readonly tooLarge = false
+	) {
+		super(message, tooLarge ? 'payload_too_large' : 'invalid_arrival');
+	}
+}
+
 /** The HTTP status for each refusal, so every surface answers the same way. */
 export function statusOf(error: AgentsError): number {
-	if (error instanceof InvalidBirthError || error instanceof InvalidAmendmentError) return 400;
-	if (error instanceof AgentNotFoundError) return 404;
-	if (error instanceof HandleTakenError) return 409;
+	if (
+		error instanceof InvalidBirthError ||
+		error instanceof InvalidAmendmentError ||
+		error instanceof InvalidMessageError ||
+		error instanceof InvalidInboxQueryError ||
+		error instanceof HookNotConfiguredError ||
+		error instanceof InvalidSignatureError
+	)
+		return 400;
+	if (error instanceof InvalidArrivalError) return error.tooLarge ? 413 : 400;
+	if (error instanceof AgentNotFoundError || error instanceof ItemNotFoundError) return 404;
+	if (error instanceof HandleTakenError || error instanceof ClientIdConflictError) return 409;
 	if (error instanceof HomeUnavailableError) return 503;
 	return 500;
 }

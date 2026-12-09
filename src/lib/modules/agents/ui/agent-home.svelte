@@ -7,17 +7,44 @@
 		CardHeader,
 		CardTitle
 	} from '$lib/components/ui/card';
-	import { ArrowLeft, Bot, Receipt as ReceiptIcon } from '@lucide/svelte';
+	import type { Page } from '$lib/shared/keyset-cursor';
+	import {
+		ArrowLeft,
+		AtSign,
+		Bot,
+		Brain,
+		Inbox,
+		MessagesSquare,
+		Receipt as ReceiptIcon
+	} from '@lucide/svelte';
 	import type { AgentListing, AgentProfile } from '../domain/agent';
+	import type { InboxEntry } from '../domain/item';
+	import type { Message } from '../domain/message';
 	import type { Receipt } from '../domain/receipt';
+	import AgentAddresses from './agent-addresses.svelte';
+	import AgentChat from './agent-chat.svelte';
+	import AgentInbox from './agent-inbox.svelte';
 
 	let {
 		listing,
 		profile,
+		messages,
+		inbox,
+		hook,
+		hookUrl,
+		emailAddress,
 		trail
 	}: {
 		listing: AgentListing;
 		profile: Promise<AgentProfile | null>;
+		/** The first page of the conversation. The chat section catches up from there on its own. */
+		messages: Promise<Page<Message>>;
+		/** The newest page of the inbox. The inbox section searches and pages from there on its own. */
+		inbox: Promise<Page<InboxEntry>>;
+		/** Whether the agent has a webhook secret, and since when. Never the secret. */
+		hook: Promise<{ createdAt: Date } | null>;
+		hookUrl: string;
+		emailAddress: string | null;
 		trail: Promise<readonly Receipt[]>;
 	} = $props();
 </script>
@@ -40,6 +67,12 @@
 					>{listing.address}</code
 				>
 			</div>
+			<a
+				href={resolve('/app/agents/[handle]/thinking', { handle: listing.handle })}
+				class="ml-auto inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+			>
+				<Brain class="size-4" aria-hidden="true" /> Models and budget
+			</a>
 		</div>
 	</div>
 
@@ -71,6 +104,58 @@
 			{/await}
 		</CardContent>
 	</Card>
+
+	<section aria-labelledby="chat-heading" class="space-y-3">
+		<h2 id="chat-heading" class="flex items-center gap-2 text-lg font-semibold">
+			<MessagesSquare class="size-5" aria-hidden="true" /> Chat
+		</h2>
+		{#await messages}
+			<div class="h-40 animate-pulse rounded-lg border bg-muted/40" aria-label="Loading chat"></div>
+		{:then first}
+			<AgentChat handle={listing.handle} agent={listing.address} {first} />
+		{:catch}
+			<p role="alert" class="text-sm text-destructive">The conversation could not be read.</p>
+		{/await}
+	</section>
+
+	<section aria-labelledby="inbox-heading" class="space-y-3">
+		<h2 id="inbox-heading" class="flex items-center gap-2 text-lg font-semibold">
+			<Inbox class="size-5" aria-hidden="true" /> Inbox
+		</h2>
+		<p class="text-sm text-muted-foreground">
+			Everything that reached {listing.address}, on every channel, stored once and searchable.
+		</p>
+		{#await inbox}
+			<div
+				class="h-40 animate-pulse rounded-lg border bg-muted/40"
+				aria-label="Loading inbox"
+			></div>
+		{:then first}
+			<AgentInbox handle={listing.handle} {first} />
+		{:catch}
+			<p role="alert" class="text-sm text-destructive">The inbox could not be read.</p>
+		{/await}
+	</section>
+
+	<section aria-labelledby="addresses-heading" class="space-y-3">
+		<h2 id="addresses-heading" class="flex items-center gap-2 text-lg font-semibold">
+			<AtSign class="size-5" aria-hidden="true" /> Addresses
+		</h2>
+		<Card>
+			<CardContent>
+				{#await hook}
+					<div
+						class="h-16 animate-pulse rounded-lg bg-muted/40"
+						aria-label="Loading addresses"
+					></div>
+				{:then current}
+					<AgentAddresses handle={listing.handle} {hookUrl} {emailAddress} hook={current} />
+				{:catch}
+					<p role="alert" class="text-sm text-destructive">The addresses could not be read.</p>
+				{/await}
+			</CardContent>
+		</Card>
+	</section>
 
 	<section aria-labelledby="trail-heading" class="space-y-3">
 		<h2 id="trail-heading" class="flex items-center gap-2 text-lg font-semibold">

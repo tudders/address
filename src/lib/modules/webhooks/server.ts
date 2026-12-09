@@ -45,3 +45,18 @@ export function createWebhooks(env: Env) {
 }
 
 export type Webhooks = ReturnType<typeof createWebhooks>;
+
+/**
+ * The receive pattern's signing scheme for a secret this module doesn't hold: hex HMAC-SHA256 over
+ * the raw body, compared in constant time. For a module that keeps its own per-sender secrets (an
+ * agent's webhook) so the scheme lives in one place. Throws `WebhookVerificationError` on mismatch.
+ */
+export function verifySignedPayload(
+	secret: string,
+	payload: string,
+	signature: string
+): Promise<string> {
+	return createHmacWebhookVerifier(secret)
+		.verify(payload, signature)
+		.then((verified) => verified.payload);
+}

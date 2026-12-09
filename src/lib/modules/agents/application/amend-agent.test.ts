@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { amendAgent } from './amend-agent';
 import type { AgentsDependencies } from './dependencies';
+import { inboxNotUsed } from './not-used.testing';
 import type { AgentListing } from '../domain/agent';
 import { AgentNotFoundError, HomeUnavailableError, InvalidAmendmentError } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
@@ -31,6 +32,7 @@ function world(options: { homeFails?: boolean } = {}) {
 		listForOrganisation: async () => ({ items: [scout], next: null }),
 		findInOrganisation: async (organizationId, handle) =>
 			organizationId === scout.organizationId && handle === scout.handle ? scout : null,
+		findByHandle: async () => null,
 		project: async (projection) => {
 			projections.push(projection);
 		}
@@ -42,6 +44,11 @@ function world(options: { homeFails?: boolean } = {}) {
 		},
 		profile: async () => null,
 		trail: async () => ({ items: [], next: null }),
+		messages: async () => ({ items: [], next: null }),
+		post: async () => {
+			throw new Error('Not used by amend.');
+		},
+		...inboxNotUsed,
 		async amend(agentId, change) {
 			if (options.homeFails) throw new Error('object unreachable');
 			amendments.push({ agentId, change });

@@ -46,6 +46,13 @@ describe('birthing an agent', () => {
 		expect(() => parseBirthRequest(request({ handle: 'platform' }))).toThrow(InvalidBirthError);
 	});
 
+	it.each(['postmaster', 'abuse'])(
+		'refuses %j, because every mail domain must answer it and agents receive mail by handle',
+		(handle) => {
+			expect(() => parseBirthRequest(request({ handle }))).toThrow(InvalidBirthError);
+		}
+	);
+
 	it('refuses an agent without a purpose', () => {
 		expect(() => parseBirthRequest(request({ purpose: '   ' }))).toThrow(/needs a purpose/);
 	});

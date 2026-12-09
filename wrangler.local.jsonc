@@ -24,12 +24,16 @@
 		"bindings": [
 			{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" },
 			{ "name": "AGENT_HOME", "class_name": "AgentHome" },
-			{ "name": "PLACE_HOME", "class_name": "PlaceHome" }
+			{ "name": "PLACE_HOME", "class_name": "PlaceHome" },
+			{ "name": "THINKING_LEDGER", "class_name": "ThinkingLedger" },
+			{ "name": "THINKING_ROLLUP", "class_name": "ThinkingRollup" }
 		]
 	},
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] },
 		{ "tag": "v2", "new_sqlite_classes": ["AgentHome"] },
-		{ "tag": "v3", "new_sqlite_classes": ["PlaceHome"] }
+		{ "tag": "v3", "new_sqlite_classes": ["PlaceHome"] },
+		{ "tag": "v4", "new_sqlite_classes": ["ThinkingLedger"] },
+		{ "tag": "v5", "new_sqlite_classes": ["ThinkingRollup"] }
 	]
 }

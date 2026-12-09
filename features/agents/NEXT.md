@@ -3,6 +3,17 @@
 Status at 2026-12-05: **stage 1 delivered** (birth, address, home, birth receipt). See
 `stage1/docs/` and [ADR 0004](../../docs/architecture/decisions/0004-agents-live-in-durable-objects-memory-is-a-graph-index.md).
 
+Status at 2026-12-09: **stage 2 delivered as chat** (Neon build step 3: send, poll, placeholder
+reply "received" with a caused receipt). See `stage2/docs/`. Email and webhook inboxes, drafted below
+as stages 2 and 3, move down one. The `Turns` port (`src/lib/modules/agents/ports/turns.ts`) is where
+the model call plugs in.
+
+Status at 2026-12-09: **stage 3 delivered as the unified inbox** — one item store for chat, email,
+webhook, and voice, with structural edges, entities, and FTS5 search and recall, the agent's signed
+webhook (drafted stage 3), and the email handler (drafted stage 2) built and tested locally but not
+live until an agent domain is chosen and `AGENT_EMAIL_DOMAIN` set. Voice is defined with no provider.
+See `stage3/docs/`. The interpret seam (`ports/interpreter.ts`) is where extraction plugs in.
+
 > **Reminder for Sam — before stage 3 is locked:** write down the definitive behavioural use cases
 > in [`use-cases.md`](#use-cases-to-write) (format and starter list below). Stages 2–5 are drafted
 > from this conversation, not from those use cases; they should be checked against them and

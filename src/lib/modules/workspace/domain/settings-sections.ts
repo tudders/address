@@ -20,6 +20,11 @@ export const settingsSections = [
 		label: 'Billing',
 		href: '/app/settings/billing',
 		description: 'Plans, purchases, and credits.'
+	},
+	{
+		label: 'Thinking',
+		href: '/app/settings/thinking',
+		description: "Every agent's thinking budget and what it cost, with each agent's models."
 	}
 ] as const satisfies readonly SettingsSection[];
 

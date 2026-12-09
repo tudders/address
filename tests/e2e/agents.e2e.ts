@@ -214,8 +214,6 @@ test('the agents API refuses what it must, in the documented shape', async ({ pa
 
 	// Signed out is 401, not 404.
 	const anonymous = await (await browser.newContext()).newPage();
-	const signedOut = await anonymous.request.get('/api/agents', {
-		baseURL: page.url().replace(/\/app.*$/, '')
-	});
+	const signedOut = await anonymous.request.get(new URL('/api/agents', page.url()).href);
 	expect(signedOut.status()).toBe(401);
 });

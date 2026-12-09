@@ -7,15 +7,19 @@ and `features/agents/`.
 
 ## Language
 
-| Term        | Meaning                                                                                 |
-| ----------- | --------------------------------------------------------------------------------------- |
-| **Agent**   | An identity with a permanent address and a private home.                                |
-| **Handle**  | The agent's global, permanent name. Never reused.                                       |
-| **Address** | `agent:<handle>` — the canonical key used by the directory and every recall graph.      |
-| **Home**    | The agent's Durable Object (`AgentHome`) and its own SQLite database.                   |
-| **Listing** | The directory's index entry for an agent (D1 `agent_listing`). Not the source of truth. |
-| **Receipt** | The platform's append-only record that an operation happened, with its cause chain.     |
-| **Trail**   | An agent's receipts, newest first.                                                      |
+| Term        | Meaning                                                                                      |
+| ----------- | -------------------------------------------------------------------------------------------- |
+| **Agent**   | An identity with a permanent address and a private home.                                     |
+| **Handle**  | The agent's global, permanent name. Never reused.                                            |
+| **Address** | `agent:<handle>` — the canonical key used by the directory and every recall graph.           |
+| **Home**    | The agent's Durable Object (`AgentHome`) and its own SQLite database.                        |
+| **Listing** | The directory's index entry for an agent (D1 `agent_listing`). Not the source of truth.      |
+| **Receipt** | The platform's append-only record that an operation happened, with its cause chain.          |
+| **Trail**   | An agent's receipts, newest first.                                                           |
+| **Item**    | Anything that arrived in the home, on any channel (chat, email, webhook, voice).             |
+| **Trust**   | `instruction` or `content`, decided once on arrival by `trustOf` (`domain/item.ts`).         |
+| **Entity**  | One canonical node per key an item names: `person:<email>`, `hook:<source>`, …               |
+| **Edge**    | An exact link read from an arrival: from, in-locale, caused-by, reply-to, sent-to, mentions. |
 
 ## The rules that matter
 
@@ -32,7 +36,24 @@ records. Receipts are never edited.
 **Not found means not found.** An agent in another organisation is indistinguishable from one that
 does not exist.
 
+**Deliver first, interpret later.** Every arrival is stored once (keyed by the sender's id, else its
+content hash), with its receipt, edges, and entities, in one transaction and with no model call.
+Meaning is worked out later through the interpret seam (`ports/interpreter.ts`).
+
+**Only the owner instructs.** The owner's session, the owner's verified address on authenticated
+mail, and the agent's own webhook secret. Everything else is content. See
+`features/agents/stage3/docs/plan.md`.
+
 ## Runtime
 
 `AgentHome` is exported from `worker.js` in production and from `workers/auth-rate-limiter/worker.ts`
 (the local Durable Object runtime) during `bun run dev`.
+
+Email: set `AGENT_EMAIL_DOMAIN` (empty switches email off) and route a Cloudflare Email Routing
+catch-all for that domain to the Worker. `worker.js`'s `email` export hands each message to the
+internal `/hooks/mail` route. Locally, with `--var AGENT_EMAIL_DOMAIN:agents.test` on `wrangler dev`:
+
+```sh
+curl -X POST 'http://127.0.0.1:4173/cdn-cgi/handler/email?from=you@example.com&to=scout@agents.test' \
+  --data-binary @message.eml
+```

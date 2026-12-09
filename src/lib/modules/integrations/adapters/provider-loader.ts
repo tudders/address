@@ -17,14 +17,15 @@ export type SecretReader = (key: string) => string | undefined;
  * because a hand-written provider exists precisely when the declarative format was not enough.
  *
  * `readSecret` supplies the app's OAuth registration for redirect-based providers, one named value
- * at a time and only for the descriptor being loaded.
+ * at a time and only for the descriptor being loaded. A code plug-in receives it too, for settings
+ * of its own transport (OpenRouter reads its AI Gateway route from it).
  */
 export function createProviderLoader(readSecret: SecretReader) {
 	return async (id: string): Promise<IntegrationProvider> => {
 		const loader: IntegrationProviderLoader | undefined =
 			providerLoaders[id as RegisteredIntegrationId];
 		if (loader) {
-			const provider = (await loader()).createProvider();
+			const provider = (await loader()).createProvider(readSecret);
 			assertProviderContract(provider);
 			return provider;
 		}

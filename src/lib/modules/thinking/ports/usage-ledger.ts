@@ -1,0 +1,55 @@
+import type { LedgerScope } from '../domain/agent';
+import type { ModelProfile, TokenUsage } from '../domain/model';
+import type { MicroUsd } from '../domain/money';
+import type { Refusal } from '../domain/refusal';
+import type { TaskKind } from '../domain/task';
+import type { CostSource, DailyTotal, UsageRecord } from '../domain/usage';
+
+// "Something must hold each agent's spending, and decide atomically whether one more call fits." Two
+// calls racing for the last of a budget must not both win, so the check and the reservation are one
+// step, inside the agent's ledger.
+
+/** Everything `route()` needs except today's spend, which only the ledger knows for certain. */
+export interface ReservationRequest extends LedgerScope {
+	readonly task: TaskKind;
+	readonly causeId: string | null;
+	readonly chain: readonly ModelProfile[];
+	readonly keyConnected: boolean;
+	/** The agent's daily cap, from its settings. */
+	readonly cap: MicroUsd;
+	readonly inputTokens: number;
+	readonly maxOutputTokens: number;
+	readonly at: Date;
+}
+
+export type Reservation =
+	| {
+			readonly ok: true;
+			readonly id: string;
+			readonly model: ModelProfile;
+			readonly estimate: MicroUsd;
+			readonly fallbacks: readonly ModelProfile[];
+	  }
+	/** Refused. The refusal is already recorded as usage at no cost. */
+	| { readonly ok: false; readonly refusal: Refusal };
+
+export interface Settlement {
+	readonly reservationId: string;
+	readonly outcome: 'answered' | 'failed';
+	readonly tokens: TokenUsage;
+	readonly costMicroUsd: MicroUsd;
+	readonly costSource: CostSource;
+	readonly latencyMs: number;
+	readonly at: Date;
+}
+
+export interface UsageLedger {
+	/** Routes against the agent's spend today and holds the worst-case cost, in one atomic step. */
+	reserve(request: ReservationRequest): Promise<Reservation>;
+	/** Replaces a reservation with what the call actually cost, and records it. */
+	settle(scope: LedgerScope, settlement: Settlement): Promise<UsageRecord>;
+	/** The agent's running totals from `fromDay` to `toDay` inclusive (`YYYY-MM-DD`, UTC). */
+	totals(scope: LedgerScope, fromDay: string, toDay: string): Promise<readonly DailyTotal[]>;
+	/** The agent's most recent usage records, newest first. */
+	recent(scope: LedgerScope, limit: number): Promise<readonly UsageRecord[]>;
+}

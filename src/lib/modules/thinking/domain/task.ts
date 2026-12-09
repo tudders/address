@@ -1,0 +1,67 @@
+// A task is what the thinking is for. The kind decides which models are tried, in what order, and how
+// long an answer may be. The list is open: any well-formed kind can be asked for and given its own
+// route in settings. A kind with no route of its own is routed like a chat reply.
+
+export const taskKinds = ['reply', 'plan', 'summarise', 'classify', 'reason'] as const;
+
+export type KnownTask = (typeof taskKinds)[number];
+
+/** A known kind or any other well-formed one. */
+export type TaskKind = KnownTask | (string & {});
+
+export interface TaskProfile {
+	readonly label: string;
+	readonly description: string;
+	/** The answer length cap. It bounds the cost estimate, so it bounds overshoot of a budget. */
+	readonly maxOutputTokens: number;
+}
+
+export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
+	reply: {
+		label: 'Chat reply',
+		description: 'Answering the owner in conversation. Fast and cheap matters most.',
+		maxOutputTokens: 1_024
+	},
+	plan: {
+		label: 'Plan and use tools',
+		description: 'Deciding what to do next and which tools to call.',
+		maxOutputTokens: 4_096
+	},
+	summarise: {
+		label: 'Summarise',
+		description: 'Condensing a thread, an inbox, or a document.',
+		maxOutputTokens: 1_024
+	},
+	classify: {
+		label: 'Classify',
+		description: 'Sorting, tagging, and yes-or-no judgements.',
+		maxOutputTokens: 256
+	},
+	reason: {
+		label: 'Hard reasoning',
+		description: 'The occasional problem worth the most capable model.',
+		maxOutputTokens: 8_192
+	}
+};
+
+/** The route an unrouted kind borrows. */
+export const fallbackTask: KnownTask = 'reply';
+
+export const taskRules = {
+	pattern: '^[a-z][a-z0-9-]{0,31}$',
+	description: 'Lowercase letters, digits, and hyphens; starts with a letter; up to 32 characters.'
+} as const;
+
+const taskPattern = new RegExp(taskRules.pattern);
+
+export function isTaskKind(value: string): value is TaskKind {
+	return taskPattern.test(value);
+}
+
+export function isKnownTask(value: string): value is KnownTask {
+	return (taskKinds as readonly string[]).includes(value);
+}
+
+export function profileOf(task: TaskKind): TaskProfile {
+	return isKnownTask(task) ? tasks[task] : tasks[fallbackTask];
+}

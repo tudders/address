@@ -85,6 +85,12 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 			return row ? toListing(row) : null;
 		},
 
+		async findByHandle(handle) {
+			// The unique handle index answers this with one row.
+			const row = await db.select().from(table).where(eq(table.handle, handle)).get();
+			return row ? toListing(row) : null;
+		},
+
 		async project(projection) {
 			await db
 				.update(table)

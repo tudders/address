@@ -126,9 +126,201 @@ Every endpoint needs a signed-in session with an active organisation: otherwise 
   copy that catches up a moment later, so after editing, show the returned profile rather than
   re-fetching the list.
 
-## Chat: Planned. This is the heart of the app
+### Thinking: models, budget, and usage: Built (2026-12-09; per agent since 2026-12-09)
 
-Design, following ADR 0004's rule "deliver first, interpret later":
+**Each agent owns its thinking**: which model it uses for each task (with fallbacks) and its own
+daily budget. A new agent starts on the recommended models and **$1.00 a day**. There is no
+organisation-wide budget: the owner's daily exposure is the sum of the agents' budgets, which the
+overview shows. Same rules as the agents endpoints: a signed-in session with an active organisation,
+else 401 `unauthenticated` or 403 `no_organisation`; an agent that is missing or another
+organisation's is 404 `not_found`. Any member can read; changing settings takes an organisation
+admin. The web console has the same things at `/app/agents/<handle>/thinking` (one agent) and
+`/app/settings/thinking` (the overview).
+
+| Method | Path                                         | Body                              | Success                                       |
+| ------ | -------------------------------------------- | --------------------------------- | --------------------------------------------- |
+| GET    | `/api/thinking/agents/<handle>/settings`     | —                                 | `AgentThinking`                               |
+| PUT    | `/api/thinking/agents/<handle>/settings`     | `{ dailyBudgetMicroUsd, routes }` | `AgentThinking` (as stored)                   |
+| GET    | `/api/thinking/agents/<handle>/usage?days=7` | —                                 | `AgentUsage` for today and `days` days (1–31) |
+| GET    | `/api/thinking/usage?days=7`                 | —                                 | `Overview`: every agent, one read             |
+
+**Money is whole micro-US-dollars** (`1000000` = $1.00), so sums are exact and a $0.000019 chat reply
+is still visible. Prices are micro-USD **per million tokens**. Days are UTC calendar days; budgets
+reset at midnight UTC.
+
+```jsonc
+// AgentThinking
+{
+  "agent": "scout",
+  "settings": {                       // what this agent stored: overrides only
+    "version": 1, "updatedAt": "…",   // version 0 and updatedAt null until first saved
+    "dailyBudgetMicroUsd": 1000000,   // 0 pauses this agent's thinking
+    "routes": [{ "task": "plan", "models": ["anthropic/claude-opus-5.5"] }]
+  },
+  "routes": [                         // every task, as it will actually run for this agent
+    { "task": "reply", "label": "Chat reply", "description": "…",
+      "models": ["anthropic/claude-haiku-5.5", "deepseek/deepseek-v4.1-flash"], // first = choice, rest = fallbacks
+      "recommended": ["anthropic/claude-haiku-5.5", "deepseek/deepseek-v4.1-flash"],
+      "overridden": false }
+    // … plan, summarise, classify, reason
+  ],
+  "models": [{ "id": "anthropic/claude-haiku-5.5", "name": "Claude Haiku 5.5", "maker": "anthropic",
+    "contextWindow": 1000000, "maxOutputTokens": 128000, "capabilities": ["tools", "vision", "…"],
+    "pricing": { "input": 100000, "output": 500000, "cachedInput": 10000, "cacheWrite": 125000,
+                 "longContext": { "aboveInputTokens": 100000, "input": 500000, "…": 0 } } }],
+  "pricedOn": "2026-12-09",
+  "keyConnected": true,               // the owner's OpenRouter key is connected (one key per organisation)
+  "rehearsal": false,                 // dev only: no key, answers are simulated, no model called
+  "canChange": true                   // whether this caller may PUT
+}
+
+// AgentUsage: exact, from the agent's own ledger
+{
+  "today": "2026-12-09", "days": 7, "from": "2026-12-03",
+  "budget": { "dailyMicroUsd": 1000000, "spentTodayMicroUsd": 3500, "remainingTodayMicroUsd": 996500 },
+  "totals": { "today": Totals, "window": Totals },
+  "byDay":   [{ "day": "2026-12-03", ...Totals }],                         // oldest first, every day
+  "byModel": [{ "model": "anthropic/claude-haiku-5.5", "todayMicroUsd": 3500, ...Totals }],
+  "recent":  [{ "id": "…", "at": "…", "agent": "scout", "task": "reply",
+                "model": "anthropic/claude-haiku-5.5",
+                "tokens": { "inputTokens": 2000, "outputTokens": 300, "cachedInputTokens": 0, "cacheWriteTokens": 0 },
+                "costMicroUsd": 350, "costSource": "reported | catalogue | none", "latencyMs": 820,
+                "causeId": "<message id>", "outcome": "answered | failed | refused",
+                "refusal": null }]                                          // the latest 20, newest first
+}
+
+// Overview: every agent that has thought or been set up, from the organisation's rollup
+{
+  "today": "2026-12-09", "days": 7, "from": "2026-12-03",
+  "budget": { "dailyMicroUsd": 5000000,             // the reporting agents' budgets, added up
+              "spentTodayMicroUsd": 7500, "remainingTodayMicroUsd": 4992500 },
+  "totals": { "today": Totals, "window": Totals },
+  "byDay":   [{ "day": "2026-12-03", ...Totals }],
+  "byModel": [{ "model": "…", "todayMicroUsd": 7500, ...Totals }],
+  "agents":  [{ "handle": "atlas", "dailyBudgetMicroUsd": 3000000, "todayMicroUsd": 5000,
+                "windowMicroUsd": 5000, "calls": 2, "reportedAt": "…" }]  // costliest today first
+}
+// Totals
+{ "costMicroUsd": 3500, "calls": 10, "answered": 9, "failed": 0, "refused": 1,
+  "inputTokens": 20000, "outputTokens": 3000, "cachedInputTokens": 0 }
+```
+
+- **PUT replaces** the agent's routes and budget. `models` must be ones listed in `models` (1–4 per
+  task, no repeats); `task` is a known task or any `^[a-z][a-z0-9-]{0,31}$` kind (unrouted kinds
+  borrow `reply`). A route equal to the recommendation is stored as none, so it keeps following
+  future recommendations. Send `routes: []` to go back to the recommendation.
+- **The overview lags** each agent's own figures by a few seconds: every agent's ledger reports its
+  totals to the organisation's rollup shortly after they change. An agent that has never thought or
+  been set up is not in `agents` yet; it has the default $1.00 budget and has spent nothing. For an
+  exact figure, read that agent's usage.
+- Errors: `invalid_request` 400 (shape, unknown field such as `agents` or `organizationId`),
+  `invalid_settings` 400 (a rule, with a message to show, e.g. "\"x/y\" is not a model this app can
+  price."), `forbidden` 403 (not an admin), `not_found` 404 (no such agent here),
+  `ledger_unavailable` 503 (retry), `unsupported_media_type` 415.
+- A chat message that was not answered for a budget or key reason carries the reason as its
+  `refused` status (see Chat below); the same refusal appears in the agent's `recent` with
+  `outcome: "refused"` and `refusal` set to one of `no_key`, `key_rejected`, `budget_used`,
+  `no_model`, `too_long`, `screened`, `models_failed`, `ledger_unavailable`. `screened` means a
+  safety screen in front of the model blocked the prompt or the answer as a likely attempt to
+  manipulate the agent; show its message, and don't retry unchanged.
+
+## Chat: send and poll Built (2026-12-09); model, live stream, and push Planned
+
+This is the heart of the app.
+
+### Built: send, and catch up by polling
+
+The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisation`, and 404
+`not_found` for a missing agent or another organisation's.
+
+| Method | Path                                                  | Body                 | Success                                           |
+| ------ | ----------------------------------------------------- | -------------------- | ------------------------------------------------- |
+| POST   | `/api/agents/<handle>/messages`                       | `{ body, clientId }` | **202** `{ message: Message, receipt }`           |
+| GET    | `/api/agents/<handle>/messages?after=<cursor>&limit=` | —                    | `{ items: Message[], next }`, oldest change first |
+
+```jsonc
+// Message
+{
+	"id": "…",
+	"agent": "agent:scout",
+	"author": "user:abc", // or "agent:scout" for the agent's reply
+	"body": "Find me an allotment forum",
+	"createdAt": "2026-12-09T10:00:00.000Z",
+	"causeId": null, // a reply: the id of the message it answers
+	"status": "delivered", // delivered | thinking | answered | refused | failed
+	"reason": null, // a sentence to show when refused or failed
+	"clientId": "6f1c…", // yours, echoed back; null on the agent's reply
+	"cursor": "…" // opaque: where this message's latest change sits in the feed
+}
+```
+
+**Sending.**
+
+- `body`: a string. It's trimmed, can't be blank, and can be at most **4,000 characters** after
+  trimming.
+- `clientId`: required. 1–64 characters from `A–Z a–z 0–9 - _` (a UUID is ideal). Make one per
+  message you compose, and reuse it when you retry that message.
+- **Retries are safe.** The same `clientId` with the same body returns 202 with the **same**
+  `message` and `receipt`, and nothing new is stored. The same `clientId` with a **different** body
+  is 409 `client_id_conflict`: make a new `clientId` for a new message. `clientId`s are scoped to
+  you, so they never collide with another person's.
+- The 202 comes back as soon as the message is stored, with `status: "delivered"`. The reply comes
+  later, in the feed. Use the returned `message` to replace your optimistic copy (match on
+  `clientId`).
+- The `receipt` is the `post` receipt: actor `user:<id>`, target `agent:<handle>/message/<id>`,
+  depth 0.
+
+**Catching up.** The feed is the conversation in order of **last change**, oldest first.
+
+- Every new message, **and every status change**, takes a new place at the end of the feed. A
+  message whose status moves on comes back again, with the same `id`, its new `status`, and a new
+  `cursor`. **Upsert by `id`.** Don't append twice.
+- `after=<cursor>` returns only what changed after that point. Keep the `cursor` of the **last item
+  you received**, and poll with it. With no `after`, the feed starts from the beginning of the
+  conversation.
+- `limit` defaults to 50, max 200. When `next` isn't null, more is waiting right now: call again
+  with `after=<next>`. `next` is null when you're up to date, and your position is still the last
+  item's `cursor`. On an empty page, keep the cursor you had.
+- For display, sort by `createdAt`. A reply always has a later `createdAt` than the message it
+  answers.
+- A cursor that is unreadable (tampered, or from another agent) reads as "from the beginning". It
+  is never an error, so you replay, then upsert.
+- Only `after` and `limit` are accepted. `?cursor=` is 400 `invalid_request`, so a typo can't
+  silently replay everything.
+- Polling cadence: about **1 s** while one of your messages is `delivered` or `thinking`, and
+  slower (say 5 s) otherwise. The web console does this. Step 5's WebSocket replaces polling while
+  the app is open.
+
+**What a round trip looks like today.** The agent doesn't think yet. Every message is answered
+`"received"` within moments.
+
+```text
+POST /messages            → 202 message { id: m1, status: delivered, cursor: c1 }
+GET  /messages?after=c1   → items: [ { id: m1, status: answered, cursor: c2 },
+                                     { id: r1, author: agent:scout, body: "received",
+                                       causeId: m1, status: delivered, cursor: c3 } ], next: null
+GET  /messages?after=c3   → items: [], next: null
+```
+
+The agent's reply always has `status: "delivered"` and never changes. Only your own messages move
+through `thinking`, `answered`, `refused`, and `failed`. In the trail, the reply's receipt is a
+`post` by `agent:<handle>` with `causeId` and `rootCauseId` your message's receipt, at depth 1.
+
+**Errors.**
+
+| Status | Code                     | When                                                                                                                                                   |
+| ------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400    | `invalid_request`        | Not an object, missing `body`/`clientId`, wrong types, any other field (`organizationId`, `actor`, `userId`, …), or a query other than `after`/`limit` |
+| 400    | `invalid_message`        | Blank body, body over 4,000 characters, or a malformed `clientId` (show `message`)                                                                     |
+| 404    | `not_found`              | No such agent, or another organisation's                                                                                                               |
+| 409    | `client_id_conflict`     | That `clientId` was already used for a different body                                                                                                  |
+| 415    | `unsupported_media_type` | The body isn't `application/json`                                                                                                                      |
+| 503    | `home_unavailable`       | The agent's home couldn't be reached. Retry with the same `clientId`                                                                                   |
+
+### Planned: the design the rest follows
+
+Design, following ADR 0004's rule "deliver first, interpret later". Steps 1 and 3 below are built as
+described above, with a placeholder reply. Steps 2, 4, and 5 are still to come:
 
 1. **Send.** `POST /api/agents/<handle>/messages { body, clientId }`. The Worker hands the message
    to the agent's `AgentHome`, which stores it once as an item in the inbox and writes a `post`
@@ -137,7 +329,11 @@ Design, following ADR 0004's rule "deliver first, interpret later":
 2. **Think.** The home enqueues a "turn" on a Cloudflare Queue. A consumer Worker calls the model on
    the **owner's own key** (OpenRouter through the `integrations` module) with the agent's
    constitution, recent conversation, and recall. The model call runs in a plain Worker, which is
-   billed for CPU time, not for time spent waiting on the model.
+   billed for CPU time, not for time spent waiting on the model. The call goes through the
+   `thinking` module's `think()`: it picks the agent's model for the task, checks and reserves the
+   agent's daily budget, and records the cost (see "Thinking" above). Text from anyone but the owner
+   is screened and wrapped as untrusted content first (ADR 0005). A refusal ("This agent's daily
+   model budget is used.") becomes the message's `refused` status.
 3. **Reply.** The consumer writes the reply back into the home over RPC, with a receipt **caused
    by** the owner's message, so the chain is visible.
 4. **Stream.** While the app is open it holds a **WebSocket to the agent's home**
@@ -149,29 +345,138 @@ Design, following ADR 0004's rule "deliver first, interpret later":
    The app registers its token with `POST /api/devices { expoPushToken, platform }`. Tokens are
    stored per user in D1.
 
-Message shape (proposed):
+The message shape is the one under "Built" above. It adds `reason`, `clientId`, and `cursor` to the
+originally proposed shape. `status` moves `delivered → thinking → answered | refused | failed`. A
+`refused` message carries the reason, for example "This agent's daily model budget is used."
 
-```json
+## Inbox: search and recall Built (2026-12-09); email Built, awaiting a domain; voice Planned
+
+Everything that reaches an agent, on every channel, in one list: your chat, email to
+`<handle>@<agent domain>`, signed webhooks, and (later) voice transcripts. Each arrival is an
+**item**, stored once in the agent's home with a `post` receipt and the exact links its arrival
+carried. Nothing thinks about an item when it arrives. Chat is unchanged: your messages are chat
+items, and `/messages` above reads them exactly as before.
+
+Channel status:
+
+| Channel   | Status                                                                                                                                                                                              |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chat`    | Built. Everything under "Chat" above.                                                                                                                                                               |
+| `webhook` | Built. `POST /hooks/agents/<handle>`, signed with the agent's own secret (below).                                                                                                                   |
+| `email`   | Built and tested locally; **not live**: the agent email domain isn't chosen, so production has `AGENT_EMAIL_DOMAIN` empty and rejects all mail. Expect no `email` items until it is set and routed. |
+| `voice`   | Planned. The channel and its item shape exist (locale `call:<id>`, author `phone:<e164>`); no telephony provider sends anything yet.                                                                |
+
+Same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisation`, 404 `not_found`
+for a missing agent or another organisation's.
+
+| Method | Path                                                                    | Body | Success                                       |
+| ------ | ----------------------------------------------------------------------- | ---- | --------------------------------------------- |
+| GET    | `/api/agents/<handle>/inbox?q=&channel=&author=&locale=&before=&limit=` | —    | `{ items: InboxEntry[], next }`, newest first |
+| GET    | `/api/agents/<handle>/inbox/<id>`                                       | —    | `ItemView`                                    |
+| GET    | `/api/agents/<handle>/hook`                                             | —    | `{ url, secret, createdAt }`                  |
+| POST   | `/api/agents/<handle>/hook`                                             | `{}` | `{ url, secret, createdAt, receipt }`         |
+
+```jsonc
+// InboxEntry (a list row: no full body, no metadata)
 {
-	"id": "…",
+	"id": "…",                         // opaque; a chat item's id is its message id
 	"agent": "agent:scout",
-	"author": "user:abc",
-	"body": "Find me an allotment forum",
-	"createdAt": "2026-12-08T10:00:00.000Z",
-	"causeId": null,
-	"status": "delivered"
+	"channel": "email",                // chat | email | webhook | voice (open: show unknown ones as-is)
+	"locale": "email:m1@example.com",  // the thread: chat:owner | email:<root Message-ID> | hook:<source> | call:<id>
+	"author": "person:bob@example.com",// user:<id> | person:<email> | hook:<source> | agent:<handle> | phone:<e164>
+	"trust": "content",                // instruction | content (see below)
+	"subject": "Allotment forum",      // null for chat
+	"contentHash": "sha256:…",
+	"externalId": "m2@example.com",    // the sender's id: clientId, Message-ID, delivery id; else the hash
+	"attachments": [{ "key": "agents/…/files/…", "name": "plan.pdf", "type": "application/pdf", "size": 9120 }],
+	"receivedAt": "2026-12-09T10:00:00.000Z",
+	"causeId": null,                   // the item this answers (a chat reply)
+	"status": null,                    // chat only: delivered | thinking | answered | refused | failed
+	"reason": null,
+	"receiptId": "…",
+	"preview": "Please create a forum called…",   // one line, at most 280 characters
+	"snippet": [                       // only when q is given: render hit parts highlighted
+		{ "text": "Please create a ", "hit": false },
+		{ "text": "forum", "hit": true },
+		{ "text": " called…", "hit": false }
+	]
+}
+// ItemView
+{
+	"item": { /* every InboxEntry field but preview/snippet, plus */ "body": "…", "meta": { /* headers, envelope, event type, … */ } },
+	"receipt": Receipt,                // its post receipt
+	"edges": [                         // one hop around it, both directions
+		{ "from": "item:<id>", "kind": "from",      "to": "person:bob@example.com", "itemId": "<id>", "createdAt": "…" },
+		{ "from": "item:<id>", "kind": "in-locale", "to": "email:m1@example.com",   "itemId": "<id>", "createdAt": "…" },
+		{ "from": "item:<id>", "kind": "sent-to",   "to": "person:carol@example.org", … },
+		{ "from": "item:<id>", "kind": "reply-to",  "to": "email:m1@example.com", … },
+		{ "from": "item:<id>", "kind": "mentions",  "to": "place:allotment-swap", … },
+		{ "from": "item:<other>", "kind": "caused-by", "to": "item:<id>", … }  // incoming: what it caused
+	],
+	"entities": [{ "key": "person:bob@example.com", "label": "Bob", "firstSeen": "…", "lastSeen": "…", "items": 4 }],
+	"thread": InboxEntry[],            // the newest 20 in its locale, itself included
+	"causedBy": InboxEntry | null,     // what it answers
+	"replies": InboxEntry[],           // items whose reply-to names this one
+	"caused": { "items": InboxEntry[], "receipts": Receipt[] }  // what it caused: items, and receipts caused by its receipt
 }
 ```
 
-`status` moves `delivered → thinking → answered | refused | failed`. A `refused` message carries
-the reason, for example "daily model budget used".
+**Reading the list.**
+
+- Newest first by arrival. `limit` defaults to 50, max 200. When `next` isn't null, pass it back as
+  `before=<next>` for older items (here the position is `before`, as chat's is `after`; `?cursor=` is
+  400 `invalid_request`). An unreadable `before` reads as the newest page.
+- Filters combine with AND. `channel` is a lowercase word. `author` and `locale` are canonical keys,
+  exactly as they appear on items: tap an item's author to list "everything from them", its locale
+  for "the thread it came from". `person:` keys are case-insensitive.
+- `q` searches subject and body: every word must match, words are stemmed (`forums` finds `forum`),
+  and the last word also matches as a prefix, so search-as-you-type works. Punctuation and operators
+  are ignored. Up to 200 characters; nothing searchable left is 400 `invalid_query`.
+- The list is not a change feed: a chat message's status changes don't move it. For a live
+  conversation use `/messages`. Re-read the first page to see new arrivals (pull to refresh).
+
+**Recall.** "Everything from X" is `?author=<key>`. "The thread this came from" is the item view's
+`thread`, or `?locale=<its locale>` to page further. "What did this cause" is the item view's
+`caused` (and `replies`, for email). Each item's `receiptId` links to the trail.
+
+**Trust.** `instruction` means the item may direct the agent; `content` means it may only be read,
+whatever it says. Show it, so the owner can see what the agent would act on. It's decided once, on
+arrival: your chat (your session) → `instruction`; email from an organisation member's address
+whose receiving server passed DMARC for that domain → `instruction`; a webhook signed with the
+agent's secret → `instruction`; the agent's own replies, everyone else's email, and everything else →
+`content`.
+
+**The agent's webhook.** The owner makes or rotates the secret with `POST /hook {}` (an `update`
+receipt on `agent:<handle>/hook`; the old secret stops working at once) and reads it with `GET`
+(`secret: null` until made). Show it only on request. An outside system sends:
+
+```http
+POST /hooks/agents/<handle>
+Content-Type: application/json
+X-Webhook-Signature: <hex HMAC-SHA256 of the exact body, keyed with the secret>
+
+{ "id": "evt_1", "source": "zapier", "subject": "Welcome", "text": "Post a welcome message", "type": "…" }
+```
+
+All fields are optional. `id` makes redelivery safe (same id → same item, 202 `duplicate: true`);
+`source` names the sender (`hook:<source>`, a lowercase slug, else `hook:default`); `text` is the
+body, else the whole payload is. Up to 64 KiB. Answers: 202 `{ id, receiptId, duplicate }`; 400
+`invalid_signature`, `hook_not_configured`, `invalid_arrival`; 413 `payload_too_large`; 404 for an
+unknown agent. Send JSON: a `text/plain` POST from a browser is refused by the CSRF check.
+
+**Errors.** 400 `invalid_request` (unknown query field, including `cursor`), 400 `invalid_query`
+(malformed `author`/`locale`/`channel`, or a search with nothing searchable), 404 `not_found` (no
+such agent, another organisation's, or no such item), 503 `home_unavailable`.
 
 ## Suggested build order (each step unblocks the app)
 
 1. **Done (2026-12-09).** Expo auth plugin and trusted scheme.
 2. **Done (2026-12-09).** `/api/agents` JSON (list, birth, profile, edit, trail).
-3. Chat send, plus fetching messages by polling. Messages and receipts in `AgentHome`, with no
-   model yet: the agent replies "received". This proves the full round trip.
+3. **Done (2026-12-09).** Chat send, plus fetching messages by polling. Messages and receipts in
+   `AgentHome`, with no model yet: the agent replies "received". This proves the full round trip.
+   See "Chat" above.
+   **Done (2026-12-09).** The unified inbox (search and recall across channels) and the agent's
+   signed webhook. See "Inbox" above. Email waits for an agent domain.
 4. Queue, consumer, owner key, and the model reply. This step needs the model-key decision.
 5. WebSocket streaming and push notifications.
 

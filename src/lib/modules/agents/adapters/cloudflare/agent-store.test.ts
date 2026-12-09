@@ -1,40 +1,11 @@
-import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { decodeCursor } from '$lib/shared/keyset-cursor';
-import { AgentStore, schemaVersion, type AgentStorage } from './agent-store';
-
-// The AgentHome Durable Object is a thin RPC shell over AgentStore. These tests run the store's real
-// SQL against Node's SQLite, standing in for Durable Object storage's `sql.exec` and
-// `transactionSync`, with the same engine as the Workers runtime.
-
-function memoryStorage(db = new DatabaseSync(':memory:')): AgentStorage & { db: DatabaseSync } {
-	return {
-		db,
-		sql: {
-			exec<T>(query: string, ...bindings: (string | number | null)[]) {
-				const statement = db.prepare(query);
-				const rows = (
-					statement.columns().length > 0
-						? statement.all(...bindings)
-						: (statement.run(...bindings), [])
-				) as T[];
-				return { toArray: () => rows };
-			}
-		} as AgentStorage['sql'],
-		transactionSync(closure) {
-			db.exec('BEGIN');
-			try {
-				const result = closure();
-				db.exec('COMMIT');
-				return result;
-			} catch (error) {
-				db.exec('ROLLBACK');
-				throw error;
-			}
-		}
-	};
-}
+import type { Turns } from '../../ports/turns';
+import { placeholderReply, placeholderTurns } from '../placeholder/turns';
+import { AgentStore, schemaVersion } from './agent-store';
+import { deliverOutbox } from './deliver-outbox';
+import { memoryStorage } from './memory-storage.testing';
 
 const t0 = new Date('2026-12-09T10:00:00Z');
 const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
@@ -115,6 +86,7 @@ describe('a home', () => {
 		expect(store.pending()).toEqual([
 			{
 				id: expect.any(String),
+				kind: 'listing',
 				projection: { agentId: 'agent-1', name: 'Scout', purpose: 'Find allotments', version: 2 }
 			}
 		]);
@@ -125,7 +97,9 @@ describe('a home', () => {
 		await store.amend({ amendment: { name: 'B' }, actor: 'user:bob', at: at(2) });
 
 		const [first, second] = store.pending();
-		expect([first.projection.version, second.projection.version]).toEqual([2, 3]);
+		expect(
+			[first, second].map((item) => item.kind === 'listing' && item.projection.version)
+		).toEqual([2, 3]);
 
 		store.delivered(first.id);
 		expect(store.pending()).toEqual([second]);
@@ -183,5 +157,303 @@ describe('the trail', () => {
 	it('treats a tampered cursor as the first page', () => {
 		expect(decodeCursor('garbage')).toBeNull();
 		expect(store.trail('garbage', 10).items).toHaveLength(1);
+	});
+});
+
+describe('a conversation', () => {
+	const send = (body: string, clientId: string, minutes = 1, author = 'user:alice') =>
+		store.post({ draft: { body, clientId }, author, at: at(minutes) });
+
+	async function posted(body = 'hello', clientId = 'c-1') {
+		const result = await send(body, clientId);
+		if (!result || result === 'conflict') throw new Error('expected a stored message');
+		return result;
+	}
+
+	it('stores a message once, delivered, with a post receipt by its author', async () => {
+		const sent = await posted('Find me an allotment forum');
+
+		expect(sent.message).toEqual({
+			id: expect.any(String),
+			agent: 'agent:scout',
+			author: 'user:alice',
+			body: 'Find me an allotment forum',
+			createdAt: at(1),
+			causeId: null,
+			status: 'delivered',
+			reason: null,
+			clientId: 'c-1',
+			cursor: expect.any(String)
+		});
+		expect(sent.receipt).toMatchObject({
+			actor: 'user:alice',
+			verb: 'post',
+			target: `agent:scout/message/${sent.message.id}`,
+			targetVersion: 1,
+			result: 'ok',
+			causeId: null,
+			depth: 0,
+			contentHash: expect.stringMatching(/^sha256:/)
+		});
+		expect(store.trail(null, 1).items[0]).toEqual(sent.receipt);
+	});
+
+	it('hands the stored message on to be answered, through the outbox', async () => {
+		const sent = await posted();
+
+		expect(store.pending()).toEqual([
+			{ id: expect.any(String), kind: 'turn', messageId: sent.message.id }
+		]);
+		expect(store.turnFor(sent.message.id)).toEqual({
+			agentId: 'agent-1',
+			agent: 'agent:scout',
+			name: 'Scout',
+			purpose: 'Find forums',
+			messageId: sent.message.id,
+			author: 'user:alice',
+			body: 'hello',
+			receivedAt: at(1)
+		});
+	});
+
+	it('answers a retry with the same clientId with the original message and receipt', async () => {
+		const first = await send('hello', 'c-1', 1);
+		const retry = await send('hello', 'c-1', 2);
+
+		expect(retry).toEqual(first);
+		expect(store.messages(null, 10).items).toHaveLength(1);
+		expect(store.trail(null, 10).items.filter((receipt) => receipt.verb === 'post')).toHaveLength(
+			1
+		);
+		expect(store.pending()).toHaveLength(1);
+	});
+
+	it('refuses a reused clientId with a different body, and writes nothing', async () => {
+		await posted();
+		expect(await send('something else', 'c-1')).toBe('conflict');
+		expect(store.messages(null, 10).items).toHaveLength(1);
+	});
+
+	it("scopes clientIds to their author, so two people's ids never collide", async () => {
+		await send('hello', 'c-1', 1, 'user:alice');
+		await send('hello', 'c-1', 1, 'user:bob');
+		expect(store.messages(null, 10).items.map((message) => message.author)).toEqual([
+			'user:alice',
+			'user:bob'
+		]);
+	});
+
+	it('refuses to post to a home that was never born', async () => {
+		const empty = new AgentStore(memoryStorage());
+		empty.migrate();
+		expect(
+			await empty.post({ draft: { body: 'hi', clientId: 'c' }, author: 'user:a', at: t0 })
+		).toBeNull();
+	});
+
+	it("answers with a reply caused by the owner's message, and marks the message answered", async () => {
+		const sent = await posted();
+
+		const settled = await store.settle(
+			sent.message.id,
+			{ kind: 'answered', body: 'received' },
+			at(2)
+		);
+
+		expect(settled?.message).toMatchObject({ id: sent.message.id, status: 'answered' });
+		expect(settled?.reply).toMatchObject({
+			agent: 'agent:scout',
+			author: 'agent:scout',
+			body: 'received',
+			causeId: sent.message.id,
+			status: 'delivered',
+			clientId: null,
+			createdAt: at(2)
+		});
+		expect(store.trail(null, 1).items[0]).toMatchObject({
+			actor: 'agent:scout',
+			verb: 'post',
+			target: `agent:scout/message/${settled?.reply?.id}`,
+			result: 'ok',
+			causeId: sent.receipt.id,
+			rootCauseId: sent.receipt.id,
+			depth: 1
+		});
+	});
+
+	it('settles once: a redelivered outcome changes nothing', async () => {
+		const sent = await posted();
+		const answer = { kind: 'answered', body: 'received' } as const;
+
+		await store.settle(sent.message.id, answer, at(2));
+		const again = await store.settle(sent.message.id, answer, at(3));
+
+		expect(again).toMatchObject({ message: { status: 'answered' }, reply: null });
+		expect(store.messages(null, 10).items).toHaveLength(2);
+		expect(store.turnFor(sent.message.id)).toBeNull();
+	});
+
+	it('records a refusal with its reason and a refused receipt, and no reply', async () => {
+		const sent = await posted();
+
+		const settled = await store.settle(
+			sent.message.id,
+			{ kind: 'refused', reason: 'Daily model budget used.' },
+			at(2)
+		);
+
+		expect(settled).toMatchObject({
+			message: { status: 'refused', reason: 'Daily model budget used.' },
+			reply: null
+		});
+		expect(store.trail(null, 1).items[0]).toMatchObject({
+			actor: 'agent:scout',
+			result: 'refused',
+			target: `agent:scout/message/${sent.message.id}`,
+			causeId: sent.receipt.id,
+			depth: 1
+		});
+	});
+
+	it('marks a message thinking while an answer is on its way, and only from delivered', async () => {
+		const sent = await posted();
+
+		store.markThinking(sent.message.id);
+		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'thinking' });
+
+		await store.settle(sent.message.id, { kind: 'answered', body: 'ok' }, at(2));
+		store.markThinking(sent.message.id);
+		expect(
+			store.messages(null, 10).items.find((message) => message.id === sent.message.id)
+		).toMatchObject({ status: 'answered' });
+	});
+});
+
+describe('the change feed', () => {
+	it('returns what changed after a cursor, oldest first, including a status change', async () => {
+		const sent = await store.post({
+			draft: { body: 'hello', clientId: 'c-1' },
+			author: 'user:alice',
+			at: at(1)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		expect(store.messages(null, 10)).toEqual({ items: [sent.message], next: null });
+
+		await store.settle(sent.message.id, { kind: 'answered', body: 'received' }, at(2));
+		const caughtUp = store.messages(sent.message.cursor, 10);
+
+		// The owner's message comes back with its new status and a new cursor, then the reply.
+		expect(caughtUp.items.map((message) => [message.author, message.status])).toEqual([
+			['user:alice', 'answered'],
+			['agent:scout', 'delivered']
+		]);
+		expect(caughtUp.items[0].cursor).not.toBe(sent.message.cursor);
+		expect(store.messages(caughtUp.items[1].cursor, 10)).toEqual({ items: [], next: null });
+	});
+
+	it('pages with no gaps or repeats', async () => {
+		for (let i = 1; i <= 5; i++) {
+			await store.post({
+				draft: { body: `m${i}`, clientId: `c-${i}` },
+				author: 'user:alice',
+				at: at(1) // the same millisecond: order comes from the feed, not the clock
+			});
+		}
+
+		const bodies: string[] = [];
+		let cursor: string | null = null;
+		let pages = 0;
+		do {
+			const page = store.messages(cursor, 2);
+			bodies.push(...page.items.map((message) => message.body));
+			cursor = page.next;
+			pages++;
+		} while (cursor);
+
+		expect(bodies).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+		expect(pages).toBe(3);
+	});
+
+	it('treats a tampered cursor as the start', async () => {
+		await store.post({ draft: { body: 'hi', clientId: 'c' }, author: 'user:a', at: at(1) });
+		expect(store.messages('garbage', 10).items).toHaveLength(1);
+	});
+});
+
+describe('delivering the outbox', () => {
+	const projections: unknown[] = [];
+	const directory = {
+		project: async (projection: unknown) => {
+			projections.push(projection);
+		}
+	};
+	const now = () => at(30);
+	const post = (clientId: string) =>
+		store.post({ draft: { body: 'hello', clientId }, author: 'user:alice', at: at(1) });
+
+	beforeEach(() => {
+		projections.length = 0;
+	});
+
+	it('answers each stored message once with the placeholder, and forgets the item', async () => {
+		await store.amend({ amendment: { name: 'Scout II' }, actor: 'user:bob', at: at(1) });
+		await post('c-1');
+
+		await deliverOutbox(store, { directory, turns: placeholderTurns, now });
+
+		expect(projections).toHaveLength(1);
+		expect(store.pending()).toEqual([]);
+		expect(store.messages(null, 10).items.map((message) => [message.status, message.body])).toEqual(
+			[
+				['answered', 'hello'],
+				['delivered', placeholderReply]
+			]
+		);
+	});
+
+	it('is harmless when a turn is delivered twice', async () => {
+		const sent = await post('c-1');
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		const begun: string[] = [];
+		const turns: Turns = {
+			begin: async (turn) => {
+				begun.push(turn.messageId);
+				return { kind: 'answered', body: 'received' };
+			}
+		};
+
+		await deliverOutbox(store, { directory, turns, now });
+		// A crash after settling but before forgetting would leave the item behind: put it back.
+		storage.db
+			.prepare(`INSERT INTO outbox (id, kind, payload, created_at) VALUES ('again', 'turn', ?, 0)`)
+			.run(JSON.stringify({ messageId: sent.message.id }));
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(begun).toEqual([sent.message.id]);
+		expect(store.messages(null, 10).items).toHaveLength(2);
+	});
+
+	it('marks the message thinking when the answer will come later', async () => {
+		await post('c-1');
+
+		await deliverOutbox(store, { directory, turns: { begin: async () => null }, now });
+
+		expect(store.messages(null, 10).items.map((message) => message.status)).toEqual(['thinking']);
+		expect(store.pending()).toEqual([]);
+	});
+
+	it('keeps a turn that could not be handed on, to try again', async () => {
+		await post('c-1');
+		const failing: Turns = {
+			begin: async () => {
+				throw new Error('queue unavailable');
+			}
+		};
+
+		await expect(deliverOutbox(store, { directory, turns: failing, now })).rejects.toThrow(
+			'queue unavailable'
+		);
+		expect(store.pending()).toHaveLength(1);
+		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'delivered' });
 	});
 });

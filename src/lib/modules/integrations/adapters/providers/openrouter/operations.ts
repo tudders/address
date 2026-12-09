@@ -26,3 +26,77 @@ export const chatComplete = defineOperation({
 		}
 	}
 });
+
+// A conversation turn with usage accounting: the operation a model-routing product (the `thinking`
+// module) runs. It takes the whole message list and reports token counts and, when the host returns
+// it, what the call cost. Counts are whole tokens; `cachedInputTokens` and `cacheWriteTokens` are
+// parts of `inputTokens`, not additions to it.
+export const chatConverse = defineOperation({
+	id: 'chat.converse',
+	capability: 'ai.generate',
+	summary: 'Continue a conversation and report the tokens and cost it used.',
+	input: {
+		type: 'object',
+		required: ['model', 'messages'],
+		additionalProperties: false,
+		properties: {
+			model: { type: 'string', minLength: 1 },
+			messages: {
+				type: 'array',
+				items: {
+					type: 'object',
+					required: ['role', 'content'],
+					additionalProperties: false,
+					properties: {
+						role: { type: 'string', enum: ['system', 'user', 'assistant'] },
+						content: { type: 'string' }
+					}
+				}
+			},
+			maxTokens: { type: 'integer', minimum: 1 },
+			// Labels for the AI Gateway's logs, when the app routes through one. Never secrets.
+			trace: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					agent: { type: 'string', maxLength: 64 },
+					task: { type: 'string', maxLength: 64 },
+					cause: { type: 'string', maxLength: 200 }
+				}
+			},
+			// The caller's price for the model, in USD per token: the gateway's own cost record for
+			// models it cannot price itself. Sent only when both are given. (No `required` here:
+			// Cabidela applies a nested `required` even when the optional parent is absent.)
+			price: {
+				type: 'object',
+				additionalProperties: false,
+				properties: {
+					inputUsdPerToken: { type: 'number', minimum: 0 },
+					outputUsdPerToken: { type: 'number', minimum: 0 }
+				}
+			}
+		}
+	},
+	output: {
+		type: 'object',
+		required: ['text', 'model', 'usage'],
+		additionalProperties: false,
+		properties: {
+			text: { type: 'string' },
+			model: { type: 'string' },
+			usage: {
+				type: 'object',
+				required: ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens'],
+				additionalProperties: false,
+				properties: {
+					inputTokens: { type: 'integer', minimum: 0 },
+					outputTokens: { type: 'integer', minimum: 0 },
+					cachedInputTokens: { type: 'integer', minimum: 0 },
+					cacheWriteTokens: { type: 'integer', minimum: 0 },
+					// Omitted when the host did not report what it charged.
+					costUsd: { type: 'number', minimum: 0 }
+				}
+			}
+		}
+	}
+});

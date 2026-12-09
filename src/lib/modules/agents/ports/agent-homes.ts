@@ -1,5 +1,7 @@
 import type { Page } from '$lib/shared/keyset-cursor';
 import type { AgentAmendment, AgentProfile, Handle } from '../domain/agent';
+import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
+import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 
 export interface HomeBirth {
@@ -19,6 +21,62 @@ export interface HomeAmendment {
 	readonly at: Date;
 }
 
+export interface HomePost {
+	readonly draft: MessageDraft;
+	/** Canonical key of who wrote it, e.g. `user:<id>`. */
+	readonly author: string;
+	/** Decided by `trustOf` before the home is called. Omitted means `content`, the safe reading. */
+	readonly trust?: Trust;
+	readonly at: Date;
+}
+
+/** An item arriving on any channel but chat (chat arrives through `post`, which also starts a turn). */
+export interface HomeArrival {
+	readonly draft: ItemDraft;
+	readonly at: Date;
+}
+
+/**
+ * A stored item and its `post` receipt. `duplicate` means the same sender already delivered it (the
+ * same external id, or the same content when the sender gives none) and nothing new was written.
+ */
+export interface Arrived {
+	readonly item: Item;
+	readonly receipt: Receipt;
+	readonly duplicate: boolean;
+}
+
+/**
+ * One item and the graph around it: who sent it and who else it names (`edges`, `entities`), the
+ * thread it came from (`thread`, newest first, this item included), what it answers (`causedBy`),
+ * and what it caused (`caused`: items, and receipts caused by its receipt).
+ */
+export interface ItemView {
+	readonly item: Item;
+	readonly receipt: Receipt | null;
+	readonly edges: readonly Edge[];
+	readonly entities: readonly Entity[];
+	readonly thread: readonly InboxEntry[];
+	readonly causedBy: InboxEntry | null;
+	readonly replies: readonly InboxEntry[];
+	readonly caused: { readonly items: readonly InboxEntry[]; readonly receipts: readonly Receipt[] };
+}
+
+/** The agent's webhook signing secret. Only its owner and its home ever see it. */
+export interface HookSecret {
+	readonly secret: string;
+	readonly createdAt: Date;
+}
+
+/**
+ * A stored message and the `post` receipt written with it. A retry with the same `clientId` from the
+ * same author returns the original pair, never a second message or receipt.
+ */
+export interface Posted {
+	readonly message: Message;
+	readonly receipt: Receipt;
+}
+
 /** Every agent's private home. One per agent, addressed by agent id. */
 export interface AgentHomes {
 	/**
@@ -36,6 +94,35 @@ export interface AgentHomes {
 		agentId: string,
 		amendment: HomeAmendment
 	): Promise<{ profile: AgentProfile; receipt: Receipt }>;
+	/**
+	 * Stores a message in the agent's conversation with its receipt, and hands it on to be answered.
+	 * Delivery never waits for the answer. Throws `ClientIdConflictError` when the author already
+	 * used `clientId` for a different body.
+	 */
+	post(agentId: string, post: HomePost): Promise<Posted>;
+	/**
+	 * The conversation's change feed, oldest change first: every message stored or changed after the
+	 * `after` cursor (from the start when null). A message whose status changes appears again, with
+	 * a later cursor.
+	 */
+	messages(agentId: string, after: string | null, limit: number): Promise<Page<Message>>;
+	/**
+	 * Stores an item that arrived by email, webhook, voice, or any channel but chat: the item once,
+	 * its `post` receipt, its entities, and its structural edges, in one transaction, with no model
+	 * call. A redelivery returns the first arrival with `duplicate: true`.
+	 */
+	arrive(agentId: string, arrival: HomeArrival): Promise<Arrived>;
+	/** Every channel, newest first, filtered and searched. One page at a time. */
+	inbox(agentId: string, query: InboxQuery): Promise<Page<InboxEntry>>;
+	/** Null when the home holds no item with that id. */
+	item(agentId: string, itemId: string): Promise<ItemView | null>;
+	/** Null until the owner makes one. */
+	hookSecret(agentId: string): Promise<HookSecret | null>;
+	/** Makes a new secret, replacing any old one at once, and writes an `update` receipt. */
+	rotateHookSecret(
+		agentId: string,
+		change: { actor: string; at: Date }
+	): Promise<{ hook: HookSecret; receipt: Receipt }>;
 	/** Newest first, one page at a time. */
 	trail(agentId: string, cursor: string | null, limit: number): Promise<Page<Receipt>>;
 }

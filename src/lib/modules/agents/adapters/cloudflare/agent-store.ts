@@ -1,8 +1,57 @@
 import { decodeCursor, pageFrom, type Page } from '$lib/shared/keyset-cursor';
 import { addressOf, type AgentProfile } from '../../domain/agent';
+import {
+	chatLocale,
+	ftsQueryOf,
+	inboxRules,
+	inboxTarget,
+	itemKey,
+	type EdgeDraft,
+	type InboxEntry,
+	type InboxQuery,
+	type Item,
+	type ItemDraft,
+	type Trust
+} from '../../domain/item';
+import {
+	isSettled,
+	messageTarget,
+	type Message,
+	type MessageStatus,
+	type TurnOutcome
+} from '../../domain/message';
 import { chainReceipt, type Receipt, type ReceiptDraft } from '../../domain/receipt';
-import type { HomeAmendment, HomeBirth } from '../../ports/agent-homes';
+import type {
+	Arrived,
+	HomeAmendment,
+	HomeArrival,
+	HomeBirth,
+	HomePost,
+	HookSecret,
+	ItemView,
+	Posted
+} from '../../ports/agent-homes';
 import type { ListingProjection } from '../../ports/agent-directory';
+import type { Turn } from '../../ports/turns';
+import {
+	decodeArrival,
+	decodeSeq,
+	encodeArrival,
+	entryColumns,
+	inboxMigration,
+	itemColumns,
+	snippetClose,
+	snippetOpen,
+	toEdge,
+	toEntity,
+	toEntry,
+	toItem,
+	toMessage,
+	type EdgeRow,
+	type EntityRow,
+	type EntryRow,
+	type ItemRow
+} from './inbox-schema';
 
 // The SQL inside one agent's home. `AgentHome` (the Durable Object) is a thin RPC shell over this,
 // so the same code runs and is tested against Node's SQLite.
@@ -56,7 +105,31 @@ const migrations: readonly (readonly string[])[] = [
 			payload TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		)`
-	]
+	],
+	// 3. The conversation between the owner and the agent (chat, build step 3).
+	[
+		// `seq` is the message's place in the home's change feed. It is taken from one counter on every
+		// insert *and* every status change, so a reader catching up with `seq > cursor` sees a message
+		// again when its status moves on. Unique, so the feed read is one index range.
+		// `(author, client_id)` is the retry key: one sender's clientId names one message, for ever.
+		// Agent replies have no client id; SQLite treats NULLs as distinct, so they never collide.
+		`CREATE TABLE message (
+			id TEXT PRIMARY KEY,
+			seq INTEGER NOT NULL UNIQUE,
+			author TEXT NOT NULL,
+			client_id TEXT,
+			body TEXT NOT NULL,
+			content_hash TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			cause_id TEXT REFERENCES message (id),
+			status TEXT NOT NULL,
+			reason TEXT,
+			receipt_id TEXT NOT NULL REFERENCES receipt (id)
+		)`
+	],
+	// 4. The unified inbox (stage 3): every channel's items in one table, moved from `message`, with
+	// entities, structural edges, full-text search, and the webhook secret. See `inbox-schema.ts`.
+	inboxMigration
 ];
 
 export const schemaVersion = migrations.length;
@@ -102,9 +175,36 @@ type ReceiptRow = {
 
 type OutboxRow = { id: string; kind: string; payload: string };
 
-export interface OutboxItem {
+const receiptColumns = `id, actor, verb, target, target_version, result, content_hash, occurred_at,
+	cause_id, root_cause_id, depth, witness, signature`;
+
+/** The secret's row name, and the receipt target that records each rotation. */
+const hookSecretName = 'hook';
+
+/**
+ * What the home still has to hand on: a profile change the directory has not heard about, or a
+ * stored message that has not yet been given to `Turns`.
+ */
+export type OutboxItem =
+	| { readonly id: string; readonly kind: 'listing'; readonly projection: ListingProjection }
+	| { readonly id: string; readonly kind: 'turn'; readonly messageId: string };
+
+/** The owner's message after settling, and the agent's reply if the outcome was an answer. */
+export interface Settled {
+	readonly message: Message;
+	readonly reply: Message | null;
+}
+
+/** What goes into the item table on top of the draft: who made the row, where, and when. */
+interface ItemInsert {
 	readonly id: string;
-	readonly projection: ListingProjection;
+	readonly draft: ItemDraft;
+	readonly externalId: string | null;
+	readonly receivedAt: number;
+	readonly causeId: string | null;
+	readonly seq: number | null;
+	readonly status: string | null;
+	readonly receiptId: string;
 }
 
 function toProfile(row: ProfileRow): AgentProfile {
@@ -143,6 +243,11 @@ async function sha256(value: string): Promise<string> {
 	return `sha256:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
+function randomSecret(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(32));
+	return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 /** The hashed content of a profile version: what the agent is, not when or by whom. */
 function constitutionOf(
 	profile: Pick<AgentProfile, 'handle' | 'name' | 'purpose'> & { discoverable?: boolean }
@@ -155,31 +260,61 @@ function constitutionOf(
 	});
 }
 
+/** A chat item's draft: the conversation is one locale, and a chat message has no subject or files. */
+function chatDraft(author: string, trust: Trust, body: string, contentHash: string): ItemDraft {
+	return {
+		channel: 'chat',
+		locale: chatLocale,
+		author,
+		trust,
+		subject: null,
+		body,
+		contentHash,
+		externalId: null,
+		attachments: [],
+		meta: null,
+		edges: []
+	};
+}
+
 export class AgentStore {
 	constructor(
 		private readonly storage: AgentStorage,
 		private readonly newId: () => string = () => crypto.randomUUID()
 	) {}
 
-	/** Brings the schema up to date. Safe to run on every construction. */
-	migrate(): void {
+	/**
+	 * Brings the schema up to date. Safe to run on every construction. `through` stops early, so a
+	 * test can build a home as an older release left it.
+	 */
+	migrate(through = migrations.length): void {
 		const sql = this.storage.sql;
 		sql.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)');
-		const current =
-			sql
-				.exec<{ value: number }>(`SELECT value FROM meta WHERE key = 'schema_version'`)
-				.toArray()[0]?.value ?? 0;
+		const current = this.metaValue('schema_version');
 
-		for (let version = current + 1; version <= migrations.length; version++) {
+		for (let version = current + 1; version <= through; version++) {
 			this.storage.transactionSync(() => {
 				for (const statement of migrations[version - 1]) sql.exec(statement);
-				sql.exec(
-					`INSERT INTO meta (key, value) VALUES ('schema_version', ?)
-					 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-					version
-				);
+				this.setMeta('schema_version', version);
 			});
 		}
+	}
+
+	private metaValue(key: string): number {
+		return (
+			this.storage.sql
+				.exec<{ value: number }>(`SELECT value FROM meta WHERE key = ?`, key)
+				.toArray()[0]?.value ?? 0
+		);
+	}
+
+	private setMeta(key: string, value: number): void {
+		this.storage.sql.exec(
+			`INSERT INTO meta (key, value) VALUES (?, ?)
+			 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+			key,
+			value
+		);
 	}
 
 	private profileRow(): ProfileRow | undefined {
@@ -353,11 +488,642 @@ export class AgentStore {
 				limit
 			)
 			.toArray()
-			.filter((row) => row.kind === 'listing')
-			.map((row) => ({ id: row.id, projection: JSON.parse(row.payload) as ListingProjection }));
+			.flatMap((row): OutboxItem[] => {
+				if (row.kind === 'listing') {
+					return [
+						{
+							id: row.id,
+							kind: 'listing',
+							projection: JSON.parse(row.payload) as ListingProjection
+						}
+					];
+				}
+				if (row.kind === 'turn') {
+					const { messageId } = JSON.parse(row.payload) as { messageId: string };
+					return [{ id: row.id, kind: 'turn', messageId }];
+				}
+				return [];
+			});
+	}
+
+	private itemRow(id: string): ItemRow | undefined {
+		return this.storage.sql
+			.exec<ItemRow>(`SELECT ${itemColumns} FROM item WHERE id = ?`, id)
+			.toArray()[0];
+	}
+
+	/** A chat item by id. Anything else in the inbox is not a message. */
+	private messageRow(id: string): ItemRow | undefined {
+		const row = this.itemRow(id);
+		return row?.channel === 'chat' ? row : undefined;
+	}
+
+	private receiptRow(id: string): ReceiptRow | undefined {
+		return this.storage.sql
+			.exec<ReceiptRow>(`SELECT ${receiptColumns} FROM receipt WHERE id = ?`, id)
+			.toArray()[0];
+	}
+
+	/** The next position in the chat change feed. One read of the end of the partial `seq` index. */
+	private nextSeq(): number {
+		return (
+			this.storage.sql
+				.exec<{
+					next: number;
+				}>(`SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item WHERE channel = 'chat'`)
+				.toArray()[0]?.next ?? 1
+		);
+	}
+
+	/**
+	 * Writes one item with its structural graph: the item row (whose author, locale, and cause
+	 * columns are its `from`, `in-locale`, and `caused-by` edges), one edge row per explicit edge, and
+	 * one entity upsert per canonical key it names. Must run inside the caller's transaction, after
+	 * the item's receipt.
+	 */
+	private insertItem(insert: ItemInsert): ItemRow {
+		const { draft } = insert;
+		const row: ItemRow = {
+			n: 0,
+			id: insert.id,
+			channel: draft.channel,
+			locale: draft.locale,
+			author: draft.author,
+			trust: draft.trust,
+			subject: draft.subject,
+			body: draft.body,
+			content_hash: draft.contentHash,
+			external_id: insert.externalId,
+			attachments: draft.attachments.length > 0 ? JSON.stringify(draft.attachments) : null,
+			meta: draft.meta ? JSON.stringify(draft.meta) : null,
+			received_at: insert.receivedAt,
+			cause_id: insert.causeId,
+			seq: insert.seq,
+			status: insert.status,
+			reason: null,
+			receipt_id: insert.receiptId
+		};
+		const sql = this.storage.sql;
+		const [{ n }] = sql
+			.exec<{ n: number }>(
+				`INSERT INTO item (id, channel, locale, author, trust, subject, body, content_hash,
+				 external_id, attachments, meta, received_at, cause_id, seq, status, reason, receipt_id)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+				row.id,
+				row.channel,
+				row.locale,
+				row.author,
+				row.trust,
+				row.subject,
+				row.body,
+				row.content_hash,
+				row.external_id,
+				row.attachments,
+				row.meta,
+				row.received_at,
+				row.cause_id,
+				row.seq,
+				row.status,
+				row.reason,
+				row.receipt_id
+			)
+			.toArray();
+
+		const edges = uniqueEdges(draft.edges);
+		for (const edge of edges) {
+			sql.exec(
+				`INSERT OR IGNORE INTO edge (from_key, kind, to_key, item_id, created_at)
+				 VALUES (?, ?, ?, ?, ?)`,
+				itemKey(row.id),
+				edge.kind,
+				edge.to,
+				row.id,
+				row.received_at
+			);
+		}
+
+		// Entities are the nodes people and places become. A reply-to target names another message,
+		// not a node, so it isn't one.
+		const labels = new Map<string, string | null>([[draft.author, draft.authorLabel ?? null]]);
+		labels.set(draft.locale, labels.get(draft.locale) ?? null);
+		for (const edge of edges) {
+			if (edge.kind === 'reply-to') continue;
+			labels.set(edge.to, labels.get(edge.to) ?? draft.labels?.[edge.to] ?? null);
+		}
+		for (const [key, label] of labels) {
+			sql.exec(
+				`INSERT INTO entity (key, label, first_seen, last_seen, items) VALUES (?, ?, ?, ?, 1)
+				 ON CONFLICT (key) DO UPDATE SET
+					label = COALESCE(excluded.label, label),
+					last_seen = MAX(last_seen, excluded.last_seen),
+					items = items + 1`,
+				key,
+				label,
+				row.received_at,
+				row.received_at
+			);
+		}
+		return { ...row, n };
+	}
+
+	/**
+	 * Stores the message, its `post` receipt, and a `turn` outbox item in one transaction. A retry
+	 * (same author, same clientId, same body) returns the original pair and writes nothing;
+	 * 'conflict' means the clientId was used for a different body. Null when the home was never born.
+	 */
+	async post(post: HomePost): Promise<Posted | 'conflict' | null> {
+		const profile = this.profileRow();
+		if (!profile) return null;
+
+		const contentHash = await sha256(post.draft.body);
+		const sql = this.storage.sql;
+
+		// Everything from the retry check to the last insert is synchronous inside one transaction,
+		// so two deliveries of the same retry cannot both pass the check.
+		return this.storage.transactionSync(() => {
+			const existing = this.byExternalId(post.draft.clientId, post.author);
+			if (existing) {
+				if (existing.channel !== 'chat' || existing.content_hash !== contentHash) return 'conflict';
+				const receipt = this.receiptRow(existing.receipt_id);
+				if (!receipt) throw new Error('A stored message has lost its receipt.');
+				return { message: toMessage(existing, profile.handle), receipt: toReceipt(receipt) };
+			}
+
+			const id = this.newId();
+			const receipt = chainReceipt(
+				{
+					actor: post.author,
+					verb: 'post',
+					target: messageTarget(profile.handle, id),
+					targetVersion: 1,
+					result: 'ok',
+					contentHash
+				},
+				{ id: this.newId(), occurredAt: post.at, cause: null }
+			);
+			this.insertReceipt(receipt);
+			const row = this.insertItem({
+				id,
+				draft: chatDraft(post.author, post.trust ?? 'content', post.draft.body, contentHash),
+				externalId: post.draft.clientId,
+				receivedAt: post.at.getTime(),
+				causeId: null,
+				seq: this.nextSeq(),
+				status: 'delivered',
+				receiptId: receipt.id
+			});
+			sql.exec(
+				`INSERT INTO outbox (id, kind, payload, created_at) VALUES (?, 'turn', ?, ?)`,
+				this.newId(),
+				JSON.stringify({ messageId: id }),
+				post.at.getTime()
+			);
+			return { message: toMessage(row, profile.handle), receipt };
+		});
+	}
+
+	private byExternalId(externalId: string, author: string): ItemRow | undefined {
+		return this.storage.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE external_id = ? AND author = ?`,
+				externalId,
+				author
+			)
+			.toArray()[0];
+	}
+
+	/** The change feed after `after`, oldest change first. One range read of the chat `seq` index. */
+	messages(after: string | null, limit: number): Page<Message> {
+		const profile = this.profileRow();
+		if (!profile) return { items: [], next: null };
+		const rows = this.storage.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE channel = 'chat' AND seq > ? ORDER BY seq LIMIT ?`,
+				decodeSeq(after),
+				limit + 1
+			)
+			.toArray();
+		const items = rows.slice(0, limit).map((row) => toMessage(row, profile.handle));
+		return { items, next: rows.length > limit ? (items.at(-1)?.cursor ?? null) : null };
+	}
+
+	/**
+	 * What `Turns` needs to answer a message. Null when there is nothing left to answer: the message
+	 * is gone, already settled, or the agent's own.
+	 */
+	turnFor(messageId: string): Turn | null {
+		const profile = this.profileRow();
+		const row = this.messageRow(messageId);
+		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
+		if (row.author === addressOf(profile.handle)) return null;
+		return {
+			agentId: profile.agent_id,
+			agent: addressOf(profile.handle),
+			name: profile.name,
+			purpose: profile.purpose,
+			messageId: row.id,
+			author: row.author,
+			body: row.body,
+			receivedAt: new Date(row.received_at)
+		};
+	}
+
+	/** `delivered → thinking`, with a new place in the feed. Any other status is left alone. */
+	markThinking(messageId: string): void {
+		this.storage.transactionSync(() => {
+			this.storage.sql.exec(
+				`UPDATE item SET status = 'thinking', seq = ?
+				 WHERE id = ? AND channel = 'chat' AND status = 'delivered'`,
+				this.nextSeq(),
+				messageId
+			);
+		});
+	}
+
+	/**
+	 * Settles an owner's message with what became of its turn, once. An answer stores the agent's
+	 * reply (caused by the message) and its `post` receipt (caused by the message's receipt); a
+	 * refusal or failure records the reason and a receipt with that result. The status change takes a
+	 * new place in the feed before the reply, so a reader catching up sees the message answered and
+	 * then the answer. Settling a settled message changes nothing. Null when there is no such message.
+	 */
+	async settle(messageId: string, outcome: TurnOutcome, at: Date): Promise<Settled | null> {
+		const profile = this.profileRow();
+		if (!profile || !this.messageRow(messageId)) return null;
+
+		const handle = profile.handle;
+		const agent = addressOf(handle);
+		const contentHash = await sha256(
+			outcome.kind === 'answered' ? outcome.body : `${outcome.kind}:${outcome.reason}`
+		);
+		const sql = this.storage.sql;
+
+		return this.storage.transactionSync(() => {
+			// Read again inside the transaction: another settle may have run during the hash.
+			const current = this.messageRow(messageId);
+			if (!current) return null;
+			if (isSettled(current.status as MessageStatus)) {
+				return { message: toMessage(current, handle), reply: null };
+			}
+			const cause = this.receiptRow(current.receipt_id);
+			if (!cause) throw new Error('A stored message has lost its receipt.');
+			const causeReceipt = toReceipt(cause);
+
+			const status: MessageStatus = outcome.kind;
+			const reason = outcome.kind === 'answered' ? null : outcome.reason;
+			const seq = this.nextSeq();
+			sql.exec(
+				'UPDATE item SET status = ?, reason = ?, seq = ? WHERE id = ?',
+				status,
+				reason,
+				seq,
+				messageId
+			);
+			const message = toMessage({ ...current, status, reason, seq }, handle);
+
+			if (outcome.kind !== 'answered') {
+				this.insertReceipt(
+					chainReceipt(
+						{
+							actor: agent,
+							verb: 'post',
+							target: messageTarget(handle, messageId),
+							targetVersion: 1,
+							result: outcome.kind,
+							contentHash
+						},
+						{ id: this.newId(), occurredAt: at, cause: causeReceipt }
+					)
+				);
+				return { message, reply: null };
+			}
+
+			const replyId = this.newId();
+			const receipt = chainReceipt(
+				{
+					actor: agent,
+					verb: 'post',
+					target: messageTarget(handle, replyId),
+					targetVersion: 1,
+					result: 'ok',
+					contentHash
+				},
+				{ id: this.newId(), occurredAt: at, cause: causeReceipt }
+			);
+			this.insertReceipt(receipt);
+			const reply = this.insertItem({
+				id: replyId,
+				// The agent's own words are never an instruction to itself.
+				draft: chatDraft(agent, 'content', outcome.body, contentHash),
+				externalId: null,
+				receivedAt: at.getTime(),
+				causeId: messageId,
+				seq: seq + 1,
+				status: 'delivered',
+				receiptId: receipt.id
+			});
+			return { message, reply: toMessage(reply, handle) };
+		});
+	}
+
+	/**
+	 * Stores an item from any channel but chat: the receipt, the item, its edges, and its entities, in
+	 * one transaction. The sender's id (or, without one, the content hash) is the redelivery key: a
+	 * second delivery returns the first with `duplicate: true` and writes nothing. No model is called
+	 * and nothing is queued; the interpret seam finds new items by their arrival number.
+	 */
+	arrive(arrival: HomeArrival): Arrived | null {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const { draft } = arrival;
+		if (draft.channel === 'chat')
+			throw new Error('Chat arrives through post, which starts a turn.');
+		const externalId = draft.externalId ?? draft.contentHash;
+
+		return this.storage.transactionSync(() => {
+			const existing = this.byExternalId(externalId, draft.author);
+			if (existing) {
+				const receipt = this.receiptRow(existing.receipt_id);
+				if (!receipt) throw new Error('A stored item has lost its receipt.');
+				return {
+					item: toItem(existing, profile.handle),
+					receipt: toReceipt(receipt),
+					duplicate: true
+				};
+			}
+
+			const id = this.newId();
+			const receipt = chainReceipt(
+				{
+					actor: draft.author,
+					verb: 'post',
+					target: inboxTarget(profile.handle, id),
+					targetVersion: 1,
+					result: 'ok',
+					contentHash: draft.contentHash
+				},
+				{ id: this.newId(), occurredAt: arrival.at, cause: null }
+			);
+			this.insertReceipt(receipt);
+			const row = this.insertItem({
+				id,
+				draft,
+				externalId,
+				receivedAt: arrival.at.getTime(),
+				causeId: null,
+				seq: null,
+				status: null,
+				receiptId: receipt.id
+			});
+			return { item: toItem(row, profile.handle), receipt, duplicate: false };
+		});
+	}
+
+	/**
+	 * Every channel, newest first. Without `q`, one range read of whichever index matches the filter
+	 * (`author` and `locale` have their own; `channel` filters the arrival order). With `q`, FTS5
+	 * walks its matches newest first and the item table is read by rowid for each.
+	 */
+	inbox(query: InboxQuery): Page<InboxEntry> {
+		const profile = this.profileRow();
+		if (!profile) return { items: [], next: null };
+
+		const where: string[] = [];
+		const bindings: SqlValue[] = [];
+		const match = query.q ? ftsQueryOf(query.q) : null;
+		const before = decodeArrival(query.before);
+		if (match) {
+			where.push('item_fts MATCH ?');
+			bindings.push(match);
+		}
+		if (query.channel) {
+			where.push('i.channel = ?');
+			bindings.push(query.channel);
+		}
+		if (query.author) {
+			where.push('i.author = ?');
+			bindings.push(query.author);
+		}
+		if (query.locale) {
+			where.push('i.locale = ?');
+			bindings.push(query.locale);
+		}
+		if (before > 0) {
+			where.push(match ? 'item_fts.rowid < ?' : 'i.n < ?');
+			bindings.push(before);
+		}
+		const filter = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+		const rows = match
+			? this.storage.sql
+					.exec<EntryRow>(
+						`SELECT ${entryColumns},
+							snippet(item_fts, -1, ?, ?, '…', 16) AS snippet
+						 FROM item_fts JOIN item i ON i.n = item_fts.rowid
+						 ${filter} ORDER BY item_fts.rowid DESC LIMIT ?`,
+						snippetOpen,
+						snippetClose,
+						...bindings,
+						query.limit + 1
+					)
+					.toArray()
+			: this.storage.sql
+					.exec<EntryRow>(
+						`SELECT ${entryColumns} FROM item i ${filter} ORDER BY i.n DESC LIMIT ?`,
+						...bindings,
+						query.limit + 1
+					)
+					.toArray();
+
+		const page = rows.slice(0, query.limit);
+		return {
+			items: page.map((row) => toEntry(row, profile.handle)),
+			next: rows.length > query.limit ? encodeArrival(page[page.length - 1].n) : null
+		};
+	}
+
+	private entries(where: string, ...bindings: SqlValue[]): InboxEntry[] {
+		const handle = this.profileRow()?.handle ?? '';
+		return this.storage.sql
+			.exec<EntryRow>(`SELECT ${entryColumns} FROM item i ${where}`, ...bindings)
+			.toArray()
+			.map((row) => toEntry(row, handle));
+	}
+
+	/** One item and the graph one hop around it. A handful of indexed reads; null when absent. */
+	item(id: string): ItemView | null {
+		const profile = this.profileRow();
+		const row = this.itemRow(id);
+		if (!profile || !row) return null;
+		const sql = this.storage.sql;
+		const key = itemKey(row.id);
+		const limit = inboxRules.relatedMax;
+
+		const explicit = sql
+			.exec<EdgeRow>(
+				`SELECT from_key, kind, to_key, item_id, created_at FROM edge WHERE from_key = ?`,
+				key
+			)
+			.toArray()
+			.map(toEdge);
+		const caused = this.entries(`WHERE i.cause_id = ? ORDER BY i.n DESC LIMIT ?`, row.id, limit);
+		// Replies name this item by its Message-ID (`email:<id>`), which may have arrived before or
+		// after it. The edge index finds them either way.
+		const replies = row.external_id
+			? this.entries(
+					`JOIN edge e ON e.item_id = i.id
+					 WHERE e.to_key = ? AND e.kind = 'reply-to' ORDER BY i.n DESC LIMIT ?`,
+					`email:${row.external_id}`,
+					limit
+				)
+			: [];
+		const at = new Date(row.received_at);
+		const edges = [
+			{ from: key, kind: 'from', to: row.author, itemId: row.id, createdAt: at },
+			{ from: key, kind: 'in-locale', to: row.locale, itemId: row.id, createdAt: at },
+			...(row.cause_id
+				? [
+						{
+							from: key,
+							kind: 'caused-by',
+							to: itemKey(row.cause_id),
+							itemId: row.id,
+							createdAt: at
+						}
+					]
+				: []),
+			...explicit,
+			...caused.map((entry) => ({
+				from: itemKey(entry.id),
+				kind: 'caused-by',
+				to: key,
+				itemId: entry.id,
+				createdAt: entry.receivedAt
+			})),
+			...replies.map((entry) => ({
+				from: itemKey(entry.id),
+				kind: 'reply-to',
+				to: `email:${row.external_id}`,
+				itemId: entry.id,
+				createdAt: entry.receivedAt
+			}))
+		];
+
+		const keys = [...new Set([row.author, row.locale, ...explicit.map((edge) => edge.to)])].filter(
+			(value) => !value.startsWith('item:')
+		);
+		const entities = sql
+			.exec<EntityRow>(
+				`SELECT key, label, first_seen, last_seen, items FROM entity
+				 WHERE key IN (${keys.map(() => '?').join(', ')})`,
+				...keys
+			)
+			.toArray()
+			.map(toEntity);
+
+		const receipt = this.receiptRow(row.receipt_id);
+		return {
+			item: toItem(row, profile.handle),
+			receipt: receipt ? toReceipt(receipt) : null,
+			edges,
+			entities,
+			thread: this.entries(`WHERE i.locale = ? ORDER BY i.n DESC LIMIT ?`, row.locale, limit),
+			causedBy: row.cause_id ? (this.entries(`WHERE i.id = ?`, row.cause_id)[0] ?? null) : null,
+			replies,
+			caused: {
+				items: caused,
+				receipts: sql
+					.exec<ReceiptRow>(
+						`SELECT ${receiptColumns} FROM receipt WHERE cause_id = ?
+						 ORDER BY occurred_at DESC, id DESC LIMIT ?`,
+						row.receipt_id,
+						limit
+					)
+					.toArray()
+					.map(toReceipt)
+			}
+		};
+	}
+
+	hookSecret(): HookSecret | null {
+		const row = this.storage.sql
+			.exec<{
+				value: string;
+				created_at: number;
+			}>(`SELECT value, created_at FROM secret WHERE name = ?`, hookSecretName)
+			.toArray()[0];
+		return row ? { secret: row.value, createdAt: new Date(row.created_at) } : null;
+	}
+
+	/**
+	 * Makes a new webhook secret and records the rotation. The receipt's hash is of the secret, so
+	 * the trail can later prove which secret was in force without holding it.
+	 */
+	async rotateHookSecret(change: {
+		actor: string;
+		at: Date;
+	}): Promise<{ hook: HookSecret; receipt: Receipt } | null> {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const secret = randomSecret();
+		const receipt = chainReceipt(
+			{
+				actor: change.actor,
+				verb: 'update',
+				target: `${addressOf(profile.handle)}/hook`,
+				targetVersion: 1,
+				result: 'ok',
+				contentHash: await sha256(secret)
+			},
+			{ id: this.newId(), occurredAt: change.at, cause: null }
+		);
+		this.storage.transactionSync(() => {
+			this.storage.sql.exec(
+				`INSERT INTO secret (name, value, created_at) VALUES (?, ?, ?)
+				 ON CONFLICT (name) DO UPDATE SET value = excluded.value, created_at = excluded.created_at`,
+				hookSecretName,
+				secret,
+				change.at.getTime()
+			);
+			this.insertReceipt(receipt);
+		});
+		return { hook: { secret, createdAt: change.at }, receipt };
+	}
+
+	/** The interpret seam: items past the watermark, oldest first. Reads only; arrival writes nothing. */
+	uninterpreted(limit = 50): (Item & { n: number })[] {
+		const profile = this.profileRow();
+		if (!profile) return [];
+		return this.storage.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE n > ? ORDER BY n LIMIT ?`,
+				this.metaValue('interpreted_through'),
+				limit
+			)
+			.toArray()
+			.map((row) => ({ ...toItem(row, profile.handle), n: row.n }));
+	}
+
+	/** Moves the watermark forward once a batch has been handed on. Never backwards. */
+	interpreted(through: number): void {
+		if (through > this.metaValue('interpreted_through')) {
+			this.setMeta('interpreted_through', through);
+		}
 	}
 
 	delivered(id: string): void {
 		this.storage.sql.exec('DELETE FROM outbox WHERE id = ?', id);
 	}
+}
+
+function uniqueEdges(edges: readonly EdgeDraft[]): EdgeDraft[] {
+	const seen = new Set<string>();
+	const unique: EdgeDraft[] = [];
+	for (const edge of edges) {
+		const key = `${edge.kind}\u0000${edge.to}`;
+		if (seen.has(key) || unique.length >= inboxRules.edgesMax) continue;
+		seen.add(key);
+		unique.push(edge);
+	}
+	return unique;
 }

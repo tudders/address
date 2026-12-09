@@ -1,0 +1,446 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { chatLocale, parseInboxQuery, type ItemDraft } from '../../domain/item';
+import type { InterpretBatch } from '../../ports/interpreter';
+import { placeholderTurns } from '../placeholder/turns';
+import { AgentStore } from './agent-store';
+import { deliverOutbox } from './deliver-outbox';
+import { memoryStorage } from './memory-storage.testing';
+
+// The unified inbox inside one home: one item table for every channel, structural edges, entities,
+// and FTS5 search, run on Node's SQLite like the rest of the store.
+
+const t0 = new Date('2026-12-09T10:00:00Z');
+const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
+
+const birth = {
+	agentId: 'agent-1',
+	handle: 'scout',
+	name: 'Scout',
+	purpose: 'Find forums',
+	actor: 'user:alice',
+	bornAt: t0
+};
+
+let storage: ReturnType<typeof memoryStorage>;
+let store: AgentStore;
+let ids: number;
+
+function newStore(db = memoryStorage()) {
+	storage = db;
+	ids = 0;
+	store = new AgentStore(storage, () => `id-${String(++ids).padStart(4, '0')}`);
+}
+
+beforeEach(async () => {
+	newStore();
+	store.migrate();
+	await store.birth(birth);
+});
+
+const query = (input: Parameters<typeof parseInboxQuery>[0] extends infer T ? Partial<T> : never) =>
+	store.inbox(parseInboxQuery({ limit: 50, ...input }));
+
+function email(overrides: Partial<ItemDraft> = {}): ItemDraft {
+	return {
+		channel: 'email',
+		locale: 'email:root@example.com',
+		author: 'person:owner@example.com',
+		authorLabel: 'Sam Owner',
+		trust: 'instruction',
+		subject: 'Allotment forum',
+		body: 'Please create a forum called Allotment Swap. Ask carol@example.org to help.',
+		contentHash: 'sha256:aaa',
+		externalId: 'm1@example.com',
+		attachments: [
+			{ key: 'agents/agent-1/files/abc', name: 'plan.pdf', type: 'application/pdf', size: 9 }
+		],
+		meta: { messageId: 'm1@example.com' },
+		edges: [
+			{ kind: 'sent-to', to: 'person:carol@example.org' },
+			{ kind: 'mentions', to: 'person:carol@example.org' }
+		],
+		labels: { 'person:carol@example.org': 'Carol C' },
+		...overrides
+	};
+}
+
+function arrived(draft: ItemDraft, minutes = 1) {
+	const result = store.arrive({ draft, at: at(minutes) });
+	if (!result) throw new Error('expected an arrival');
+	return result;
+}
+
+describe('an arrival', () => {
+	it('stores the item once with a post receipt by its author, at depth 0', () => {
+		const { item, receipt, duplicate } = arrived(email());
+
+		expect(duplicate).toBe(false);
+		expect(item).toMatchObject({
+			channel: 'email',
+			locale: 'email:root@example.com',
+			author: 'person:owner@example.com',
+			trust: 'instruction',
+			subject: 'Allotment forum',
+			externalId: 'm1@example.com',
+			attachments: [{ key: 'agents/agent-1/files/abc', name: 'plan.pdf' }],
+			meta: { messageId: 'm1@example.com' },
+			receivedAt: at(1),
+			status: null,
+			receiptId: receipt.id
+		});
+		expect(receipt).toMatchObject({
+			actor: 'person:owner@example.com',
+			verb: 'post',
+			target: `agent:scout/inbox/${item.id}`,
+			contentHash: 'sha256:aaa',
+			depth: 0
+		});
+		expect(store.trail(null, 1).items[0]).toEqual(receipt);
+	});
+
+	it('is the same item when redelivered: same sender id, nothing new written', () => {
+		const first = arrived(email());
+		const again = arrived(email({ body: 'different bytes, same Message-ID' }), 2);
+
+		expect(again).toEqual({ ...first, duplicate: true });
+		expect(query({}).items).toHaveLength(1);
+		expect(store.trail(null, 10).items.filter((receipt) => receipt.verb === 'post')).toHaveLength(
+			1
+		);
+	});
+
+	it('dedupes by content hash when the sender gives no id', () => {
+		arrived(email({ externalId: null, contentHash: 'sha256:same' }));
+		const again = arrived(email({ externalId: null, contentHash: 'sha256:same' }), 2);
+		expect(again.duplicate).toBe(true);
+		expect(again.item.externalId).toBe('sha256:same');
+	});
+
+	it('writes entities for its author, locale, and the people it names, with labels and counts', () => {
+		arrived(email());
+		arrived(email({ externalId: 'm2@example.com', edges: [] }), 5);
+
+		const view = store.item(query({}).items[1].id);
+		expect(view?.entities).toEqual(
+			expect.arrayContaining([
+				{
+					key: 'person:owner@example.com',
+					label: 'Sam Owner',
+					firstSeen: at(1),
+					lastSeen: at(5),
+					items: 2
+				},
+				{
+					key: 'email:root@example.com',
+					label: null,
+					firstSeen: at(1),
+					lastSeen: at(5),
+					items: 2
+				},
+				{
+					key: 'person:carol@example.org',
+					label: 'Carol C',
+					firstSeen: at(1),
+					lastSeen: at(1),
+					items: 1
+				}
+			])
+		);
+	});
+
+	it('never takes chat: chat arrives through post, which starts a turn', () => {
+		expect(() => arrived(email({ channel: 'chat' }))).toThrow(/post/);
+	});
+
+	it('is refused by a home that was never born', () => {
+		const empty = new AgentStore(memoryStorage());
+		empty.migrate();
+		expect(empty.arrive({ draft: email(), at: t0 })).toBeNull();
+	});
+});
+
+describe('the inbox', () => {
+	beforeEach(async () => {
+		arrived(email(), 1);
+		arrived(
+			{
+				...email(),
+				channel: 'webhook',
+				locale: 'hook:zapier',
+				author: 'hook:zapier',
+				authorLabel: null,
+				subject: 'Welcome',
+				body: 'Post a welcome message in place:allotment-swap',
+				contentHash: 'sha256:bbb',
+				externalId: 'evt_1',
+				attachments: [],
+				meta: { type: 'instruction' },
+				edges: [{ kind: 'mentions', to: 'place:allotment-swap' }]
+			},
+			2
+		);
+		await store.post({
+			draft: { body: 'How is the allotment forum going?', clientId: 'c-1' },
+			author: 'user:alice',
+			trust: 'instruction',
+			at: at(3)
+		});
+	});
+
+	it('lists every channel newest first, with a preview and no full body', () => {
+		const page = query({});
+		expect(page.items.map((entry) => [entry.channel, entry.author])).toEqual([
+			['chat', 'user:alice'],
+			['webhook', 'hook:zapier'],
+			['email', 'person:owner@example.com']
+		]);
+		expect(page.items[2].preview).toMatch(/^Please create a forum/);
+		expect(page.items[2]).not.toHaveProperty('body');
+		expect(page.items[0]).toMatchObject({ locale: chatLocale, status: 'delivered', snippet: null });
+	});
+
+	it('filters by channel, author, and locale', () => {
+		expect(query({ channel: 'webhook' }).items.map((entry) => entry.author)).toEqual([
+			'hook:zapier'
+		]);
+		expect(query({ author: 'person:OWNER@example.com' }).items).toHaveLength(1);
+		expect(query({ locale: chatLocale }).items.map((entry) => entry.channel)).toEqual(['chat']);
+	});
+
+	it('searches subject and body, stemmed and prefixed, with the hits marked', () => {
+		const page = query({ q: 'allotments forum' });
+		expect(page.items.map((entry) => entry.channel)).toEqual(['chat', 'email']);
+		expect(page.items[1].snippet?.filter((part) => part.hit).map((part) => part.text)).toEqual(
+			expect.arrayContaining(['Allotment', 'forum'])
+		);
+		expect(query({ q: 'welc' }).items.map((entry) => entry.channel)).toEqual(['webhook']);
+		expect(query({ q: 'allotment', channel: 'email' }).items).toHaveLength(1);
+		expect(query({ q: 'nothing-like-this' }).items).toEqual([]);
+	});
+
+	it('pages with no gaps or repeats, with and without a search', () => {
+		for (const q of [undefined, 'allotment']) {
+			const seen: string[] = [];
+			let before: string | null = null;
+			do {
+				const page = store.inbox(parseInboxQuery({ q, before, limit: 1 }));
+				seen.push(...page.items.map((entry) => entry.id));
+				before = page.next;
+			} while (before);
+			expect(seen).toEqual(query({ q }).items.map((entry) => entry.id));
+		}
+	});
+
+	it('treats a tampered cursor as the newest page', () => {
+		expect(query({ before: 'garbage' }).items).toHaveLength(3);
+	});
+});
+
+describe('an item and the graph around it', () => {
+	it('answers who, the thread, and what replied to it', () => {
+		const first = arrived(email(), 1);
+		const reply = arrived(
+			email({
+				externalId: 'm2@example.com',
+				author: 'person:carol@example.org',
+				authorLabel: 'Carol C',
+				trust: 'content',
+				body: 'Happy to help.',
+				contentHash: 'sha256:ccc',
+				edges: [{ kind: 'reply-to', to: 'email:m1@example.com' }]
+			}),
+			2
+		);
+		arrived(email({ locale: 'email:other', externalId: 'm9@x', contentHash: 'sha256:ddd' }), 3);
+
+		const view = store.item(first.item.id);
+		expect(view?.item.body).toMatch(/Allotment Swap/);
+		expect(view?.receipt?.id).toBe(first.receipt.id);
+		expect(view?.edges).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					from: `item:${first.item.id}`,
+					kind: 'from',
+					to: 'person:owner@example.com'
+				}),
+				expect.objectContaining({ kind: 'in-locale', to: 'email:root@example.com' }),
+				expect.objectContaining({ kind: 'sent-to', to: 'person:carol@example.org' }),
+				expect.objectContaining({
+					from: `item:${reply.item.id}`,
+					kind: 'reply-to',
+					to: 'email:m1@example.com'
+				})
+			])
+		);
+		expect(view?.thread.map((entry) => entry.id)).toEqual([reply.item.id, first.item.id]);
+		expect(view?.replies.map((entry) => entry.id)).toEqual([reply.item.id]);
+
+		// Replies never become entities; the person who replied does.
+		const replyView = store.item(reply.item.id);
+		expect(replyView?.entities.map((entity) => entity.key)).not.toContain('email:m1@example.com');
+	});
+
+	it('answers what a chat message caused: the reply, and the receipts caused by its receipt', async () => {
+		const sent = await store.post({
+			draft: { body: 'hello', clientId: 'c-1' },
+			author: 'user:alice',
+			trust: 'instruction',
+			at: at(1)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		await deliverOutbox(store, {
+			directory: { project: async () => {} },
+			turns: placeholderTurns,
+			now: () => at(2)
+		});
+
+		const view = store.item(sent.message.id);
+		expect(view?.item).toMatchObject({ trust: 'instruction', status: 'answered' });
+		expect(view?.caused.items.map((entry) => [entry.author, entry.trust])).toEqual([
+			['agent:scout', 'content']
+		]);
+		expect(view?.caused.receipts.map((receipt) => [receipt.actor, receipt.depth])).toEqual([
+			['agent:scout', 1]
+		]);
+		const reply = view?.caused.items[0];
+		expect(store.item(reply?.id ?? '')?.causedBy?.id).toBe(sent.message.id);
+		expect(store.item(reply?.id ?? '')?.edges).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ kind: 'caused-by', to: `item:${sent.message.id}` })
+			])
+		);
+	});
+
+	it('is null for an id the home does not hold', () => {
+		expect(store.item('nope')).toBeNull();
+	});
+
+	it('reads as one graph through the graph_edge view', () => {
+		const { item } = arrived(email());
+		const rows = storage.db
+			.prepare(`SELECT kind, to_key FROM graph_edge WHERE item_id = ? ORDER BY kind, to_key`)
+			.all(item.id);
+		expect(rows.map((row) => `${row.kind} ${row.to_key}`)).toEqual([
+			'from person:owner@example.com',
+			'in-locale email:root@example.com',
+			'mentions person:carol@example.org',
+			'sent-to person:carol@example.org'
+		]);
+	});
+});
+
+describe('the webhook secret', () => {
+	it('is absent until made, and each rotation replaces it with an update receipt', async () => {
+		expect(store.hookSecret()).toBeNull();
+
+		const first = await store.rotateHookSecret({ actor: 'user:alice', at: at(1) });
+		const second = await store.rotateHookSecret({ actor: 'user:alice', at: at(2) });
+
+		expect(first?.hook.secret).toMatch(/^[0-9a-f]{64}$/);
+		expect(second?.hook.secret).not.toBe(first?.hook.secret);
+		expect(store.hookSecret()).toEqual({ secret: second?.hook.secret, createdAt: at(2) });
+		expect(second?.receipt).toMatchObject({
+			actor: 'user:alice',
+			verb: 'update',
+			target: 'agent:scout/hook',
+			contentHash: expect.stringMatching(/^sha256:/)
+		});
+		// The receipt proves which secret was in force without holding it.
+		expect(second?.receipt.contentHash).not.toContain(second?.hook.secret ?? '');
+	});
+});
+
+describe('the interpret seam', () => {
+	it('costs an arrival nothing and hands each item on once, oldest first', async () => {
+		arrived(email(), 1);
+		arrived(email({ externalId: 'm2', contentHash: 'sha256:2' }), 2);
+		expect(store.pending()).toEqual([]); // no outbox row per arrival
+
+		const batches: InterpretBatch[] = [];
+		const interpreter = {
+			interpret: async (batch: InterpretBatch) => {
+				batches.push(batch);
+			}
+		};
+		const targets = {
+			directory: { project: async () => {} },
+			turns: placeholderTurns,
+			interpreter,
+			now: () => at(5)
+		};
+		await deliverOutbox(store, targets);
+		await deliverOutbox(store, targets);
+
+		expect(batches).toHaveLength(1);
+		expect(batches[0]).toMatchObject({ agentId: 'agent-1', agent: 'agent:scout' });
+		expect(batches[0].items.map((item) => item.externalId)).toEqual(['m1@example.com', 'm2']);
+		expect(store.uninterpreted()).toEqual([]);
+	});
+
+	it('offers a batch again when the interpreter refuses it', async () => {
+		arrived(email(), 1);
+		await expect(
+			deliverOutbox(store, {
+				directory: { project: async () => {} },
+				turns: placeholderTurns,
+				interpreter: {
+					interpret: async () => {
+						throw new Error('queue unavailable');
+					}
+				},
+				now: () => at(5)
+			})
+		).rejects.toThrow('queue unavailable');
+		expect(store.uninterpreted()).toHaveLength(1);
+	});
+});
+
+describe('moving a stage 2 home into the inbox', () => {
+	it('keeps every message, its id, order, and cursor, and makes it searchable', async () => {
+		newStore();
+		store.migrate(3);
+		await store.birth(birth);
+		const db = storage.db;
+		const digest = await crypto.subtle.digest(
+			'SHA-256',
+			new TextEncoder().encode('Find me an allotment forum')
+		);
+		const hash = `sha256:${Buffer.from(digest).toString('hex')}`;
+		db.exec(`
+			INSERT INTO receipt VALUES ('r1', 'user:alice', 'post', 'agent:scout/message/m1', 1, 'ok', '${hash}', 1000, NULL, 'r1', 0, 'platform', NULL);
+			INSERT INTO receipt VALUES ('r2', 'agent:scout', 'post', 'agent:scout/message/m2', 1, 'ok', 'sha256:2', 2000, 'r1', 'r1', 1, 'platform', NULL);
+			INSERT INTO message VALUES ('m1', 2, 'user:alice', 'c-1', 'Find me an allotment forum', '${hash}', 1000, NULL, 'answered', NULL, 'r1');
+			INSERT INTO message VALUES ('m2', 3, 'agent:scout', NULL, 'received', 'sha256:2', 2000, 'm1', 'delivered', NULL, 'r2');
+		`);
+		// The cursors a client already holds: base64url of `m<seq>`, as stage 2 handed them out.
+		const cursor = (seq: number) => btoa(`m${seq}`).replace(/=+$/, '');
+
+		store.migrate();
+
+		const after = store.messages(null, 10);
+		expect(after.items.map((m) => [m.id, m.status, m.cursor, m.clientId])).toEqual([
+			['m1', 'answered', cursor(2), 'c-1'],
+			['m2', 'delivered', cursor(3), null]
+		]);
+		expect(store.messages(after.items[0].cursor, 10).items.map((m) => m.id)).toEqual(['m2']);
+		expect(query({ q: 'allotment' }).items.map((entry) => [entry.id, entry.trust])).toEqual([
+			['m1', 'instruction']
+		]);
+		expect(store.item('m2')?.item).toMatchObject({ trust: 'content', causeId: 'm1' });
+		expect(store.item('m1')?.entities.map((entity) => [entity.key, entity.items])).toEqual(
+			expect.arrayContaining([
+				['user:alice', 1],
+				[chatLocale, 2]
+			])
+		);
+		// A retry of a message sent before the move is still recognised.
+		const retry = await store.post({
+			draft: { body: 'Find me an allotment forum', clientId: 'c-1' },
+			author: 'user:alice',
+			at: at(9)
+		});
+		expect(retry !== 'conflict' && retry?.message.id).toBe('m1');
+		expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'message'`).all()).toEqual([]);
+	});
+});

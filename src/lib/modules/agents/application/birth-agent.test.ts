@@ -6,6 +6,7 @@ import type { AgentListing } from '../domain/agent';
 import type { AgentDirectory } from '../ports/agent-directory';
 import type { AgentHomes, HomeBirth } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
+import { inboxNotUsed } from './not-used.testing';
 import { chainReceipt } from '../domain/receipt';
 
 const bornAt = new Date('2026-12-05T10:00:00Z');
@@ -38,6 +39,9 @@ function memoryDirectory(): AgentDirectory & { listings: AgentListing[] } {
 				) ?? null
 			);
 		},
+		async findByHandle(handle) {
+			return listings.find((listing) => listing.handle === handle) ?? null;
+		},
 		async project() {}
 	};
 }
@@ -69,7 +73,14 @@ function memoryHomes(options: { fail?: boolean } = {}): AgentHomes & { births: H
 		},
 		async trail() {
 			return { items: [], next: null };
-		}
+		},
+		async messages() {
+			return { items: [], next: null };
+		},
+		async post() {
+			throw new Error('Not used by birth.');
+		},
+		...inboxNotUsed
 	};
 }
 

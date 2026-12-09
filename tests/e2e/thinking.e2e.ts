@@ -1,0 +1,224 @@
+// Thinking: each agent's models and budget, a test thought and what it cost, and the owner's overview
+// of every agent. The e2e environment has no model key (APP_ENV=test), so thinking runs as a
+// rehearsal: the whole path (screen, route, budget check, ledger, rollup) runs and no model is called.
+
+import { expect, test, type Page } from '@playwright/test';
+
+/** `DEV_OTP` fixes the code in the e2e environment (see `preview:e2e`). */
+const OTP = '111111';
+
+async function signInFresh(page: Page): Promise<void> {
+	await page.goto('/login');
+	await page
+		.getByLabel('Email address')
+		.fill(`owner-${crypto.randomUUID().slice(0, 8)}@example.com`);
+	await page.getByRole('button', { name: 'Send one-time code' }).click();
+	await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
+	await page.getByLabel('One-time code').fill(OTP);
+	await page.getByRole('button', { name: 'Verify and continue' }).click();
+	await expect(page).toHaveURL(/\/app$/);
+}
+
+/** Births an agent through the API and returns its handle. Handles are global, so each is fresh. */
+async function birth(page: Page, name: string): Promise<string> {
+	const handle = `t${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`;
+	const born = await page.request.post('/api/agents', {
+		data: { handle, name, purpose: 'Tests thinking.' }
+	});
+	expect(born.status()).toBe(201);
+	return handle;
+}
+
+test("an owner sets one agent's model and budget, sees a thought refused once it is spent, and sees it in the overview", async ({
+	page
+}) => {
+	await signInFresh(page);
+	const scout = await birth(page, 'Scout');
+	const atlas = await birth(page, 'Atlas');
+
+	await page.goto('/app/settings/organisation');
+	await page.getByRole('link', { name: 'Thinking', exact: true }).click();
+	await expect(page).toHaveURL(/\/app\/settings\/thinking$/);
+	// Both agents start on the default budget, having spent nothing.
+	await expect(page.getByTestId(`thinking-agent-${scout}`)).toContainText('$0.00 of $1.00');
+	await expect(page.getByTestId(`thinking-agent-${atlas}`)).toContainText('$0.00 of $1.00');
+	await expect(page.getByTestId('spent-today')).toContainText("of $2.00 all agents' daily budgets");
+
+	await page.getByRole('link', { name: `Thinking settings for ${scout}` }).click();
+	await expect(page).toHaveURL(new RegExp(`/app/agents/${scout}/thinking$`));
+	await expect(page.getByTestId('key-status')).toContainText('Rehearsal.');
+	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-haiku-5.5');
+	await expect(page.getByTestId('fallbacks-reply')).toContainText('Then DeepSeek V4.1 Flash.');
+	await expect(page.getByTestId('fallbacks-reply')).toContainText('Recommended.');
+	await expect(page.getByText('Nothing yet.')).toBeVisible();
+
+	// Route this agent's chat replies to Sonnet and raise its budget. The recommendation stays behind
+	// as fallback, and the page is never reloaded.
+	await page.evaluate(() => {
+		(window as unknown as { __alive?: boolean }).__alive = true;
+	});
+	await page.getByLabel('Chat reply').selectOption('anthropic/claude-sonnet-5.5');
+	await page.getByLabel('Daily budget (USD)').fill('2.5');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toContainText(
+		`${scout} now stops thinking at $2.50 a day`
+	);
+	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-sonnet-5.5');
+	await expect(page.getByTestId('fallbacks-reply')).toContainText(
+		'Then Claude Haiku 5.5, then DeepSeek V4.1 Flash. Chosen here.'
+	);
+	expect(await page.evaluate(() => (window as unknown as { __alive?: boolean }).__alive)).toBe(
+		true
+	);
+
+	// A test thought runs the classify route and is recorded with its cost, in this agent's ledger.
+	await page.getByRole('button', { name: 'Send a test thought' }).click();
+	await expect(page.getByTestId('test-thought')).toContainText('Rehearsal: no model was called.');
+	await expect(page.getByTestId('test-thought')).toContainText('Claude Haiku 5.5');
+	const latest = page.getByTestId('usage-record').first();
+	await expect(latest.getByTestId('usage-outcome')).toHaveText('answered');
+	await expect(latest).toContainText('anthropic/claude-haiku-5.5');
+	await expect(page.getByTestId('usage-by-model')).toContainText('anthropic/claude-haiku-5.5');
+	await expect(page.getByTestId('spent-today')).toContainText('of $2.50 daily budget');
+
+	// A budget of zero pauses this agent's thinking: the next thought is refused, and recorded.
+	await page.getByLabel('Daily budget (USD)').fill('0');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toContainText('stops thinking at $0.00 a day');
+	await page.getByRole('button', { name: 'Send a test thought' }).click();
+	await expect(page.getByRole('alert')).toContainText("This agent's daily model budget is used.");
+	const refused = page.getByTestId('usage-record').first();
+	await expect(refused.getByTestId('usage-outcome')).toHaveText('refused');
+	await expect(refused).toContainText("This agent's daily model budget is used.");
+
+	// The other agent is untouched, and the overview catches up within seconds.
+	await page.getByRole('link', { name: "All agents' thinking" }).click();
+	await expect(page).toHaveURL(/\/app\/settings\/thinking$/);
+	await expect(async () => {
+		await page.goto('/app/settings/thinking');
+		await expect(page.getByTestId(`thinking-agent-${scout}`)).toContainText('of $0.00');
+		await expect(page.getByTestId(`thinking-agent-${scout}`)).not.toContainText('$0.00 of $0.00');
+	}).toPass({ timeout: 15_000 });
+	await expect(page.getByTestId(`thinking-agent-${atlas}`)).toContainText('$0.00 of $1.00');
+	await expect(page.getByTestId('usage-by-model')).toContainText('anthropic/claude-haiku-5.5');
+});
+
+test("the thinking API reads and changes one agent's settings, its usage, and the overview", async ({
+	page
+}) => {
+	await signInFresh(page);
+	const api = page.request;
+	const handle = await birth(page, 'Scout');
+
+	const settings = await api.get(`/api/thinking/agents/${handle}/settings`);
+	expect(settings.status()).toBe(200);
+	const body = await settings.json();
+	expect(body).toMatchObject({
+		agent: handle,
+		settings: { version: 0, dailyBudgetMicroUsd: 1_000_000, routes: [] },
+		keyConnected: false,
+		rehearsal: true,
+		canChange: true,
+		pricedOn: expect.any(String)
+	});
+	expect(body.routes.map((route: { task: string }) => route.task)).toEqual([
+		'reply',
+		'plan',
+		'summarise',
+		'classify',
+		'reason'
+	]);
+
+	const saved = await api.put(`/api/thinking/agents/${handle}/settings`, {
+		data: {
+			dailyBudgetMicroUsd: 3_000_000,
+			routes: [{ task: 'plan', models: ['anthropic/claude-opus-5.5'] }]
+		}
+	});
+	expect(saved.status()).toBe(200);
+	expect((await saved.json()).settings).toMatchObject({
+		version: 1,
+		dailyBudgetMicroUsd: 3_000_000,
+		routes: [{ task: 'plan', models: ['anthropic/claude-opus-5.5'] }]
+	});
+
+	const usage = await api.get(`/api/thinking/agents/${handle}/usage?days=7`);
+	expect(usage.status()).toBe(200);
+	expect(await usage.json()).toMatchObject({
+		days: 7,
+		budget: { dailyMicroUsd: 3_000_000, spentTodayMicroUsd: 0 },
+		totals: { today: { calls: 0 } },
+		byDay: expect.any(Array),
+		recent: []
+	});
+
+	// The new budget reaches the overview within seconds.
+	await expect
+		.poll(
+			async () => {
+				const overview = await (await api.get('/api/thinking/usage?days=7')).json();
+				return overview.agents;
+			},
+			{ timeout: 15_000 }
+		)
+		.toEqual([expect.objectContaining({ handle, dailyBudgetMicroUsd: 3_000_000, calls: 0 })]);
+	expect(await (await api.get('/api/thinking/usage')).json()).toMatchObject({
+		days: 7,
+		budget: { dailyMicroUsd: 3_000_000, spentTodayMicroUsd: 0 },
+		byDay: expect.any(Array),
+		byModel: []
+	});
+
+	const refusals: [Promise<import('@playwright/test').APIResponse>, number, string][] = [
+		[
+			api.put(`/api/thinking/agents/${handle}/settings`, {
+				data: { dailyBudgetMicroUsd: 1, routes: [{ task: 'reply', models: ['who/knows'] }] }
+			}),
+			400,
+			'invalid_settings'
+		],
+		[
+			api.put(`/api/thinking/agents/${handle}/settings`, {
+				data: { dailyBudgetMicroUsd: 1, routes: [], organizationId: 'someone-else' }
+			}),
+			400,
+			'invalid_request'
+		],
+		[
+			// The organisation-wide settings shape is gone: an agent's settings have no `agents`.
+			api.put(`/api/thinking/agents/${handle}/settings`, {
+				data: { dailyBudgetMicroUsd: 1, routes: [], agents: [] }
+			}),
+			400,
+			'invalid_request'
+		],
+		[
+			api.put(`/api/thinking/agents/${handle}/settings`, {
+				headers: { 'content-type': 'application/xml' },
+				data: '<settings/>'
+			}),
+			415,
+			'unsupported_media_type'
+		],
+		[api.get('/api/thinking/agents/nobody-here/settings'), 404, 'not_found'],
+		[api.get('/api/thinking/agents/nobody-here/usage'), 404, 'not_found'],
+		[api.get(`/api/thinking/agents/${handle}/usage?days=lots`), 400, 'invalid_request'],
+		[api.get('/api/thinking/usage?days=lots'), 400, 'invalid_request']
+	];
+	for (const [pending, status, code] of refusals) {
+		const response = await pending;
+		expect(response.status(), code).toBe(status);
+		expect((await response.json()).error.code).toBe(code);
+	}
+});
+
+test("another organisation's agent is not found", async ({ browser }) => {
+	const ownerA = await browser.newPage();
+	await signInFresh(ownerA);
+	const handle = await birth(ownerA, 'Private');
+
+	const ownerB = await browser.newPage();
+	await signInFresh(ownerB);
+	expect((await ownerB.request.get(`/api/thinking/agents/${handle}/settings`)).status()).toBe(404);
+	expect((await ownerB.goto(`/app/agents/${handle}/thinking`))?.status()).toBe(404);
+});

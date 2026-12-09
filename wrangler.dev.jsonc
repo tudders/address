@@ -31,6 +31,16 @@
 				"name": "PLACE_HOME",
 				"class_name": "PlaceHome",
 				"script_name": "address-auth-runtime"
+			},
+			{
+				"name": "THINKING_LEDGER",
+				"class_name": "ThinkingLedger",
+				"script_name": "address-auth-runtime"
+			},
+			{
+				"name": "THINKING_ROLLUP",
+				"class_name": "ThinkingRollup",
+				"script_name": "address-auth-runtime"
 			}
 		]
 	}

@@ -7,4 +7,13 @@
 
 <svelte:head><title>{data.listing.name} · Agents</title></svelte:head>
 
-<AgentHomeView listing={data.listing} profile={data.profile} trail={data.trail} />
+<AgentHomeView
+	listing={data.listing}
+	profile={data.profile}
+	messages={data.messages}
+	inbox={data.inbox}
+	hook={data.hook}
+	hookUrl={data.hookUrl}
+	emailAddress={data.emailAddress}
+	trail={data.trail}
+/>

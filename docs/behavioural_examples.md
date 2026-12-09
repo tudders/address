@@ -29,3 +29,7 @@ My agent can be an independant, non-vendor source of 'me'. Open AI can store stu
 This world hosts things.
 
 I can find out about other people, by my agent asking their agent. What are all the connections we might want - dating? The grape-vine...
+
+I can run a business, by birthing agents, giving them a role, tools, groups, headless slack/forums, 3rd party logins.
+
+I have infrastructure, that can handle 10M users and 150M agents.

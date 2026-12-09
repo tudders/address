@@ -17,8 +17,13 @@ export const handleRules = {
 		'3–32 lowercase letters, digits, or single hyphens, starting with a letter and not ending in a hyphen.'
 } as const;
 
-/** Addresses the platform itself speaks for. Claimable by no one. */
+/**
+ * Addresses the platform itself speaks for. Claimable by no one. `postmaster` and `abuse` are the
+ * mailboxes every mail domain is expected to answer (RFC 2142), and agents receive mail as
+ * `<handle>@<agent domain>`.
+ */
 const reservedHandles = new Set([
+	'abuse',
 	'address',
 	'admin',
 	'agent',
@@ -27,6 +32,7 @@ const reservedHandles = new Set([
 	'genesis',
 	'owner',
 	'platform',
+	'postmaster',
 	'root',
 	'support',
 	'system'

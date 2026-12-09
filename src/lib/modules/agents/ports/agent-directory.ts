@@ -33,6 +33,12 @@ export interface AgentDirectory {
 	/** Null when the handle does not exist or belongs to another organisation. */
 	findInOrganisation(organizationId: string, handle: Handle): Promise<AgentListing | null>;
 	/**
+	 * Any organisation's agent, by its global handle. Only for deliveries addressed to the agent
+	 * itself (its email address, its webhook), never for a reader: what it returns is not the
+	 * caller's to see.
+	 */
+	findByHandle(handle: Handle): Promise<AgentListing | null>;
+	/**
 	 * Brings the listing's copy of the profile up to `version`. Idempotent and order-proof: a
 	 * projection older than the one already applied changes nothing, so redelivery and reordering
 	 * are both safe.

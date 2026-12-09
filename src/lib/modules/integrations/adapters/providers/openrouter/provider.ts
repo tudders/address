@@ -1,10 +1,25 @@
 import { toOpenRouterCredentials } from './auth';
-import { OpenRouterClient } from './client';
+import { gatewayRoute, OpenRouterClient, type GatewayExtras, type OpenRouterRole } from './client';
 import { manifest } from './manifest';
-import { toGenerationResult, toIntegrationFailure } from './mapper';
-import type { IntegrationProvider } from '../../../ports/integration-provider';
+import { toConversationResult, toGenerationResult, toIntegrationFailure } from './mapper';
+import type { AppSettingReader, IntegrationProvider } from '../../../ports/integration-provider';
 
-export function createProvider(): IntegrationProvider {
+type ConverseInput = {
+	model: string;
+	messages: readonly { role: OpenRouterRole; content: string }[];
+	maxTokens?: number;
+	trace?: { agent?: string; task?: string; cause?: string };
+	price?: { inputUsdPerToken?: number; outputUsdPerToken?: number };
+};
+
+/**
+ * `settings` is the app's configuration (never a tenant's): it decides whether calls go through
+ * Cloudflare AI Gateway (`CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN`) or straight to
+ * OpenRouter.
+ */
+export function createProvider(settings: AppSettingReader = () => undefined): IntegrationProvider {
+	const route = gatewayRoute(settings);
+
 	return {
 		manifest,
 		async testConnection(context) {
@@ -24,13 +39,46 @@ export function createProvider(): IntegrationProvider {
 				};
 				try {
 					const { apiKey } = toOpenRouterCredentials(context.credentials);
-					const client = new OpenRouterClient(apiKey, context.signal);
-					const dto = await client.chatComplete({
-						model,
-						messages: [{ role: 'user', content: prompt }],
-						max_tokens: maxTokens
-					});
+					const client = new OpenRouterClient(apiKey, context.signal, route);
+					const dto = await client.chatComplete(
+						{
+							model,
+							messages: [{ role: 'user', content: prompt }],
+							max_tokens: maxTokens
+						},
+						{ metadata: { org: context.organizationId } }
+					);
 					return { ok: true, value: toGenerationResult(dto) };
+				} catch (error) {
+					return { ok: false, error: toIntegrationFailure(error) };
+				}
+			},
+			'chat.converse': async (context, input) => {
+				const { model, messages, maxTokens, trace, price } = input as ConverseInput;
+				const extras: GatewayExtras = {
+					metadata: {
+						org: context.organizationId,
+						...(trace?.agent ? { agent: trace.agent } : {}),
+						...(trace?.task ? { task: trace.task } : {}),
+						...(trace?.cause ? { cause: trace.cause } : {})
+					},
+					...(price?.inputUsdPerToken !== undefined && price.outputUsdPerToken !== undefined
+						? {
+								customCost: {
+									perTokenIn: price.inputUsdPerToken,
+									perTokenOut: price.outputUsdPerToken
+								}
+							}
+						: {})
+				};
+				try {
+					const { apiKey } = toOpenRouterCredentials(context.credentials);
+					const client = new OpenRouterClient(apiKey, context.signal, route);
+					const dto = await client.chatComplete(
+						{ model, messages, max_tokens: maxTokens, usage: { include: true } },
+						extras
+					);
+					return { ok: true, value: toConversationResult(dto) };
 				} catch (error) {
 					return { ok: false, error: toIntegrationFailure(error) };
 				}

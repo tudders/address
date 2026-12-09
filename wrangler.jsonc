@@ -4,7 +4,18 @@
 	"compatibility_date": "2026-07-10",
 	"compatibility_flags": ["nodejs_compat"],
 	"main": "worker.js",
-	"vars": { "APP_ENV": "production" },
+	// AI_GATEWAY_ID and CF_ACCOUNT_ID route model calls through Cloudflare AI Gateway once set (with
+	// the AI_GATEWAY_TOKEN secret); empty means straight to OpenRouter. Neither is a secret. See
+	// docs/howto/cloudflare.md, "AI Gateway". MAIL_FROM sends app mail (sign-in codes, invitations)
+	// from the main domain; agents receive at `<handle>@AGENT_EMAIL_DOMAIN`, a subdomain routed to
+	// this Worker by an Email Routing catch-all.
+	"vars": {
+		"APP_ENV": "production",
+		"AI_GATEWAY_ID": "",
+		"CF_ACCOUNT_ID": "",
+		"MAIL_FROM": "no-reply@i-me.live",
+		"AGENT_EMAIL_DOMAIN": "agents.i-me.live"
+	},
 	// Deliberately no `placement`. Smart Placement would move the Worker next to the D1 primary in
 	// WNAM and away from the users — which is the wrong direction for a global app, and actively
 	// defeats read replication: the database already has `read_replication.mode: auto`, so a replica
@@ -30,13 +41,17 @@
 		"bindings": [
 			{ "name": "AUTH_RATE_LIMITER", "class_name": "AuthRateLimiter" },
 			{ "name": "AGENT_HOME", "class_name": "AgentHome" },
-			{ "name": "PLACE_HOME", "class_name": "PlaceHome" }
+			{ "name": "PLACE_HOME", "class_name": "PlaceHome" },
+			{ "name": "THINKING_LEDGER", "class_name": "ThinkingLedger" },
+			{ "name": "THINKING_ROLLUP", "class_name": "ThinkingRollup" }
 		]
 	},
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["AuthRateLimiter"] },
 		{ "tag": "v2", "new_sqlite_classes": ["AgentHome"] },
-		{ "tag": "v3", "new_sqlite_classes": ["PlaceHome"] }
+		{ "tag": "v3", "new_sqlite_classes": ["PlaceHome"] },
+		{ "tag": "v4", "new_sqlite_classes": ["ThinkingLedger"] },
+		{ "tag": "v5", "new_sqlite_classes": ["ThinkingRollup"] }
 	],
 
 	"observability": {

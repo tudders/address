@@ -1,21 +1,38 @@
 import { DurableObject } from 'cloudflare:workers';
 
-import type { HomeAmendment, HomeBirth } from '../../ports/agent-homes';
+import type { InboxQuery } from '../../domain/item';
+import type { TurnOutcome } from '../../domain/message';
+import type { HomeAmendment, HomeArrival, HomeBirth, HomePost } from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
+import type { Interpreter } from '../../ports/interpreter';
+import type { Turns } from '../../ports/turns';
 import { createAgentDirectory } from '../d1/agent-directory';
+import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
+import { deliverOutbox } from './deliver-outbox';
 
 // One agent's private home (ADR 0004). Its SQLite database is the source of truth for everything
 // that happens to and by the agent. The object is single-threaded, so receipts are ordered without
 // locks, and it costs nothing while idle.
 //
 // The SQL lives in `AgentStore` so it runs and is tested without the Workers runtime. This class is
-// the RPC surface plus the one thing only a Durable Object can do: deliver the outbox to the
-// directory on an alarm. The alarm is retried with backoff by the platform, re-armed on the next
-// wake if it ever gives up, and nothing is removed from the outbox until the directory accepts it.
+// the RPC surface plus the one thing only a Durable Object can do: deliver the outbox on an alarm —
+// profile changes to the directory, and stored messages to `Turns` to be answered. The alarm is
+// retried with backoff by the platform, re-armed on the next wake if it ever gives up, and nothing
+// is removed from the outbox until it has been handed on.
 export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
+	/**
+	 * Where messages go to be answered. Stage 2 answers "received" at once. Step 4 swaps this for a
+	 * Queue producer whose consumer settles through `settle` below; nothing else changes.
+	 */
+	private readonly turns: Turns = placeholderTurns;
+	/**
+	 * The interpret seam (`ports/interpreter.ts`). Null: nothing extracts meaning yet, and arrivals
+	 * wait past the watermark for free. Plugging one in also arms the alarm on every arrival.
+	 */
+	private readonly interpreter: Interpreter | null = null;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -50,15 +67,55 @@ export class AgentHome extends DurableObject<Env> {
 		return this.store.trail(cursor, limit);
 	}
 
-	/** Delivers pending projections in order. A failure throws, and the platform retries the alarm. */
+	/** Stores the message and returns at once. The answer arrives through the outbox alarm. */
+	async post(post: HomePost) {
+		const posted = await this.store.post(post);
+		if (posted && posted !== 'conflict') await this.armDelivery();
+		return posted;
+	}
+
+	async messages(after: string | null, limit: number) {
+		return this.store.messages(after, limit);
+	}
+
+	/** Stores an email, webhook, or voice item and returns at once. Nothing thinks about it here. */
+	async arrive(arrival: HomeArrival) {
+		const arrived = this.store.arrive(arrival);
+		if (arrived && !arrived.duplicate && this.interpreter) await this.armDelivery();
+		return arrived;
+	}
+
+	async inbox(query: InboxQuery) {
+		return this.store.inbox(query);
+	}
+
+	async item(itemId: string) {
+		return this.store.item(itemId);
+	}
+
+	async hookSecret() {
+		return this.store.hookSecret();
+	}
+
+	async rotateHookSecret(change: { actor: string; at: Date }) {
+		return this.store.rotateHookSecret(change);
+	}
+
+	/**
+	 * How a turn that was answered elsewhere comes home (step 4's Queue consumer). Idempotent: a
+	 * message settles once, and a repeat changes nothing.
+	 */
+	async settle(messageId: string, outcome: TurnOutcome) {
+		return this.store.settle(messageId, outcome, new Date());
+	}
+
+	/** Delivers the outbox in order. A failure throws, and the platform retries the alarm. */
 	async alarm(): Promise<void> {
-		for (;;) {
-			const batch = this.store.pending();
-			if (batch.length === 0) return;
-			for (const item of batch) {
-				await this.directory.project(item.projection);
-				this.store.delivered(item.id);
-			}
-		}
+		await deliverOutbox(this.store, {
+			directory: this.directory,
+			turns: this.turns,
+			interpreter: this.interpreter,
+			now: () => new Date()
+		});
 	}
 }
