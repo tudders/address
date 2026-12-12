@@ -1,0 +1,118 @@
+# Agents — recall stage end-to-end proof
+
+The proof has three parts, because no single one can show all of it:
+
+1. **Scale** is proved by the spike, not by E2E: a browser cannot seed a million items, and E2E's
+   preview objects are small. The spike stays in the tree and is re-run when the schema changes.
+2. **Behaviour** is proved by store tests on a 1,000-item fixture and by E2E journeys on preview,
+   with the fake model scripted to issue the recall tools.
+3. **Quality** is proved by the recall evaluation set with a real model on Sam's key, because a fake
+   model cannot show that extraction is right.
+
+All E2E suites run against `bun run preview:e2e` (`wrangler.local.jsonc`, `APP_ENV=test`,
+`DEV_OTP=111111`), where the turns Queue, the new `address-extract` Queue, and their consumers run
+locally, and an agent with no key gets the fake model. The fake model gains a scripted extractor:
+given an item it returns the claims the fixture says that item holds, so E2E tests the pipeline, not
+the extractor.
+
+Turns and extraction are asynchronous. A test polls for the reply or for `extracted_through`, never
+a fixed sleep. To prove nothing was extracted, a test sends a chat message afterwards as a fence and
+waits for its extraction.
+
+## Scale: the spike
+
+| Run                                                                                  | Proves                                                                                                             |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `bunx vitest run src/lib/spikes/recall` (10,000 and 100,000 items)                   | Both questions answered; all tiers name the same forum; claim steps under 500 rows; tier 1 under 10 rows           |
+| `RECALL_SPIKE_LARGE=1 RECALL_SPIKE_SIZES=10000,100000,1000000 …` (about 2.2 minutes) | The same at 1,000,000 items; claim-step growth exponent below 0.2; naive growth above 0.8                          |
+| `--reporter=json --outputFile=<file>`                                                | Writes each size's `meta.recall`: every step's rows read, plan, and time, the write costs, the model cost per item |
+
+The measured tables in [`plan.md`](plan.md) come from the 1,000,000-item run. The spike is not
+production code: a change to the production schema that moves a measured figure must be mirrored in
+the spike and the table re-run.
+
+## Behaviour: store tests
+
+On the fixture home (the spike's generator at 1,000 items, loaded through the real `AgentStore` on
+Node's SQLite, as the store tests do today):
+
+| Test                                                                                                  | Proves                                                                                       |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `recall-store.test.ts`: acceptance question 1 through the recall methods                              | Headline 1, including every distractor                                                       |
+| `recall-store.test.ts`: tiers 1, 2 and 3 (the interim scan) for the same challenge                    | Headline 2; tiers agree                                                                      |
+| `recall-store.test.ts`: a moved due date, a dropped course, history on request, an owner correction   | Validity and change                                                                          |
+| `recall-store.test.ts`: `resolve` for a code, a name, an ambiguous name; no merge                     | Entity resolution                                                                            |
+| `recall-store.test.ts`: a hop past the cap returns `truncated`; no mention row for owner or agent     | Hubs                                                                                         |
+| `recall-store.test.ts`: `recordExtraction` twice at one version; again at a new version               | Idempotent write-back; re-extraction supersedes                                              |
+| `recall-store.test.ts`: a claim whose span is not in its source                                       | Dropped, counted                                                                             |
+| `home-migration.test.ts`: a home at the previous migration with entities, items, actions              | Migration R: `entity` rebuilt with every key and label; new tables empty; nothing else moved |
+| `rows-per-turn.test.ts`: extraction of a message, an action's item, a thread read, a supersession     | Recall rows per unit, replayed in workerd, against the budget; turn rows unchanged (31, 40)  |
+| `extract.test.ts` (composition): a batch, a redelivered batch, a model failure, a zero budget, no key | At-least-once with idempotent write-back; nothing extracted without a key or budget          |
+| `turns.test.ts`: a turn with recall tool calls, the call limit, a tainted turn calling recall         | Read-only tools are not actions; the loop is bounded                                         |
+
+## Journey: the acceptance questions in chat
+
+New `tests/e2e/agent-recall.e2e.ts`. A helper loads the 1,000-item fixture into a new agent's home
+through a test-only home RPC (preview only, refused in production), then waits for extraction to
+reach the end.
+
+1. Sign in, birth an agent, load the fixture.
+2. Ask in chat: "Which courses was I enrolled in, which of those had an assessment in July that was
+   submitted 3 days late, where the late penalty is being challenged because of something read on
+   one of the forums: which forum?"
+3. The scripted model issues the designed tool sequence.
+4. The reply names COMP2041, Assignment 2, and the COMP2041 assignments forum, and links the
+   challenge item and the read pointer.
+5. The item view of the challenge shows its `cites` edge to the read pointer and the forum.
+6. The `recall` meter line on preview for the turn shows the tool calls and their rows read.
+
+## Journey: the owner wrote the challenge (tier 2)
+
+Load the fixture with the challenge as the owner's own mail (no `cites`). Ask "Which forum was my
+Assignment 2 challenge about?" The reply names the same forum, through `reads(...)`, and the meter
+shows no place opened.
+
+## Journey: never seen (tier 3, interim)
+
+Load the fixture without the read pointer. Ask the same. The reply names the same forum, and the
+meter shows exactly three places opened (the course's forums), never more.
+
+## Journey: extraction lag
+
+Pause the extract consumer (a preview-only switch). Send a mail that challenges a penalty. Ask about
+challenges. The reply says the newest mail is not yet processed and gives "indexed through" a time.
+Resume; ask again; the claim is found.
+
+## Journey: privacy switches
+
+With `content` extraction off (the default), a stranger's mail arrives; after the fence, it has no
+extraction record. Turn it on for mail; the next stranger's mail is extracted and its claims show
+trust `content`. Remove the agent's key; nothing more is extracted, and the watermark stays.
+
+## Journey: read a thread
+
+The agent is asked to read a thread in a forum. A read pointer appears in the item view of the turn
+with the thread's address and version, and no post text is stored in the home.
+
+## Quality: the recall evaluation set
+
+`tests/fixtures/recall/` holds about 200 sources (mail, chat, LMS notices, forum threads) and 50
+questions with their known answers and cited spans, including both acceptance questions and the
+lag, supersession, ambiguity, and injection cases. A scorer reports claim precision and recall per
+predicate, questions answered correctly, and citations that point at the right span. It runs against
+a real model on Sam's key, by hand, for every extractor or prompt change, and its result is recorded
+in `plan.md`'s measurements table. It is not part of CI: it costs money and depends on a provider.
+
+## Manual browser check
+
+On preview: ask the headline question; open the cited challenge item and the read pointer from the
+reply; confirm the trail shows the turn and its tool calls; turn `content` extraction on and off in
+settings; confirm the console has no errors from the app.
+
+## Not covered by E2E
+
+- Scale. The spike covers it; preview homes are small.
+- Extraction quality with a real model. The evaluation set covers it.
+- Tier 3 on ADR 0009's shared index, which does not exist yet.
+- Backlog extraction of a large existing home. Unit tests cover newest-first order and the budget
+  stop; production has one agent.
