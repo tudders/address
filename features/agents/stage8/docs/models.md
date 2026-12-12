@@ -3,8 +3,12 @@
 Global model: [`docs/project/model.md`](../../../../docs/project/model.md). **No change to what is
 stored.** Stage 8 adds things that live only in memory or on the wire: a **live socket** (a viewer's
 open connection to an agent's home), **frames** pushed on it, **token previews** of a reply being
-written, and **cursors** that name their agent. The home gets no migration. The ledger and rollup do
-not change. Everything is built on stage 7's model (turn roots, `Message.answering`, issued hooks).
+written, and **cursors** that name their agent. The home gets no migration: it stays at home
+migration 10 (the scan fixes), and the next one, 11, is the recall stage's (R1). The ledger and
+rollup do not change. Everything is built on stage 7 **as built** (commit `c187e92`; turn roots,
+`Message.answering`, `ListedHook`) and on the scan fixes (commit `9ebd55f`,
+[`scan-budget.md`](../../../../docs/architecture/scan-budget.md)). Reconciled with both on
+2026-12-12 ([`plan.md`](plan.md), "Reconciled 2026-12-12").
 
 ## Entities
 
@@ -23,6 +27,12 @@ Coordination: unchanged. The home is single-threaded. A write commits inside `tr
 then appends its changed values to an in-memory publish queue. The entry point that ran it then
 sends the queue and empties it. `stream` and `dropViewer` read only memory. No receipt is written
 for anything in this stage: frames, sockets, and previews are not events the trail records.
+
+Scale rule 1 and the scan guard: every home read this stage adds (`latest`, the strict `messages`
+check, `opening`, the upgrade's catch-up) reads a number of rows that does not grow with history,
+reuses a statement the guard already measures, and is added to the guard's inventory
+(`src/lib/composition/scan-guard.test.ts`, `homeOps`) in all three measured histories. See
+"Rows per statement".
 
 ## Receipts
 
@@ -72,7 +82,7 @@ export type LiveFrame =
 			readonly cursor: string;
 			/** When this socket's lease ends (ISO). */
 			readonly lease: string;
-			/** False: more than `catchUpMax` changed since `after`; page GET /messages?after=. */
+			/** False: more than `catchUpMax` changed since `after`; reload from GET /messages/latest. */
 			readonly catchUp: boolean;
 	  }
 	| {
@@ -84,7 +94,14 @@ export type LiveFrame =
 	| {
 			/** A preview of the agent's reply to `causeId`, still being written. */
 			readonly type: 'token';
+			/** The turn root's id: a chat message, or a mail or delivery that is not in the feed. */
 			readonly causeId: string;
+			/**
+			 * What the reply will carry as `Message.answering`: null for a chat root, else the mail's
+			 * subject or the hook's `givenTo`. On every token frame, so a client that joins mid-turn
+			 * can head the preview ("Answering your email …") before the reply exists.
+			 */
+			readonly answering: MessageAnswering | null;
 			/** 1-based; a higher attempt replaces the preview. */
 			readonly attempt: number;
 			/** 0-based, per attempt. */
@@ -92,9 +109,9 @@ export type LiveFrame =
 			readonly text: string;
 	  }
 	| {
-			/** An approval created or resolved: the item shape of GET /api/agents/<id>/approvals. */
+			/** An approval created or changed: the item shape of GET /api/agents/<id>/approvals. */
 			readonly type: 'approval';
-			readonly approval: ApprovalEntry;
+			readonly approval: ApprovalView;
 	  }
 	| {
 			/** Sent just before the server closes the socket with a 4xxx code. */
@@ -115,8 +132,11 @@ export type LiveCloseReason =
 
 **Differences from Q4** (`docs/neon/questions.md`):
 
-- `token` is keyed by `causeId` and carries an `attempt` (plan, decision 4).
-- `approval` is new. It is Neon §4.2 item 3, and stage 6's "polled, not pushed".
+- `token` is keyed by `causeId` and carries an `attempt` (plan, decision 4), and `answering` (the
+  preview's header; stage 7's `MessageAnswering`, already on every wire `Message`).
+- `approval` is new. It is Neon §4.2 item 3, and stage 6's "polled, not pushed". Its
+  `action.initiator` is `user:<id>`, `person:<email>`, or `hook:<hookId>` (stage 7); the client
+  labels all three as the approvals list does (plan, decision 18).
 - Q4's `error` frame is named `closing`, and is always followed by a close with the matching code.
 - `notification` stays reserved and unbuilt.
 
@@ -177,8 +197,8 @@ messages(organizationId, after: string | null, limit: number):
 latest(organizationId, before: string | null, limit: number):
 	{ items: Message[]; older: string | null; head: string } | 'invalid_cursor' | HomeRefusal;
 
-/** Every first read of the agent page, in one event. */
-opening(organizationId, options: { canManage: boolean }): AgentOpening | HomeRefusal;
+/** Every first read of the agent page, in one event. The same for every member. */
+opening(organizationId): AgentOpening | HomeRefusal;
 ```
 
 ```ts
@@ -186,14 +206,30 @@ opening(organizationId, options: { canManage: boolean }): AgentOpening | HomeRef
 export interface AgentOpening {
 	readonly profile: AgentProfile;
 	readonly chat: { items: readonly Message[]; older: string | null; head: string }; // latest 50
-	readonly approvals: readonly ApprovalEntry[]; // pending, newest first, first page
-	readonly inbox: Page<InboxEntry>; // newest 25
-	readonly addresses: readonly IssuedAddress[]; // first page
-	readonly hooks: readonly (IssuedHook & { turnsToday: number; lastDeliveryAt: Date | null })[]; // stage 7; [] unless canManage
-	readonly legacyHook: { createdAt: Date; revokedAt: Date | null } | null; // stage 7; null unless canManage
-	readonly trail: readonly Receipt[]; // newest page
+	readonly approvals: Page<ApprovalView>; // pending, newest first, first page
+	readonly inbox: Page<InboxEntry>; // newest 25, unfiltered
+	readonly addresses: Page<IssuedAddress>; // first page
+	readonly hooks: Page<ListedHook>; // stage 7 as built: first page, newest first, revoked and `legacy` included
+	readonly trail: Page<Receipt>; // newest page
 }
 ```
+
+Each slice is the page its own API route answers, `next` included, so a section pages on from it
+with the route it already uses.
+
+- **No `canManage`.** Every member sees every slice, as on stage 7's page (stage 7 E2E "Members
+  see, admins change"). The page still computes `canManage` itself (`mayChangeAgents`), to show or
+  hide the controls.
+- **`hooks` is `Page<ListedHook>` for every member.** `ListedHook` (`ports/agent-homes.ts`) is
+  `IssuedHook` plus `turnsToday` and `lastDeliveryAt`, and has no secret. The page maps it through
+  `hookView` for the URL, as today.
+- **No `legacyHook`.** `LegacyHook` carries the legacy `secret` and never leaves the home through
+  `opening`, a frame, or any type the page loads. The legacy hook is already in `hooks` as id
+  `legacy`, and an admin's "Show secret" still reads `GET /api/agents/<id>/hook` on demand (stage 7,
+  `agent: manage`).
+- **The inbox slice is the unfiltered newest page,** so it is never the scan fixes' "empty with a
+  cursor" page. Filtered and searched pages stay the inbox section's own API calls, which keep
+  "Nothing matches among the newest items" and its Older button.
 
 The upgrade, on `AgentHome`:
 
@@ -248,23 +284,48 @@ webSocketError(ws, error): void; // logged
 // agents/ports/turn-homes.ts
 export interface StreamChunk {
 	readonly causeId: string; // the turn root's id
+	readonly answering: MessageAnswering | null; // from TurnContext.answering, unchanged
 	readonly attempt: number;
 	readonly seq: number;
 	readonly text: string; // ≤ liveRules.tokenTextMax
 }
 
 export interface TurnHomes {
-	…stage 7;
+	…stage 7 (turnContext, actionContext, propose, complete, settle);
 	stream(agentId: string, chunk: StreamChunk): Promise<{ watching: number }>;
 }
+```
 
+```ts
+// agents/domain/turn.ts (where TurnContext lives as built)
 export interface TurnContext {
-	…stage 7;
-	/** The home had an open socket when the context was read. In memory; no row. */
+	readonly agent: TurnAgent; // stage 7
+	readonly message: {
+		readonly id: string;
+		/** `user:<id>`, `person:<email>`, or `hook:<hookId>`. */
+		readonly author: string;
+		readonly receiptId: string;
+		readonly trust: Trust;
+		readonly channel: TurnChannel; // 'chat' | 'email' | 'webhook'
+		/** New: the root's `received_at`, for `firstTokenMs`. Already on the row the home read. */
+		readonly receivedAt: Date;
+	};
+	readonly initiator: Initiator; // member, address (`person:`), or hook (with `revoked`)
+	readonly parts: readonly TurnPart[];
+	readonly tainted: boolean;
+	readonly action: Action | null;
+	readonly meter: HomeMeter;
+	/** New: what the reply will carry as `answering` (`answeringOf(root)`); null for chat. */
+	readonly answering: MessageAnswering | null;
+	/** New: the home had an open socket when the context was read. In memory; no row. */
 	readonly live: boolean;
 }
 ```
 
+`AgentStore.turnContext` fills `receivedAt` from the root row it already reads (`turnRoot`), and
+`answering` with the same `answeringOf` that `insertReply` uses: the mail's subject from that row,
+or the hook's `givenTo` from the hook row `initiatorFor` already reads (read it once and use it for
+both). **0 rows written, 0 rows read more** (`turnContext (webhook)` stays 4 in the guard).
 `AgentHome.turnContext` adds `live: this.ctx.getWebSockets().length > 0` to the store's answer.
 `AgentStore` knows nothing of sockets.
 
@@ -274,29 +335,47 @@ export interface TurnContext {
 // agent-store.ts
 export interface Published {
 	readonly messages: readonly Message[]; // in feed order
-	readonly approvals: readonly ApprovalEntry[];
+	readonly approvals: readonly ApprovalView[];
 }
 /** What committed since the last call, oldest first; empties the queue. */
 takePublished(): Published;
 ```
 
+**The rule: a write publishes each item row it gave a new `seq`, and each approval it created or
+changed. Nothing else.** The store decides from the rows it wrote (it holds `row.channel` and the
+new `seq`), never from the returned value: `Settled.message` for an arrival root is that arrival as
+a `Message`, and `Message` has no `channel`. An arrival root never has a `seq`, so it is never
+published; the reply to it always has one (`markSettled`'s `replySeq`), so it always is. The values
+are built from rows already in hand inside the transaction (`toMessage`, `toApproval` and the
+action row), with no extra read beyond one point read of the approval's view by id.
+
 The writes that append to the queue, after their `transactionSync` returns:
 
-| Write                                              | Appends                                                       |
-| -------------------------------------------------- | ------------------------------------------------------------- |
-| `post` (new message only; a retry appends nothing) | the message                                                   |
-| `markThinking` (when it moved a row)               | the message                                                   |
-| `settle`                                           | the root (if chat) at its new status, then the reply          |
-| `propose` → `awaiting_approval`                    | the root and the reply ("needs an admin…"), then the approval |
-| `propose` → refused                                | the root at `refused`                                         |
-| `complete`                                         | the root (if chat), then the reply                            |
-| `resolveApproval`                                  | the approval                                                  |
+| Write                                                           | Appends                                                                                                                         |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `post` (new message only; a retry appends nothing)              | the message                                                                                                                     |
+| `markThinking`, chat root (when it moved the row)               | the message                                                                                                                     |
+| `settle` answered                                               | the root (if chat) at its new status, then the reply                                                                            |
+| `settle` refused or failed, chat root                           | the root at its new status (no reply, as built)                                                                                 |
+| `settle` refused or failed, arrival root                        | the reply (the reason, `self`, `answering` set, caused by the refusal receipt)                                                  |
+| `propose` → `awaiting_approval`                                 | the root (if chat) and the reply ("needs an admin…"), then the approval                                                         |
+| `propose` → refused at the gate (`outside_scope`, …), chat root | the root at `refused`                                                                                                           |
+| `propose` → refused at the gate, arrival root                   | the reply (the reason, caused by the refusal receipt)                                                                           |
+| `complete`                                                      | the root (if chat and not already settled), then the reply; and the action's approval, if it has one (its `destination` is set) |
+| `resolveApproval`                                               | the approval                                                                                                                    |
+| `propose` → `ready`; any retry that finds its work already done | nothing                                                                                                                         |
+
+**Writes that publish nothing** (they give no row a `seq` and change no approval): `admit`,
+`arrive` (with `via` and its admission re-check), `receiveHook`, `issueHook`, `revokeHook`,
+`issueAddress`, `revokeAddress`, `amend`, `birth`, `markThinking` on an arrival root (1 row, no
+`seq`), the alarm's arrival pass (`handOnArrivals`, which since the scan fixes also moves the
+arrival watermark past chat rows without writing them), and the outbox deletes. A write added later
+(R1's `recordExtraction`, read pointers) publishes nothing by the same rule, with no change here.
 
 `AgentHome` ends every entry point that can write (each RPC above, and `alarm()`) with
 `publish()`. It takes the queue and sends each value as a frame to every socket whose attachment's
 `until` is in the future. It closes `4001` any socket whose lease has passed. An empty socket set
-still empties the queue, so the queue never grows. A stage 7 arrival root (mail, webhook) is not in
-the chat feed, so its own status moves publish nothing. Its reply does.
+still empties the queue, so the queue never grows.
 
 ### The relay (`composition/live-relay.ts`)
 
@@ -312,6 +391,8 @@ export function createLiveRelay(input: {
 	homes: Pick<TurnHomes, 'stream'>;
 	agentId: string;
 	causeId: string;
+	/** `TurnContext.answering`, copied onto every chunk. */
+	answering: MessageAnswering | null;
 	now: () => number;
 }): LiveRelay;
 ```
@@ -320,6 +401,12 @@ Rules: one `sayStream()` per attempt; a new attempt resets `seq` and the lexer. 
 sent when no call is in flight and `streamFlushMs` has passed since the last one. It stops for good
 when the budget is spent, a call throws (logged once), or `watching` comes back 0. The consumer makes
 one only when `context.live` is true, and calls `close()` before `settle` or `propose`.
+
+The relay is per **turn**, not per thought: the 16-call budget and the frame's `attempt` belong to
+the turn root (`causeId`). In stage 8 a turn has one thought, so the frame's `attempt` is `think()`'s.
+Recall's R2 makes a turn a bounded loop of thoughts; it will pass one relay to each step and number
+attempts across them. Stage 8 builds nothing for that, and keeps `attempt` meaning "a higher one
+replaces the preview" so R2 needs no wire change.
 
 ```ts
 // agents/domain/say-stream.ts
@@ -406,10 +493,13 @@ export interface FakeGatewayOptions {
 
 ```ts
 export interface InteractionPoint {
-	…stage 7;
+	…stage 9's fields, with stage 7's `channel: MeterChannel` ('chat' | 'email' | 'webhook') kept;
 	/** `stream` calls this turn made (0 when nobody watched). Counted as home requests. */
 	readonly liveCalls: number;
-	/** From the root's receivedAt to the first `stream` call; null if none. */
+	/**
+	 * From `TurnContext.message.receivedAt` (the home's stamp when the root was stored) to the
+	 * consumer's first `stream` call; null if none. Both are Cloudflare wall-clock times.
+	 */
 	readonly firstTokenMs: number | null;
 }
 
@@ -428,7 +518,10 @@ export interface LivePoint {
 // stream 'live': index1 agent id; blob1 'live'; blob2 outcome; doubles: resumeCode, gapMs, catchUp.
 ```
 
-No point carries a viewer id, a body, or a token.
+No point carries a viewer id, a body, or a token. When `liveCalls` joins `estimatePlatformCost`, it
+stays on the `interaction` point beside `channel`, so live cost splits by channel. `security`'s
+stage 7 gates (`blocked_outside_scope`, `arrival_refused`, `hook_cap`, `second_path`,
+`trust_not_upgraded`) are unchanged.
 
 ### Wire
 
@@ -465,39 +558,68 @@ Only `before` and `limit` are accepted (`400 invalid_request` otherwise). A bad 
 `GET /api/agents/<id>/messages?after=&limit=`: unchanged, except that a bad `after` is
 `400 invalid_cursor`. No `after` still starts from the beginning.
 
+Every wire `Message`, in a frame or a page, carries stage 7's `answering` (null for chat). Client
+fixtures in stage 8's tests include it.
+
 ## Queries
+
+Each new read is bounded by a `LIMIT` on an index walk or a point read, and reuses a statement the
+scan guard already measures (`scan-budget.md`, "Statement inventory"), so no new statement shape
+enters the inventory; the guard gains **operations**, listed under "Rows per statement".
 
 ### `latest`
 
 ```sql
--- page: item_locale_idx (locale, n), newest first
+-- page: the statement turnParts uses since scan fix 1 (agent-store.ts, item_locale_idx (locale, n))
 SELECT {itemColumns} FROM item
-WHERE locale = 'chat:owner' AND channel = 'chat' AND n < :before
+WHERE locale = :chatLocale AND channel = 'chat' AND n < :before
 ORDER BY n DESC LIMIT :limit + 1;
--- head, in the same call: the end of item_chat_seq_idx
-SELECT COALESCE(MAX(seq), 0) AS head FROM item WHERE channel = 'chat';
+-- head, in the same call: nextSeq's read of the end of item_chat_seq_idx, minus one
+SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item WHERE channel = 'chat';
+-- a history cursor's check: the inbox's read of the rowid's end
+SELECT COALESCE(MAX(n), 0) + 1 AS top FROM item;
 ```
 
-`:before` is `Number.MAX_SAFE_INTEGER` with no cursor. A history cursor's `n` must not be greater
-than `MAX(n)` (one read of the primary key's end), or it is `invalid_cursor`. Rows read:
-`limit + 1` + 2.
+`:chatLocale` is `chatLocale` (`'chat:owner'`). Every chat item has it, including stage 7's replies
+to mail and webhooks; arrivals have their thread's locale, so a mailbox full of mail is never walked
+(the guard's "mailbox" history proves it). `:before` is `Number.MAX_SAFE_INTEGER` with no cursor. A
+history cursor whose `n` is not below `top` is `invalid_cursor`. Rows read: `limit + 1` + 2, at every
+size.
 
 ### `messages` (strict)
 
 ```text
 read = readFeedCursor(after, tag)
 if !read.ok                                   → 'invalid_cursor'
-head = SELECT COALESCE(MAX(seq), 0) …         -- one read of the index's end
+head = nextSeq() - 1                          -- one read of the index's end
 if read.seq !== null and read.seq > head      → 'invalid_cursor'
 … then stage 9's range read of item_chat_seq_idx, unchanged
 ```
 
 ### `opening`
 
-One synchronous call, in this order: `profile`, `latest(null, 50)`, `approvals('pending', null,
-first page)`, `inbox({ limit: 25 })`, `addresses(null, first page)`, `hooks(null, first page)`
-(only with `canManage`), `legacyHook()` (only with `canManage`), and `trail(null, first page)`.
-These are each existing read, unchanged.
+`AgentStore.opening(now)`, one synchronous call, so the scan guard measures it as one operation, in
+this order: `profile`, `latest(null, 50)`, `approvals('pending', null, 50)`, `inbox({ limit: 25 })`
+(unfiltered), `addresses(null, 50)`, `hooks(null, 50, now)`, and `trail(null, 50)`. Each is an
+existing read, unchanged and already bounded in the guard. No `legacyHook()`.
+
+The largest slice is `hooks`: each listed hook reads up to its daily cap of its own items for
+`turnsToday` (`hookRules`, at most 100) and one more for `lastDeliveryAt`. That grows with hooks an
+admin issued (a tiny table, keyset-paged), not with history.
+
+A cold home pays its wake first, as stage 7's `profile` call does today: scan-budget offender 3 (a
+day of items on a busy agent), which stays by Sam's decision. `opening` adds nothing to it.
+
+### The upgrade's catch-up
+
+The same statements as `messages` from a cursor: `nextSeq` for the head, then
+`… WHERE channel = 'chat' AND seq > ? ORDER BY seq LIMIT catchUpMax + 1`. At most 52 rows read.
+
+**Far behind is not paged forward.** With more than `catchUpMax` changes since `after`, `ready`
+says `catchUp: false` and the client reloads from `latest` (the newest 50 and its `head`), then
+reconnects with `after=head`. Older messages come from "Load earlier messages". Paging
+`GET /messages?after=` forward from an old cursor would read everything since it, which grows with
+how long the viewer was away (scale rule 1).
 
 ### The upgrade (`AgentHome.fetch`)
 
@@ -511,8 +633,8 @@ mine = ctx.getWebSockets('viewer:' + id); while mine.length ≥ socketsPerViewer
 [client, server] = new WebSocketPair()
 ctx.acceptWebSocket(server, ['viewer:' + id])
 server.serializeAttachment({ v: 1, viewer, organizationId, until })
-head = MAX(seq)
-changes = read.seq === null ? [] : SELECT … WHERE seq > read.seq ORDER BY seq LIMIT catchUpMax + 1
+head = nextSeq() - 1
+changes = read.seq === null ? [] : SELECT … WHERE channel = 'chat' AND seq > read.seq ORDER BY seq LIMIT catchUpMax + 1
 send ready { cursor: head, lease: until, catchUp: changes.length ≤ catchUpMax }
 if catchUp: send each change as `message`
 return 101 { webSocket: client }
@@ -523,17 +645,28 @@ when its socket opens.
 
 ## Rows per statement
 
-None written. Every new path is a read or a socket operation:
+None written. Every new path is a read or a socket operation. Rows read are the expected values at
+the scan guard's histories (`scan-budget.md`, "Operations"), the same at 1k and 100k:
 
-| Statement or operation                          | Rows written | Rows read                                |
-| ----------------------------------------------- | ------------ | ---------------------------------------- |
-| `latest`, page of 50                            | 0            | 53                                       |
-| `messages` strict check                         | 0            | +1 (the head)                            |
-| `opening`                                       | 0            | about 230 (each section's page plus one) |
-| Upgrade and catch-up                            | 0            | 1 + changes read                         |
-| `stream`, `dropViewer`, `publish`, `webSocket*` | 0            | 0                                        |
+| Statement or operation                          | Rows written | Rows read                                                                                                                                           |
+| ----------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `latest`, page of 50                            | 0            | 53 (fewer when the conversation is shorter)                                                                                                         |
+| `messages` strict check                         | 0            | +1 (the head)                                                                                                                                       |
+| `opening`                                       | 0            | about 155 in the mixed history: profile 1, latest 53, approvals 2, inbox 22, addresses 2, hooks 24, trail 51. More hooks raise only the hooks slice |
+| Upgrade and catch-up                            | 0            | at most 52                                                                                                                                          |
+| `turnContext` with `receivedAt` and `answering` | 0            | unchanged (12 chat, 11 owner mail, 4 webhook)                                                                                                       |
+| `publish` for an approval                       | 0            | +1 or 2 (the approval's view by id) on the write that made it                                                                                       |
+| `stream`, `dropViewer`, `publish`, `webSocket*` | 0            | 0                                                                                                                                                   |
 
 A turn's statements are stage 7's, unchanged.
+
+**Scan guard operations added** (A adds each to `homeOps`, test-first, in the mixed, mission, and
+mailbox histories; `bounded` must hold at 1k against 10k and against 100k with `SCAN_GUARD=full`):
+`latest (first page)`, `latest (an older page)`, `messages (strict, from a cursor)`, `opening`, and
+`live catch-up (from a cursor)`. The operations already measured (`turnContext`, `settle`,
+`propose`, `complete`, `resolveApproval`) are rerun as they are and must stay bounded with the
+publish values built. None may be a known offender or `capped`. `scan-budget.md`'s "Operations"
+table gains their rows.
 
 ## Domain types
 
@@ -543,9 +676,12 @@ A turn's statements are stage 7's, unchanged.
 | `sayStream`                                                                                   | `src/lib/modules/agents/domain/say-stream.ts` (new)                                                                                 |
 | `InvalidCursorError`                                                                          | `src/lib/modules/agents/domain/errors.ts`                                                                                           |
 | `cursorTag`, `encodeSeq`, `encodeHistory`, `readFeedCursor`, `readHistoryCursor`              | `src/lib/modules/agents/adapters/cloudflare/inbox-schema.ts`                                                                        |
-| `AgentOpening`, `AgentHomes.latest`, `.opening`, `.live`, `.dropViewer(agentId, viewer)`      | `src/lib/modules/agents/ports/agent-homes.ts`                                                                                       |
-| `StreamChunk`, `TurnHomes.stream`, `TurnContext.live`                                         | `src/lib/modules/agents/ports/turn-homes.ts`                                                                                        |
-| `Published`, `takePublished`                                                                  | `src/lib/modules/agents/adapters/cloudflare/agent-store.ts`                                                                         |
+| `AgentOpening`, `AgentHomes.latest`, `.opening`, `.live`, `.dropViewer(agentId, viewer)`      | `src/lib/modules/agents/ports/agent-homes.ts` (beside stage 7's `ListedHook`; `LegacyHook` stays off every page type)               |
+| `StreamChunk`, `TurnHomes.stream`                                                             | `src/lib/modules/agents/ports/turn-homes.ts`                                                                                        |
+| `TurnContext.live`, `.answering`, `.message.receivedAt`                                       | `src/lib/modules/agents/domain/turn.ts`                                                                                             |
+| `ApprovalView` (the `approval` frame), `MessageAnswering` (the `token` frame)                 | `src/lib/modules/agents/domain/approval.ts`, `domain/message.ts` (unchanged)                                                        |
+| `Published`, `takePublished`, `opening`                                                       | `src/lib/modules/agents/adapters/cloudflare/agent-store.ts`                                                                         |
+| Scan guard operations for the new reads                                                       | `src/lib/composition/scan-guard.test.ts` (`homeOps`)                                                                                |
 | Socket handling: send, lease check, limits                                                    | `src/lib/modules/agents/adapters/cloudflare/live-sockets.ts` (new, relative imports only: `worker.js` imports the home directly)    |
 | `IntegrationOperation.streams`, `onPartial`                                                   | `src/lib/modules/integrations/domain/integration-operation.ts`, `ports/integration-provider.ts`, `application/execute-operation.ts` |
 | `ThinkInput.onText(delta, attempt)`, `FakeGatewayOptions.paceMs`                              | `src/lib/modules/thinking/application/think.ts`, `adapters/in-memory/model-gateway.ts`                                              |
@@ -559,6 +695,8 @@ A turn's statements are stage 7's, unchanged.
 ### There is no migration
 
 No table, column, or index is added to any object or to D1. Cursors change shape on the wire only.
+The home stays at version 10. Recall's R1 comes next and takes home migration 11; stage 8 adds no
+migration that could collide with it.
 
 ### Cursors across the deploy
 

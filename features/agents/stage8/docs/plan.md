@@ -1,16 +1,16 @@
 # Agents — stage 8 plan
 
-| Field     | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Feature   | `agents`, with `thinking`, `integrations`, `auth` (one membership hook), and composition (the consumer, the meters)                                                                                                                                                                                                                                                                                                                                  |
-| Stage     | `stage8`: live chat                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Owner     | `agents` for the home's sockets, frames, history read, and cursors; `integrations` for streaming operations; `thinking` for streaming a thought; composition for the relay from the consumer to the home, the upgrade route, and the meters                                                                                                                                                                                                          |
-| Type      | A push channel and a bounded history read on top of the stage 7 turn. No new table, no new index, no binding, no secret, no migration                                                                                                                                                                                                                                                                                                                |
-| Builds on | Stage 7 as designed in [`stage7/docs/`](../../stage7/docs/plan.md) (turn roots for mail and webhooks, `Message.answering`, issued hooks, `MeterChannel`), on stage 9's schema (home migration 8, ledger migration 5)                                                                                                                                                                                                                                 |
-| Decisions | [ADR 0002](../../../../docs/architecture/decisions/0002-ssr-with-client-hydration.md) (no reload), [ADR 0003](../../../../docs/architecture/decisions/0003-sections-own-their-data.md) (sections; amended for the agent page here), [ADR 0005](../../../../docs/architecture/decisions/0005-prompt-injection-defence.md) (only validated output settles)                                                                                             |
-| Reviews   | [Scale review](../../../../docs/architecture/review-2026-12-09-scale-and-expansion.md) findings 8 and 11; [Neon](../../../../docs/architecture/review-2026-12-10-neon-feedback.md) §2.1 (the executor blocks streaming), §4.2 items 1, 2, and 4, bug 6 (six home calls per page), bug 9 (chat replays from `seq = 0`), §6.3 (the stage 10 and ledger-fold triggers); [`scale.md`](../../../../docs/architecture/scale.md) rules 3, 9, 10, 12, 13, 15 |
-| Contract  | [`docs/neon/questions.md`](../../../../docs/neon/questions.md) Q4 (frames and close codes), [`docs/neon/expo-client.md`](../../../../docs/neon/expo-client.md) "Chat"                                                                                                                                                                                                                                                                                |
-| Trigger   | Sam's row budget: 31 rows per plain turn and 40 per action, home plus ledger. Live chat adds **no row** to any turn, and streaming writes none (see "Rows and cost")                                                                                                                                                                                                                                                                                 |
+| Field     | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Feature   | `agents`, with `thinking`, `integrations`, `auth` (one membership hook), and composition (the consumer, the meters)                                                                                                                                                                                                                                                                                                                                                                           |
+| Stage     | `stage8`: live chat                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Owner     | `agents` for the home's sockets, frames, history read, and cursors; `integrations` for streaming operations; `thinking` for streaming a thought; composition for the relay from the consumer to the home, the upgrade route, and the meters                                                                                                                                                                                                                                                   |
+| Type      | A push channel and a bounded history read on top of the stage 7 turn. No new table, no new index, no binding, no secret, no migration                                                                                                                                                                                                                                                                                                                                                         |
+| Builds on | Stage 7 **as built** (commit `c187e92`; [`stage7/docs/models.md`](../../stage7/docs/models.md), both "As built" sections: turn roots for mail and webhooks, `Message.answering`, `ListedHook`, `MeterChannel`), and the scan fixes (commit `9ebd55f`, [`scan-budget.md`](../../../../docs/architecture/scan-budget.md), home migration 10). Ledger migration 5. Reconciled 2026-12-12 (below)                                                                                                 |
+| Decisions | [ADR 0002](../../../../docs/architecture/decisions/0002-ssr-with-client-hydration.md) (no reload), [ADR 0003](../../../../docs/architecture/decisions/0003-sections-own-their-data.md) (sections; amended for the agent page here), [ADR 0005](../../../../docs/architecture/decisions/0005-prompt-injection-defence.md) (only validated output settles)                                                                                                                                      |
+| Reviews   | [Scale review](../../../../docs/architecture/review-2026-12-09-scale-and-expansion.md) findings 8 and 11; [Neon](../../../../docs/architecture/review-2026-12-10-neon-feedback.md) §2.1 (the executor blocks streaming), §4.2 items 1, 2, and 4, bug 6 (six home calls per page), bug 9 (chat replays from `seq = 0`), §6.3 (the stage 10 and ledger-fold triggers); [`scale.md`](../../../../docs/architecture/scale.md) rules 1, 3, 9, 10, 12, 13, 15, enforced for reads by the scan guard |
+| Contract  | [`docs/neon/questions.md`](../../../../docs/neon/questions.md) Q4 (frames and close codes), [`docs/neon/expo-client.md`](../../../../docs/neon/expo-client.md) "Chat"                                                                                                                                                                                                                                                                                                                         |
+| Trigger   | Sam's row budget: 31 rows per plain turn and 40 per action, home plus ledger. Live chat adds **no row** to any turn, and streaming writes none (see "Rows and cost")                                                                                                                                                                                                                                                                                                                          |
 
 ## Outcome
 
@@ -31,21 +31,22 @@ as it does today.
 | #   | Item                 | Module                      | What                                                                                                                                                                                                                                                                                |
 | --- | -------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | The live socket      | `agents`, routes            | `GET /api/agents/<id>/live`: a WebSocket accepted by the agent's home with the Hibernation API (`ctx.acceptWebSocket`). Receive-only. Frames: `ready`, `message`, `token`, `approval`, `closing` (Q4, amended in models.md).                                                        |
-| 2   | Publish after commit | `agents`                    | Every home write that changes the chat feed or an approval (`post`, `markThinking`, `settle`, `propose`, `complete`, `resolveApproval`) queues the changed values in memory. After the transaction commits, the home sends them to its sockets. No row, no alarm, no extra call.    |
+| 2   | Publish after commit | `agents`                    | Every home write that gives a row a feed `seq` or creates or changes an approval queues those values in memory, including replies to mail and webhooks and their refusals. After the transaction commits, the home sends them to its sockets. No row, no alarm, no extra call.      |
 | 3   | Streaming operations | `integrations`              | An operation may declare one string output field that streams. The executor hands provisional deltas to the caller, then validates the **whole** output against the schema, as today, and checks it equals what was streamed. `chat.converse` streams `text` over OpenRouter's SSE. |
 | 4   | Streaming a thought  | `thinking`                  | `think()` passes `onText(delta, attempt)` down to the gateway. A fallback to the next model starts a new attempt. The OpenRouter gateway streams through the executor. The fake gateway can pace its words for tests.                                                               |
 | 5   | The relay            | composition, `agents`       | The consumer extracts the reply text (`say`) from the streaming JSON answer, batches it, and forwards it to the home with `AgentHome.stream`, which writes no row. At most one call per 250 ms and **16 per turn**, and none when nobody is watching.                               |
 | 6   | History: latest N    | `agents`, routes            | `GET /api/agents/<id>/messages/latest?before=<older>&limit=`: the newest messages by arrival, a page at a time, read from `item_locale_idx`, with `head`, the feed cursor to continue from live.                                                                                    |
 | 7   | Cursors that refuse  | `agents`, routes            | Feed (`after`) and history (`before`) cursors carry a tag from the agent's id. Unreadable, another agent's, or ahead of the feed: `400 invalid_cursor` on HTTP, close `4400` on the socket. No `after` still means "from the start".                                                |
-| 8   | One first read       | `agents`, routes, UI        | `AgentHome.opening` answers the profile, the latest page, pending approvals, the inbox page, addresses, hooks (admins), and the trail in one call. The page makes one home call plus the upgrade (stage 7's page makes seven).                                                      |
+| 8   | One first read       | `agents`, routes, UI        | `AgentHome.opening` answers the profile, the latest page, pending approvals, the inbox page, addresses, hooks (every member, no secret), and the trail in one call. The page makes one home call plus the upgrade (stage 7's page makes seven).                                     |
 | 9   | Socket auth          | routes, `auth`, composition | At upgrade: the session, then the member row read from D1 (not the cookie-cached role), then the home's own ownership check. Each socket carries a 15-minute lease. Removing a member closes their sockets on the organisation's agents at once.                                    |
 | 10  | Polling as fallback  | UI                          | The chat polls (1 s while a reply is owed, 5 s otherwise) only while it has no open socket, and reconnects with backoff. A dropped socket catches up from its last cursor.                                                                                                          |
 | 11  | Meters               | composition                 | `interaction` gains `liveCalls` and `firstTokenMs`. A new `live` stream: one point per socket opened or refused, with the close code that ended the client's previous socket, which is stage 10's trigger.                                                                          |
 
 ## Decisions
 
-Taken while writing these documents, each with a recommendation, as stage 6 did. Open to Sam before
-code starts; anything that changes a shipped contract is also under "Needs Sam's OK".
+Taken while writing these documents, each with a recommendation, as stage 6 did, and reconciled
+with stage 7 as built and the scan fixes on 2026-12-12 (see "Reconciled 2026-12-12"). Open to Sam
+before code starts; anything that changes a shipped contract is also under "Needs Sam's OK".
 
 1. **Tokens reach the home through a no-row RPC from the consumer.** The model call stays in the
    Queue consumer (`scale.md` rule 12), so tokens must travel from there to the home that holds the
@@ -106,27 +107,46 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
    - If the AI Gateway in front of OpenRouter has Guardrails on, the gateway buffers the whole
      response and returns it unstreamed ([Guardrails, streaming behaviour](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)).
      The preview then arrives as one piece. That is correct, only less live (Needs Sam's OK, item 4).
-4. **Token frames are keyed by the message being answered.** Q4 keyed `token` frames by the reply's
-   `messageId`. The reply has no id until it settles: `insertReply` makes one inside `settle` or
-   `complete`. Recommendation: `{ type: 'token', causeId, attempt, seq, text }`, where `causeId` is
-   the turn root's id: the member's chat message, or, after stage 7, the mail or delivery being
-   answered. Every reply already carries that id as `causeId`. A client:
-   - keeps one preview per `causeId`;
-   - replaces it when a higher `attempt` starts;
-   - drops it when a `message` frame brings the agent's reply with that `causeId`, or the root
-     settles `refused` or `failed`.
+4. **Token frames are keyed by the message being answered, and carry their header.** Q4 keyed
+   `token` frames by the reply's `messageId`. The reply has no id until it settles: `insertReply`
+   makes one inside `settle`, `propose`, or `complete`. Decided:
+   `{ type: 'token', causeId, answering, attempt, seq, text }`, where `causeId` is the turn root's
+   id: the member's chat message, or the mail or delivery being answered. Every reply already
+   carries that id as `causeId`.
+   - **`answering`** is what the reply will carry as `Message.answering` (stage 7): null for chat,
+     else `{ channel: 'email' | 'webhook', label }`. An arrival root is not in the chat feed, so
+     without it a client could not head the preview "Answering your email …". The home already
+     knows it when the turn starts: `turnContext` returns it (`answeringOf(root)`, from rows it
+     already reads), the relay copies it onto each chunk, and `stream` puts it on the frame. It is on
+     every frame, so a client that connects mid-turn still heads the preview. It exposes nothing new:
+     the stored reply carries the same label to every member.
+   - A client keeps one preview per `causeId`, replaces it when a higher `attempt` starts, and drops
+     it when a `message` frame brings the agent's reply with that `causeId`, or a chat root settles
+     `refused` or `failed`. For an arrival root, a refusal arrives as a reply (decision 5), which
+     replaces the preview like any reply.
 
-   This is a contract change from Q4 (Needs Sam's OK, item 2).
+   This is a contract change from Q4, accepted by the coordinator (Needs Sam's OK, item 2: decided).
+   `answering` is an added field on the same frame.
 
-5. **Settled messages and approvals are pushed from the home's own writes.** Recommendation: publish
-   after commit. The store queues each message whose feed position moved, and each approval created
-   or resolved, in memory, and appends to that queue only after the transaction returns. Every
-   `AgentHome` entry point (RPC or alarm) ends with `publish()`, which sends the queue to the
-   sockets and empties it. This covers:
-   - the member's `post`;
-   - the alarm's `markThinking`;
-   - the consumer's `settle`, `propose` (an approval), and `complete`;
-   - an admin's `resolveApproval`.
+5. **Settled messages and approvals are pushed from the home's own writes.** Decided: publish after
+   commit, by one rule: **a write publishes each item row it gave a new `seq`, and each approval it
+   created or changed.** The store applies it from the rows it wrote (it has `row.channel` and the
+   new `seq`), not from the value it returns: `Settled.message` for an arrival root has no
+   `channel`, and `Message` gains none. It appends to an in-memory queue only after the transaction
+   returns. Every `AgentHome` entry point (RPC or alarm) ends with `publish()`, which sends the queue
+   to the sockets and empties it. This covers:
+   - the member's `post`, and the alarm's `markThinking` of a chat root;
+   - the consumer's `settle`, `propose`, and `complete`, including stage 7's replies on an arrival
+     root: an answer, a refused or failed `settle`, and a `propose` refused at the gate
+     (`outside_scope`, …) each write a reply (the reason, `self`, with `answering`), which is
+     published; the arrival root itself has no `seq` and is not;
+   - an approval created by `propose`, changed by an admin's `resolveApproval`, or whose action
+     `complete` finished (its `destination` is set).
+
+   **Writes that publish nothing:** `admit`, `arrive`, `receiveHook`, `issueHook`, `revokeHook`,
+   `issueAddress`, `revokeAddress`, `amend`, `markThinking` on an arrival root (1 row, no `seq`), and
+   the alarm's arrival pass, which since the scan fixes moves the arrival watermark past chat rows
+   without writing them. The table is in `models.md`.
 
    The home is single-threaded and each write is synchronous, so frames leave in feed order. A frame
    lost to a crash between commit and send is recovered by the client's catch-up from its last
@@ -161,20 +181,24 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
      bounded by the five-agent cap, on a rare admin action), and it is the "membership changes
      push a revocation to each agent's home" exit the authority ceiling names. Record it in that
      table. The lease is the backstop for a revoked or expired session and for a failed push.
-   - **A role change needs nothing.** Every member may read the chat and the approvals. Nothing an
-     admin alone may see (a hook's secret) is ever framed.
-7. **The history read uses an index the home already has.** Recommendation:
-   `GET /api/agents/<id>/messages/latest?before=<older>&limit=` reads chat items newest first by
-   arrival (`n`), through `item_locale_idx (locale, n)`, with `locale = 'chat:owner'`. Every chat
-   item has that locale, including stage 7's replies to mail. It returns
-   `{ items, older, head }`:
+   - **A role change needs nothing.** Every member may read the chat, the approvals, and the hook
+     list (stage 7). Nothing an admin alone may see (a hook's secret) is ever framed or loaded.
+   - The `afterRemoveMember` hook and `closeLiveViewer` are accepted by the coordinator (Needs Sam's
+     OK, item 3: decided).
+7. **The history read uses an index the home already has, and a statement the guard already
+   measures.** Recommendation: `GET /api/agents/<id>/messages/latest?before=<older>&limit=` reads
+   chat items newest first by arrival (`n`), through `item_locale_idx (locale, n)`, with
+   `locale = chatLocale` (`'chat:owner'`). It is the statement `turnParts` has used since scan fix 1,
+   so a home that mostly gets mail is never walked. Every chat item has that locale, including stage
+   7's replies to mail and webhooks. It returns `{ items, older, head }`:
    - `items` are oldest first, ready to render.
    - `older` is the `before` cursor for the page above, or null at the start.
    - `head` is the change-feed cursor at the moment of the read, so a client continues with the
      socket or `?after=head` and misses nothing.
 
-   All three are read in one synchronous call, so they agree. It reads `limit + 1` rows and writes
-   none. No new index. Limit 50 by default, 100 at most.
+   All three are read in one synchronous call, so they agree. It reads `limit + 1` rows plus 2 (the
+   head, and the rowid's end for a cursor check) and writes none. No new index. Limit 50 by default,
+   100 at most. It is added to the scan guard (decision 19).
 
 8. **Cursors refuse instead of replaying.** Today an unreadable `after` reads as "from the start"
    (`decode` in `inbox-schema.ts`), so a tampered or foreign cursor silently replays every message
@@ -199,10 +223,20 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
 9. **The agent page's first read is one home call.** Stage 7's page makes seven: `profile` (awaited
    as the ownership check), `messages`, `inbox`, `hooks`, `addresses`, `trail`, and `approvals`, all
    to the same single-threaded home (Neon bug 6). Recommendation: one awaited
-   `AgentHome.opening(organizationId, { canManage })`. It runs every read in one Durable Object
-   event, a few milliseconds of SQL, and answers each section's slice. The page load then returns
+   `AgentHome.opening(organizationId)`. It runs every read in one Durable Object event (about 155
+   rows read in the scan guard's mixed history, a few milliseconds of SQL), and answers each
+   section's slice as the page its own route answers, `next` included. The page load then returns
    each slice as its own resolved promise, so the section components and their `{#await}` blocks
    do not change.
+   - **The same answer for every member.** Stage 7 shows every member the hook list (to whom, trust,
+     scope, cap, URL) without controls, and its E2E "Members see, admins change" tests it. Stage 8
+     keeps that: `hooks` is the first `Page<ListedHook>` for everyone, and `opening` takes no
+     `canManage`. There is no security reason to hide it: `ListedHook` has no secret, and a hook's
+     URL admits only deliveries signed with that secret. The page still computes `canManage` for
+     the controls.
+   - **No legacy secret.** `LegacyHook` carries `secret`, so `opening` never calls `legacyHook()`.
+     The legacy hook is already in `hooks` as id `legacy`; an admin's "Show secret" keeps reading
+     `GET /api/agents/<id>/hook` on demand, as built.
    - **Why not two calls?** The shell already waited for one round trip (`profile`). A second call
      to the same object only queues behind the first. One call paints every section as soon as the
      shell, which is what ADR 0003 asks for.
@@ -248,8 +282,14 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
 
 13. **Meters.** Recommendation:
     - `interaction` gains `liveCalls` (the `stream` calls this turn made) and `firstTokenMs` (from
-      the message's `receivedAt` to the first `stream` call, or null). The Durable Object request
-      count in `estimatePlatformCost` includes `liveCalls`.
+      the root's received time to the first `stream` call, or null). The Durable Object request
+      count in `estimatePlatformCost` includes `liveCalls`, and the point keeps stage 7's `channel`,
+      so live cost splits by chat, email, and webhook.
+    - **The received time is new on `TurnContext`.** Stage 7's `TurnContext.message` is
+      `{ id, author, receiptId, trust, channel }`, and the consumer's `latencyMs` runs from when it
+      started the turn, which leaves out the alarm and the Queue wait a viewer feels. Decided: add
+      `receivedAt` to `TurnContext.message`, filled from the root row `turnContext` already reads.
+      **0 rows written, 0 rows read more.** `latencyMs` keeps its meaning.
     - A new `live` stream (`composition/meters.ts`) gets one point per upgrade, written by the route,
       not the home. Its fields are `outcome`, `resumeCode`, `gapMs`, and `catchUp` (frames sent at
       connect):
@@ -276,6 +316,29 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
     sixth socket closes their oldest (`4002`, `replaced`). A home's 101st connection is refused
     (`4429`, `too_many`). Frames are JSON text, and a `token` frame's `text` is at most 2,048
     characters. The runtime's limit is 32,768 sockets per object ([State API](https://developers.cloudflare.com/durable-objects/api/state/)).
+18. **The live approval card says who asked, for all three initiators.** Since stage 7,
+    `ApprovalView.action.initiator` is `user:<id>`, `person:<email>`, or `hook:<hookId>`, and stage 7
+    decision 5 says the approvals view shows a mail sender's address or the hook's `givenTo`. As
+    built, the list prints the raw key. Decided: one client function, `initiatorLabel(initiator,
+hooks)`, used by the loaded list and the live card alike. `person:` shows the address; `hook:`
+    shows the hook's `givenTo` from the page's hooks slice (every member has it, decision 9), or
+    "a webhook" when the hook is not on that page; `user:` stays as today. No server change, no read.
+    The type is `ApprovalView` (`domain/approval.ts`); there is no `ApprovalEntry`.
+19. **Every read stage 8 adds is bounded, and the scan guard proves it.** Scale rule 1 applies to
+    rows read (`scan-budget.md`). Decided:
+    - `latest`, the strict `messages` check, `opening`, and the upgrade's catch-up each read a fixed
+      number of rows at any history size, through statements the guard already measures (models.md,
+      "Queries"). Each is added to the guard's `homeOps` in the mixed, mission, and mailbox
+      histories, test-first, and `scan-budget.md`'s operations table gains them. None may join
+      `knownOffenders` or `capped`.
+    - **A client far behind reloads instead of paging forward.** More than 50 changes since its
+      cursor (`ready.catchUp: false`) means: read `latest`, replace the list, reconnect with
+      `after=head`. Paging `GET /messages?after=` forward from an old cursor reads everything since,
+      which grows with how long the viewer was away.
+    - **No count that grows with history.** The chat shows no message total. Any count stage 8 adds
+      is capped as the item view's are ("100+").
+    - **Pushes read nothing new.** `publish` sends values built from rows the write already holds;
+      `stream` and `dropViewer` run no SQL.
 
 ## Where the code differs from the brief and the contracts
 
@@ -302,6 +365,37 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
   organisation. Whether Better Auth clears it on removal is not checked here. The socket does not
   depend on it (decision 6), but C checks it once. If the session keeps a stale organisation, that
   is a finding for the handover.
+- **`createAuth` is built in `hooks.server.ts`** (twice: the lazy `locals.auth` and the `/api/auth`
+  handler), so passing it `MembershipEvents` is a `hooks.server.ts` change, owned by C.
+- **`TurnContext` lives in `domain/turn.ts`,** not `ports/turn-homes.ts`; `StreamChunk` and
+  `TurnHomes.stream` go in the port.
+
+## Reconciled 2026-12-12
+
+These documents were written against stage 7 as designed. The [handover](../handover.md) listed
+twelve places where stage 7 as built differs; the scan fixes (commit `9ebd55f`) added more. Each is
+resolved in these documents as follows.
+
+| #   | Mismatch                                                                                        | Resolution                                                                                                                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Stage 8 hid hooks from members; stage 7 shows every member the list, without controls or secret | Adopt stage 7: `opening` returns hooks to every member and takes no `canManage`. No security reason to hide them: no secret, and a hook URL admits only signed deliveries (decision 9; behavioural "A member sees hooks, never a secret") |
+| 2   | `AgentOpening.hooks` was an ad hoc shape                                                        | `Page<ListedHook>`, the first page with `next`. Every slice is now the `Page` its route answers (models.md, `AgentOpening`)                                                                                                               |
+| 3   | `legacyHook()` in `opening`; as built `LegacyHook` carries `secret`                             | Dropped from `opening`. The legacy hook is in `hooks` as `legacy`; its secret stays on the admin-only `GET /api/agents/<id>/hook`. `LegacyHook` is never on a page type or a frame (decision 9)                                           |
+| 4   | Refusals on arrival roots write a chat reply                                                    | Publish rows given a `seq`: the reply to a refused or failed `settle`, or to a `propose` refused at the gate, on an arrival root is published (decision 5; models.md table)                                                               |
+| 5   | `settle` published "the root (if chat)", but `Message` has no `channel`                         | The store decides from the row it wrote. `Message` gains no field (decision 5)                                                                                                                                                            |
+| 6   | A `token` frame cannot head an arrival's preview                                                | `answering` on `TurnContext`, `StreamChunk`, and every `token` frame, from rows `turnContext` already reads. 0 rows (decision 4)                                                                                                          |
+| 7   | `firstTokenMs` needs a received time `TurnContext` lacks                                        | `TurnContext.message.receivedAt`, from the root row already read. 0 rows (decision 13)                                                                                                                                                    |
+| 8   | `TurnContext { …stage 7; live }`                                                                | Fields named as built in models.md                                                                                                                                                                                                        |
+| 9   | Approval card's initiator                                                                       | `initiatorLabel` renders `user:`, `person:`, and `hook:` for the list and the live card; the frame carries `ApprovalView` (decision 18)                                                                                                   |
+| 10  | Stage 7's writes that do not touch the feed                                                     | Listed as publishing nothing; `markThinking` publishes only a chat root (decision 5)                                                                                                                                                      |
+| 11  | `InteractionPoint.channel`, new `security` gates                                                | `liveCalls` stays beside `channel`; gates unchanged (decision 13; models.md, Meters)                                                                                                                                                      |
+| 12  | Home RPC names, `Message.answering` on the wire                                                 | Names as built throughout; client fixtures carry `answering` (models.md, Wire)                                                                                                                                                            |
+| 13  | Scan fixes: chat history read by the chat locale index                                          | `latest` uses that same statement (decision 7)                                                                                                                                                                                            |
+| 14  | Scan fixes: the arrival watermark moves past chat rows                                          | The arrival pass publishes nothing; chat is published only by `post`, `markThinking`, and the turn's writes (decision 5)                                                                                                                  |
+| 15  | Scan fixes: inbox pages may be empty with a cursor                                              | `opening`'s inbox is the unfiltered newest page, never empty with a cursor; filtered pages stay the section's own calls and keep "Nothing matches among the newest items" (models.md, `AgentOpening`)                                     |
+| 16  | Scan fixes: counts capped at "100+"                                                             | Stage 8 adds no count that grows with history; any count it adds is capped the same way (decision 19)                                                                                                                                     |
+| 17  | Scan fixes: home migration 10; the scan guard enforces scale rule 1 on reads                    | Stage 8 adds no migration (home stays at 10; R1 takes 11). `latest`, strict `messages`, `opening`, and the catch-up join the guard's inventory; a client far behind reloads from `latest` instead of paging forward (decision 19)         |
+| 18  | Recall comes next (8, then R1, R2, 10)                                                          | Nothing to build. Stage 8 reads no forum, so it needs no read pointer; it adds no migration; the relay is per turn so R2's tool loop can reuse it; later writes publish nothing by decision 5's rule (Out of scope)                       |
 
 ## Design notes
 
@@ -309,14 +403,15 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
 
 1. Sam posts. `post` commits, and `publish` sends `message` (`delivered`) to every socket. The alarm
    hands the turn on, `markThinking` commits, and `publish` sends `message` (`thinking`).
-2. The consumer calls `turnContext`, which now also says `live: true`.
-3. The consumer makes a `LiveRelay` for the root: `sayStream()`, a buffer, the 250 ms pacing, and the
-   16-call budget. It passes `onText` to `think()`.
+2. The consumer calls `turnContext`, which now also says `live: true`, the root's `receivedAt`, and
+   `answering` (null here: a chat root).
+3. The consumer makes a `LiveRelay` for the root (`causeId`, `answering`): `sayStream()`, a buffer,
+   the 250 ms pacing, and the 16-call budget. It passes `onText` to `think()`.
 4. `think()` reserves, and the OpenRouter gateway runs `chat.converse` through the sealed connection
    with `onPartial`. The handler sends `stream: true`, reads OpenRouter's SSE, and hands each content
    delta up. The relay's lexer keeps the `say` characters and flushes them with
-   `home.stream({ causeId, attempt: 1, seq, text })`. The home checks each socket's lease and sends
-   `token`.
+   `home.stream({ causeId, answering, attempt: 1, seq, text })`. The home checks each socket's lease
+   and sends `token`.
 5. The stream ends. The handler returns `{ text, model, usage }`. The executor validates it and
    checks `text` equals the joined deltas. `think()` settles the ledger. The consumer parses the whole
    answer and calls `settle`. `publish` sends `message` (`answered`), then `message` (the reply). The
@@ -326,6 +421,13 @@ code starts; anything that changes a shipped contract is also under "Needs Sam's
 deltas carry `attempt: 2`, and the relay restarts `seq` at 0. The client discards the attempt-1
 preview on the first attempt-2 frame. The 16-call budget covers both attempts.
 
+**A turn started by mail.** Sam mails Scout "Create a forum called Seed Swap" with the page open.
+The arrival and its `markThinking` publish nothing (it is not in the chat feed). `turnContext`
+answers `answering: { channel: 'email', label: <the subject> }`, and every `token` frame carries
+it, so the page shows a preview headed "Answering your email "<subject>"". `propose` refused at the
+gate, or a refused `settle`, writes a reply with the reason, which is published and replaces the
+preview; an answer does the same.
+
 **A socket's life.**
 
 1. The page loads with `opening`, which includes `head`.
@@ -334,7 +436,7 @@ preview on the first attempt-2 frame. The 16-call budget covers both attempts.
    the cursor, and the limits. It accepts the socket with tag `viewer:<userId>` and attachment
    `{ v: 1, viewer, organizationId, until }`. It sends `ready { cursor, lease }`, then any feed
    changes after `after`, at most 50. More than 50 sets `ready.catchUp: false`, and the client
-   pages `GET /messages?after=`.
+   reloads from `GET /messages/latest` and reconnects with its `head` (decision 19).
 4. The home hibernates while nothing happens.
 
 **Membership lost mid-connection.** An admin removes Ana. Better Auth's hook calls
@@ -347,18 +449,25 @@ frame due to them becomes a `4001` close, and her reconnect is refused `4403` by
 
 **Rows.** Stage 8 writes no SQLite row anywhere. Checked per path in `rows-per-turn.test.ts`:
 
-| Path                                    | Home rows  | Ledger rows | Note                                                  |
-| --------------------------------------- | ---------- | ----------- | ----------------------------------------------------- |
-| Plain chat turn, streamed to one socket | 24         | 7           | **31**, as stage 9 and 7. `stream` runs no SQL        |
-| Forum turn, streamed                    | 33         | 7           | **40**, as before                                     |
-| Mail- or webhook-started turn, streamed | as stage 7 | 7           | Stage 7's table, unchanged                            |
-| Upgrade, `ready`, catch-up frames       | 0          | —           | Reads only. The attachment is socket state, not a row |
-| `stream` (each call)                    | 0          | —           | No SQL                                                |
-| `publish`                               | 0          | —           | Sends values already in memory                        |
-| `opening`                               | 0          | —           | Reads only, about 230 rows read for a full page       |
-| `messages/latest`                       | 0          | —           | Reads `limit + 1`                                     |
-| `dropViewer`, lease end                 | 0          | —           | Socket closes only                                    |
-| `setAlarm`                              | 0 new      | —           | The home arms no alarm for live chat                  |
+| Path                                              | Home rows | Ledger rows | Note                                                                     |
+| ------------------------------------------------- | --------- | ----------- | ------------------------------------------------------------------------ |
+| Plain chat turn, streamed to one socket           | 24        | 7           | **31**, as stage 9 and 7. `stream` runs no SQL                           |
+| Forum turn, streamed                              | 33        | 7           | **40**, as before                                                        |
+| Public forum that waits for an admin, streamed    | 32        | 7           | **39** since home migration 10 (`approval_requested_idx`)                |
+| Owner mail, plain / forum, streamed               | 24 / 33   | 7           | **31 / 40**, stage 7 as measured (a sender's first turn writes 1–2 more) |
+| Webhook, plain / post, streamed                   | 21 / 30   | 7           | **28 / 37**                                                              |
+| Webhook refused out of scope, its reply published | 29        | 7           | **36**: the refusal reply is stage 7's row, published at no cost         |
+| `TurnContext.receivedAt`, `.answering`, `.live`   | 0         | —           | Read from rows `turnContext` already reads, or from memory               |
+| Upgrade, `ready`, catch-up frames                 | 0         | —           | Reads only (at most 52). The attachment is socket state, not a row       |
+| `stream` (each call)                              | 0         | —           | No SQL                                                                   |
+| `publish`                                         | 0         | —           | Sends values built from the write's own rows                             |
+| `opening`                                         | 0         | —           | Reads only, about 155 rows in the guard's mixed history                  |
+| `messages/latest`                                 | 0         | —           | Reads `limit + 1` + 2                                                    |
+| `dropViewer`, lease end                           | 0         | —           | Socket closes only                                                       |
+| `setAlarm`                                        | 0 new     | —           | The home arms no alarm for live chat                                     |
+
+**New row cost of the reconciliation: none.** `answering` and `receivedAt` come from rows already
+read; the refusal replies on arrivals are stage 7's own rows; `Message` gains no field.
 
 **Requests and dollars per turn** (Workers Paid list prices, as `meters.ts`):
 
@@ -391,7 +500,8 @@ frame due to them becomes a `4001` close, and her reconnect is refused `4403` by
 ## Schema
 
 ```text
-home            no migration. No table, column, or index. (item_locale_idx serves `latest`.)
+home            no migration: stays at 10 (the scan fixes). No table, column, or index.
+                (item_locale_idx serves `latest`.) Migration 11 is recall's R1, next.
 ledger, rollup  no change
 D1, KV, R2      no change
 Queues          no change: the turn message is unchanged
@@ -416,18 +526,22 @@ Shapes, frames, and queries are in [`models.md`](models.md).
       final usage chunk, `[DONE]`), parsed by the new handler under workerd. One real streamed call
       on preview through the AI Gateway route if Sam provides a key, else the fixture only.
 1. **Contracts (A's first commit, with B's port changes).** Everything in `models.md`'s "Shapes":
-   frames, `liveRules`, the home RPCs (`live`, `stream`, `dropViewer`, `opening`, `latest`), the
-   cursor errors, `TurnContext.live`, `StreamChunk`, `IntegrationOperation.streams`, `onPartial`, and
-   `ThinkInput.onText(delta, attempt)`. B and C build against these with fakes.
-2. **The home (A), in one sequence.**
+   frames (`token.answering`, `approval: ApprovalView`), `liveRules`, the home RPCs (`live`,
+   `stream`, `dropViewer`, `opening`, `latest`), `AgentOpening` (pages, no `legacyHook`), the cursor
+   errors, `TurnContext.live`, `.answering`, `.message.receivedAt`, `StreamChunk`,
+   `IntegrationOperation.streams`, `onPartial`, and `ThinkInput.onText(delta, attempt)`. B and C
+   build against these with fakes.
+2. **The home (A), in one sequence.** Each new read lands with its scan guard operation (decision 19) in the same commit.
    1. Tagged cursors and `invalid_cursor` on `messages`.
    2. `latest`.
    3. `opening`.
-   4. Publish after commit, with a fake socket set in `memory-storage.testing.ts`.
-   5. `fetch` and `live`: limits, attachment, `ready`, catch-up.
-   6. `stream` and the lease.
-   7. `dropViewer`.
-   8. `webSocketMessage`, `webSocketClose`, and auto-response.
+   4. `turnContext`'s `receivedAt` and `answering`.
+   5. Publish after commit, with a fake socket set in `memory-storage.testing.ts`: the `seq` rule,
+      arrival replies, and the writes that publish nothing.
+   6. `fetch` and `live`: limits, attachment, `ready`, catch-up.
+   7. `stream` and the lease.
+   8. `dropViewer`.
+   9. `webSocketMessage`, `webSocketClose`, and auto-response.
 3. **Streaming (B), alongside A.**
    1. The executor's `streams` and `onPartial`, with the mismatch rule.
    2. The OpenRouter SSE handler against the fixture.
@@ -441,12 +555,14 @@ Shapes, frames, and queries are in [`models.md`](models.md).
    2. `messages/latest`.
    3. `invalid_cursor` on `messages`.
    4. The page load on `opening`.
-   5. `liveChannel` in the UI, the chat rewrite, approvals from frames, and "Load earlier messages".
+   5. `liveChannel` in the UI, the chat rewrite (headed previews from `token.answering`, the
+      far-behind reload), approvals from frames with `initiatorLabel`, and "Load earlier messages".
    6. The `afterRemoveMember` hook and `closeLiveViewer`.
    7. The docs.
 5. **Proof (D).**
-   1. `rows-per-turn.test.ts` streamed cases.
-   2. Unit tests, `bun run lint`, `architecture:check`, and svelte-check.
+   1. `rows-per-turn.test.ts` streamed cases, chat and arrival.
+   2. Unit tests (the scan guard included, and once with `SCAN_GUARD=full`), `bun run lint`,
+      `architecture:check`, and svelte-check.
    3. The full E2E run.
    4. The browser check on preview, and the measurement table.
 
@@ -458,12 +574,12 @@ section A touches the same RPC surface. Streaming lives in three other modules (
 page, UI, auth hook, docs) run in parallel against the contracts, and wire up as A and B land. Proof
 is last.
 
-| Workstream                                          | Owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Depends on                                                                                                                             | Runs in parallel with                                         |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **A. The home: sockets, publish, history, cursors** | `src/lib/modules/agents/adapters/cloudflare/**` (`agent-home.do.ts`, `agent-store.ts`, `inbox-schema.ts`, `agent-homes.ts`, `memory-storage.testing.ts`, new `live-sockets.ts`, and their tests); `src/lib/modules/agents/domain/**` (new `live.ts` with frames and `liveRules`, new `say-stream.ts`, `message.ts`, `errors.ts`, and tests); `src/lib/modules/agents/ports/**` (`agent-homes.ts`, `turn-homes.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Stage 7 committed (Needs Sam's OK, item 1)                                                                                             | B and C from A's first commit                                 |
-| **B. Streaming: executor, thinking, relay, meters** | `src/lib/modules/integrations/**` (`application/execute-operation.ts`, `application/sealed-connection.ts`, `domain/integration-operation.ts`, `ports/integration-provider.ts`, `adapters/providers/openrouter/*`, and tests); `src/lib/modules/thinking/**` (`application/think.ts`, `ports/model-gateway.ts`, `adapters/openrouter/model-gateway.ts`, `adapters/in-memory/model-gateway.ts`, and tests); `src/lib/composition/thinking.ts`, `turns.ts`, `turns.test.ts`, new `live-relay.ts` and test, `meters.ts`, `meters.test.ts`; `package.json` (the `preview:e2e` var only); `docs/project/behaviour/thinking/*`                                                                                                                                                                                                                                                                                                                   | A's first commit for `TurnContext.live`, `StreamChunk`, and `sayStream`'s signature; the executor and thinking parts depend on nothing | A and C                                                       |
-| **C. Edges: routes, page, UI, membership, docs**    | `src/routes/api/agents/[agent]/live/+server.ts` (new); `src/routes/api/agents/[agent]/messages/+server.ts`, new `messages/latest/+server.ts`; `src/routes/app/agents/[agent]/**`; `src/hooks.server.ts` (only if the spike needs the fallback); `src/lib/modules/agents/server.ts`, `client.ts`, `application/**` (an `opening` use case if the home port needs one), `ui/**` (new `live-channel.svelte.ts`; `agent-chat.svelte`, `agent-approvals.svelte`, `agent-home.svelte`); `src/lib/modules/auth/adapters/better-auth/create-auth.ts` and a new `ports/membership-events.ts`; new `src/lib/composition/live.ts` (`closeLiveViewer`, the route's upgrade helper); `src/lib/composition/agents-api.ts`; ADR 0003 (a note); `docs/architecture/scale.md` (rules 4 and 10, the authority ceiling, and the "one Worker" ceiling); `docs/neon/expo-client.md`; `docs/neon/questions.md` (a Q4 notice); `docs/project/behaviour/agents/*` | A's first commit (port shapes) for wiring; B's first commit for the `live` meter stream                                                | A and B; the wiring of each route waits for A's matching step |
-| **D. Proof and measurement**                        | `tests/e2e/**` (new `agent-live.e2e.ts`; `agent-chat.e2e.ts` and `agent-actions.e2e.ts` updated where they poll); `src/lib/composition/rows-per-turn.test.ts`; this plan's spike results and measurement table; `features/agents/NEXT.md` (status, row 8, the decisions table); the next stage's handover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | The spike depends on nothing. Running the suite needs A, B, and C merged                                                               | Spike and drafting: with A, B, and C. Running: alone, last    |
+| Workstream                                          | Owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Depends on                                                                                                                                                                  | Runs in parallel with                                         |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| **A. The home: sockets, publish, history, cursors** | `src/lib/modules/agents/adapters/cloudflare/**` (`agent-home.do.ts`, `agent-store.ts`, `deliver-outbox.ts`, `queue-turns.ts`, `inbox-schema.ts`, `agent-homes.ts`, `memory-storage.testing.ts`, new `live-sockets.ts`, and their tests); `src/lib/modules/agents/domain/**` (new `live.ts` with frames and `liveRules`, new `say-stream.ts`, `turn.ts` for `TurnContext`, `message.ts`, `approval.ts`, `errors.ts`, and tests); `src/lib/modules/agents/ports/**` (`agent-homes.ts`, `turn-homes.ts`); `src/lib/composition/scan-guard.test.ts` (the new operations in `homeOps`); `docs/architecture/scan-budget.md` (their rows in "Operations")                                                                                                                                                                                                                                                                                                                                                                        | Stage 7 and the scan fixes, both committed (`c187e92`, `9ebd55f`)                                                                                                           | B and C from A's first commit                                 |
+| **B. Streaming: executor, thinking, relay, meters** | `src/lib/modules/integrations/**` (`application/execute-operation.ts`, `application/sealed-connection.ts`, `domain/integration-operation.ts`, `ports/integration-provider.ts`, `adapters/providers/openrouter/*`, and tests); `src/lib/modules/thinking/**` (`application/think.ts`, `ports/model-gateway.ts`, `adapters/openrouter/model-gateway.ts`, `adapters/in-memory/model-gateway.ts`, and tests); `src/lib/composition/thinking.ts`, `turns.ts`, `turns.test.ts`, new `live-relay.ts` and test, `meters.ts`, `meters.test.ts`; `package.json` (the `preview:e2e` var only); `docs/project/behaviour/thinking/*`                                                                                                                                                                                                                                                                                                                                                                                                   | A's first commit for `TurnContext.live`, `.answering`, `.message.receivedAt`, `StreamChunk`, and `sayStream`'s signature; the executor and thinking parts depend on nothing | A and C                                                       |
+| **C. Edges: routes, page, UI, membership, docs**    | `src/routes/api/agents/[agent]/live/+server.ts` (new); `src/routes/api/agents/[agent]/messages/+server.ts`, new `messages/latest/+server.ts`; `src/routes/app/agents/[agent]/**`; `src/hooks.server.ts` (`MembershipEvents` into both `createAuth` calls, and the upgrade fallback if the spike needs it); `src/lib/modules/agents/server.ts`, `client.ts`, `application/**` (`open-home.ts` gains `opening` and `latest`), `ui/**` (new `live-channel.svelte.ts`, new `initiator-label.ts`; `agent-chat.svelte`, `agent-approvals.svelte`, `agent-home.svelte`); `src/lib/modules/auth/adapters/better-auth/create-auth.ts` and a new `ports/membership-events.ts`; new `src/lib/composition/live.ts` (`closeLiveViewer`, the route's upgrade helper); `src/lib/composition/agents-api.ts`; ADR 0003 (a note); `docs/architecture/scale.md` (rules 4 and 10, the authority ceiling, and the "one Worker" ceiling); `docs/neon/expo-client.md`; `docs/neon/questions.md` (a Q4 notice); `docs/project/behaviour/agents/*` | A's first commit (port shapes) for wiring; B's first commit for the `live` meter stream                                                                                     | A and B; the wiring of each route waits for A's matching step |
+| **D. Proof and measurement**                        | `tests/e2e/**` (new `agent-live.e2e.ts`; `agent-chat.e2e.ts` and `agent-actions.e2e.ts` updated where they poll); `src/lib/composition/rows-per-turn.test.ts`; this plan's spike results and measurement table; `features/agents/NEXT.md` (status, row 8, the decisions table); the next stage's handover                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | The spike depends on nothing. Running the suite needs A, B, and C merged                                                                                                    | Spike and drafting: with A, B, and C. Running: alone, last    |
 
 Rules that keep them apart:
 
@@ -471,34 +587,45 @@ Rules that keep them apart:
   `models.md` in the same commit and tells the others.
 - **No migration in this stage.** If A finds it needs one, stop and ask: the design says none.
 - **`rows-per-turn.test.ts` belongs to D.** A and B run it and report numbers.
+- **`scan-guard.test.ts` and `scan-budget.md` belong to A in this stage,** because every operation
+  they gain is a home read A adds; each lands in the same commit as its read. D runs the guard,
+  once with `SCAN_GUARD=full`, and copies its numbers into the measurement table.
 - **Module entry points belong to C.** A and B say what their modules export, and C adds it to
   `server.ts` and `client.ts`. The integrations module's own `server.ts` belongs to B.
-- **Stage 7's files are not touched until stage 7 is committed.** Its build agents edit
-  `agent-store.ts`, `agent-home.do.ts`, `deliver-outbox.ts`, `turns.ts`, `meters.ts`, and
-  `agent-chat.svelte`.
+- **Build from `9ebd55f` or later.** Stage 7 and the scan fixes are committed; there is no other
+  agent's work in these files. `workers/**` and `wrangler*.jsonc` are nobody's: if the spike finds
+  the dev runtime Worker needs a change, stop and ask (a deploy config).
 
 ## Measurements (filled in after the build)
 
 Measured as stages 6 and 9 were: `rows-per-turn.test.ts` (replayed in Miniflare), and the `meter`
-lines on `bun run preview:e2e` for the browser check.
+lines on `bun run preview:e2e` for the browser check. Rows read come from the scan guard
+(`SCAN_GUARD=full SCAN_GUARD_REPORT=1`), at 1k and 100k.
 
-| Measure                                                                                  | Budget      | After (replay) | After (preview) |
-| ---------------------------------------------------------------------------------------- | ----------- | -------------- | --------------- |
-| Home + ledger rows, plain turn, streamed to one socket                                   | 31          |                |                 |
-| Home + ledger rows, forum turn, streamed                                                 | 40          |                |                 |
-| Home + ledger rows, plain turn, no socket                                                | 31          |                |                 |
-| Rows written by upgrade, `stream`, `publish`, `opening`, `latest`, `dropViewer`          | 0           |                |                 |
-| `stream` calls per watched turn (fake model, 40 ms a word)                               | ≤ 16        |                |                 |
-| `stream` calls per watched turn (real model, if a key)                                   | ≤ 16        |                |                 |
-| Token frames per turn, and bytes per frame                                               | —           |                |                 |
-| Send to first token frame (ms), and its split (Queue, `turnContext`, ledger, model TTFB) | —           |                |                 |
-| Send to settled reply on the socket (ms)                                                 | —           |                |                 |
-| Home calls for the agent page's first load (stage 7: 7)                                  | 1 + upgrade |                |                 |
-| Rows read by `opening`, and by `latest` (50)                                             | —           |                |                 |
-| HTTP requests per idle open chat over 10 minutes (stage 7: 120)                          | ≤ 1         |                |                 |
-| Reconnect and catch-up after the preview restarts (ms, and messages missed: 0)           | 0 missed    |                |                 |
-| Estimated platform-paid per watched plain turn (µUSD)                                    | ≤ 33 + 2.4  |                |                 |
-| Spike: 101 through SvelteKit on preview; on dev; Playwright frames; SSE fixture          | —           |                |                 |
+| Measure                                                                                                                           | Budget              | After (replay) | After (preview) |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------- | -------------- | --------------- |
+| Home + ledger rows, plain turn, streamed to one socket                                                                            | 31                  |                |                 |
+| Home + ledger rows, forum turn, streamed                                                                                          | 40                  |                |                 |
+| Home + ledger rows, public forum that waits, streamed                                                                             | 39                  |                |                 |
+| Home + ledger rows, owner mail plain / forum, streamed                                                                            | 31 / 40             |                |                 |
+| Home + ledger rows, webhook plain / post / refused out of scope, streamed                                                         | 28 / 37 / 36        |                |                 |
+| Home + ledger rows, plain turn, no socket                                                                                         | 31                  |                |                 |
+| Rows written by upgrade, `stream`, `publish`, `opening`, `latest`, `dropViewer`                                                   | 0                   |                |                 |
+| `stream` calls per watched turn (fake model, 40 ms a word)                                                                        | ≤ 16                |                |                 |
+| `stream` calls per watched turn (real model, if a key)                                                                            | ≤ 16                |                |                 |
+| Token frames per turn, and bytes per frame                                                                                        | —                   |                |                 |
+| Send to first token frame (ms, `firstTokenMs` from `receivedAt`), and its split (alarm, Queue, `turnContext`, ledger, model TTFB) | —                   |                |                 |
+| A mail-started turn's preview is headed from `token.answering` (yes/no)                                                           | yes                 |                |                 |
+| Send to settled reply on the socket (ms)                                                                                          | —                   |                |                 |
+| Home calls for the agent page's first load (stage 7: 7)                                                                           | 1 + upgrade         |                |                 |
+| Rows read by `opening`, at 1k and 100k, in the mixed, mission, and mailbox histories                                              | bounded (about 155) |                |                 |
+| Rows read by `latest` (50, and an older page), at 1k and 100k, in all three histories                                             | bounded (≤ 53)      |                |                 |
+| Rows read by the strict `messages` check and the upgrade's catch-up, at 1k and 100k                                               | bounded (≤ 52)      |                |                 |
+| Scan guard: new operations, none a known offender or `capped`                                                                     | 0 growing           |                |                 |
+| HTTP requests per idle open chat over 10 minutes (stage 7: 120)                                                                   | ≤ 1                 |                |                 |
+| Reconnect and catch-up after the preview restarts (ms, and messages missed: 0)                                                    | 0 missed            |                |                 |
+| Estimated platform-paid per watched plain turn (µUSD)                                                                             | ≤ 33 + 2.4          |                |                 |
+| Spike: 101 through SvelteKit on preview; on dev; Playwright frames; SSE fixture                                                   | —                   |                |                 |
 
 ## Out of scope
 
@@ -516,17 +643,30 @@ lines on `bun run preview:e2e` for the browser check.
   16).
 - Deploying, and observing a real deploy against open sockets. That needs a production deploy
   (Needs Sam's OK, item 5).
+- **Anything for recall** (R1 and R2 come next, in that order, then stage 10). Stage 8 leaves room
+  and builds nothing: it reads no forum, so it records no read pointer (the page reads the agent's
+  own home, which is not an agent's read of the world); it adds no home migration, so R1 takes 11;
+  its relay is per turn, so R2's tool loop can pass one relay to each step; its publish rule makes
+  R1's new writes publish nothing; and `ApprovalView` may later gain R1's `cites`, which clients
+  ignore as an unknown field.
+- Changing stage 7's member view of hooks, or the admin-only legacy secret route.
 
 ## Needs Sam's OK
 
 No binding, secret, Queue, class, migration, or `code_update_strategy`; nothing deleted.
 
-1. **Commit stage 7 before stage 8's build starts** (git): stage 8 edits stage 7's files.
-2. **Two Expo contract changes:** a bad `after` on `GET /messages` becomes `400 invalid_cursor`
-   (today it silently replays); `token` frames are keyed by `causeId` plus `attempt`, not Q4's
-   `messageId`. Untagged pre-stage-8 cursors keep working.
-3. **An `auth` hook:** removing a member closes their sockets on the organisation's agents (one
-   directory read and up to five home calls per removal).
-4. **Check AI Gateway Guardrails in production:** if on, replies arrive unstreamed, as one piece.
-   Keeping them is Sam's call; checking needs the dashboard.
-5. **Deploying** stages 4–8 needs what stage 7 listed; stage 8 adds no prerequisite.
+1. ~~Commit stage 7 before stage 8's build starts.~~ **Done:** stage 7 is `c187e92`, and the scan
+   fixes `9ebd55f`.
+2. ~~Two Expo contract changes.~~ **Decided** (accepted by the coordinator, 2026-12-12): a bad
+   `after` on `GET /messages` becomes `400 invalid_cursor` (today it silently replays); `token`
+   frames are keyed by `causeId` plus `attempt`, not Q4's `messageId`. Untagged pre-stage-8 cursors
+   keep working. The reconciliation adds `answering` to the same `token` frame, an added field that
+   clients ignoring unknown fields are not broken by; `expo-client.md` documents it with the rest.
+3. ~~An `auth` hook.~~ **Decided** (accepted by the coordinator, 2026-12-12): removing a member
+   closes their sockets on the organisation's agents (one directory read and up to five home calls
+   per removal).
+4. **AI Gateway Guardrails: closed (2026-12-12).** The account has no AI Gateway and
+   `AI_GATEWAY_ID` is empty, so model calls go straight to OpenRouter and stream. If a gateway with
+   Guardrails is added later, replies arrive unstreamed, as one piece.
+5. **Deploying** stages 4–8 needs what stage 7 listed, plus home migration 10 (the scan fixes),
+   which runs on each home's next wake; stage 8 adds no prerequisite.

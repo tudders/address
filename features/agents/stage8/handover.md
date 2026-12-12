@@ -2,14 +2,18 @@
 
 Stage 8 (live chat) already has its four documents under [`docs/`](docs/plan.md). They were written
 before stage 7 was built, against stage 7 **as designed**. This handover says what stage 7 actually
-built, and lists each place where the stage 8 documents assume something different. The stage 8
-documents are not rewritten here: fix each mismatch when stage 8's documents are locked, or decide to
-change stage 7's behaviour instead.
+built, and lists each place where the stage 8 documents assume something different.
+
+**Resolved 2026-12-12.** Every mismatch below is resolved in the stage 8 documents, which now build
+on stage 7 as built (`c187e92`) and the scan fixes (`9ebd55f`, home migration 10). Stage 7's
+behaviour was kept in every case; nothing in stage 7 changes. The list of resolutions is
+[`docs/plan.md`](docs/plan.md), "Reconciled 2026-12-12"; the "Resolved in" table below says where
+each one landed.
 
 ## Where stage 7 left things
 
-- **Built 2026-12-12, uncommitted.** Stages 4–7 and 9 are in the working tree on
-  `feature/agents-and-places`; none is deployed. Committing needs Sam's OK.
+- **Built 2026-12-12, committed since** (stage 7 is `c187e92`; the scan fixes, `9ebd55f`). Stages
+  4–7 and 9 are on `feature/agents-and-places`; none is deployed.
 - **What exists.** Owner mail and `instruction` webhooks start the same turn as chat, through the
   stage 9 watermark's arrival pass (`deliver-outbox.ts`, `handOnArrivals`). Replies go to the chat
   with `answering`. Hooks are issued, listed, and revoked at `/api/agents/<id>/hooks`; deliveries go
@@ -42,6 +46,27 @@ Each row names the stage 8 text, what stage 7 built, and what stage 8 must do.
 | 10  | "Every home write that changes the chat feed …" lists `post`, `markThinking`, `settle`, `propose`, `complete`, `resolveApproval`.                                                     | Stage 7 adds home writes that do **not** touch the chat feed: `admit`, `arrive` (now with `via` and the admission re-check), `receiveHook`, `issueHook`, `revokeHook`. `markThinking` also moves arrival roots (1 row, no `seq`): those must publish nothing.                                    | Say explicitly that these publish nothing, and that `markThinking` publishes only a chat root.                                                                                                                              |
 | 11  | Meters: "`interaction` … `…stage 7`".                                                                                                                                                 | `InteractionPoint` fields are unchanged from stage 9 except `channel: MeterChannel` (`'chat' \| 'email' \| 'webhook'`). `security` gained gates `blocked_outside_scope`, `arrival_refused` (with a reason), `hook_cap`, `second_path`, `trust_not_upgraded`, via `arrivalPoint()`.               | No conflict. When `liveCalls` joins `estimatePlatformCost`, keep `channel` on the point so live cost can be split by channel.                                                                                               |
 | 12  | "Builds on stage 7 as designed in `stage7/docs/`".                                                                                                                                    | Home RPC names as built: `admit(addressId, seen)`, `arrive(arrival)`, `receiveHook(input)`, `issueHook`, `hooks(cursor, limit)`, `revokeHook(hookId, change)`, `legacyHook()`; `rotateHook` and the `HookVerifier` port are gone. The wire `Message` always carries `answering` (null for chat). | Read `stage7/docs/models.md` "As built" for the exact shapes; any stage 8 client fixture of a `Message` needs `answering`.                                                                                                  |
+
+### Resolved in
+
+| #   | Resolution                                                                                                             | Where                                                                                                           |
+| --- | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 1   | Kept stage 7's rule: `opening` returns hooks to every member and takes no `canManage`. No security reason to hide them | plan decision 9; models `AgentOpening`; behavioural "A member sees hooks, never a secret"; E2E approval journey |
+| 2   | `hooks: Page<ListedHook>`, first page with `next`; every slice is its route's `Page`                                   | models `AgentOpening`                                                                                           |
+| 3   | `legacyHook` dropped from `opening`; the secret stays on the admin-only route; `LegacyHook` on no page type or frame   | plan decision 9; models `AgentOpening`; behavioural "Never"                                                     |
+| 4   | Publish every row given a `seq`: arrival replies (answer, refused or failed `settle`, gate refusal) are published      | plan decision 5; models "Publish after commit"; behavioural "A refused arrival is told in chat"                 |
+| 5   | The store decides from the row it wrote; `Message` gains no `channel`                                                  | plan decision 5; models "Publish after commit"                                                                  |
+| 6   | `answering` added to `TurnContext`, `StreamChunk`, and every `token` frame (0 rows)                                    | plan decision 4; models Frames, `TurnContext`, relay; behavioural "Answering mail", "Answering a webhook"       |
+| 7   | `TurnContext.message.receivedAt` from the root row already read (0 rows); `firstTokenMs` runs from it                  | plan decision 13; models `TurnContext`, Meters                                                                  |
+| 8   | `TurnContext` fields named as built (in `domain/turn.ts`)                                                              | models `TurnContext`                                                                                            |
+| 9   | `initiatorLabel` renders all three initiators, list and live card; the frame carries `ApprovalView`                    | plan decision 18; behavioural "Who asked, on a live card"                                                       |
+| 10  | Stage 7's feed-free writes, `markThinking` on an arrival, and the arrival pass publish nothing                         | plan decision 5; models "Writes that publish nothing"                                                           |
+| 11  | `liveCalls` kept beside `channel` on the `interaction` point                                                           | plan decision 13; models Meters                                                                                 |
+| 12  | RPC names as built; wire `Message` fixtures carry `answering`                                                          | models "Home RPCs", "Wire"                                                                                      |
+
+The scan fixes' own consequences (the chat locale read, the arrival watermark, empty inbox pages,
+capped counts, migration 10, and the scan guard's inventory) are rows 13–17 of the plan's
+reconciliation table. New row cost of all of it: none.
 
 Checked and consistent: the agent page makes seven home calls today (`profile`, then `messages`,
 `inbox`, `hooks`, `addresses`, `trail`, `approvals`), as stage 8 plan item 8 says. Replies to mail

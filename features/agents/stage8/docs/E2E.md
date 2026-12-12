@@ -1,8 +1,10 @@
 # Agents — stage 8 end-to-end proof
 
-Files: new `tests/e2e/agent-live.e2e.ts`. `agent-chat.e2e.ts` and `agent-actions.e2e.ts` keep their
-journeys and read replies from the page as before. They must pass with the socket open and with it
-blocked. Stage 1–7 and stage 9 suites are otherwise unchanged. All run against `bun run preview:e2e`
+Files: new `tests/e2e/agent-live.e2e.ts`. `agent-chat.e2e.ts`, `agent-actions.e2e.ts`, and
+`agent-mail-hooks.e2e.ts` keep their journeys and read replies from the page as before. They must
+pass with the socket open and with it blocked. Stage 7's "hooks are an admin to change: a member
+sees them, without secrets or controls" must pass unchanged on the page built from `opening`. Stage
+1–7 and stage 9 suites are otherwise unchanged. All run against `bun run preview:e2e`
 (`wrangler.local.jsonc`, `APP_ENV=test`, `DEV_OTP=111111`), where the turns Queue and its consumer
 run locally, an agent with no key gets the fake model, and `REHEARSAL_STREAM_MS=40` paces the fake
 model's words so tokens can be seen.
@@ -44,20 +46,28 @@ orders the check after the event. Requests are counted with `page.on('request')`
 `/api/agents/<id>/messages`.
 
 The fake model's answers are known: "What can you do?" gets the rehearsal text (plain, about twenty
-words), and "Create a forum called <X>" gets `{"say":"Creating the forum <X>.","actions":[…]}`.
+words), and "Create a forum called <X>" gets `{"say":"Creating the forum <X>.","actions":[…]}`. The
+paced fake keeps stage 7's rule of reading the instruction under a mail's or a webhook's header
+(`From: …`, `Webhook "…"`), through paragraphs and lines.
 
-| Journey                             | Definition of done | Acceptance examples                                                                                            | States covered                       |
-| ----------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| Open on the latest messages         | 2                  | One home call; Scroll back; No replay on open                                                                  | Long history, paging, end of history |
-| Live reply with tokens              | 1, 3               | Connected; Status pushed; Tokens; A plain-text answer                                                          | Streaming, settled                   |
-| Forum turn: words, not JSON         | 1                  | Only the reply's words                                                                                         | Streaming JSON, replacement          |
-| Approval pushed to two members      | 3                  | Watched by two; Approval pushed                                                                                | Two viewers, admin and member        |
-| Dropped socket, deploy-like close   | 3                  | Dropped and caught up; Backoff                                                                                 | Reconnect, catch-up                  |
-| Sockets blocked: polling fallback   | 3                  | Backoff; Never a full reload                                                                                   | Fallback                             |
-| Socket auth                         | 4                  | Signed out; Another organisation's agent; Not a member                                                         | Refusals                             |
-| Removed mid-connection              | 4                  | Removed mid-connection                                                                                         | Membership lost                      |
-| Cursors refuse                      | 5                  | Unreadable `after`; Another agent's cursor; A cursor from the future; The wrong kind; On the socket; No cursor | Errors                               |
-| The socket only listens, and limits | 6                  | The socket only listens; Too many                                                                              | Protocol                             |
+Mail and webhooks are sent as `agent-mail-hooks.e2e.ts` sends them: mail to the local endpoint
+`POST /cdn-cgi/handler/email?from=…&to=…` (wrangler 4.110; `preview:e2e` sets
+`AGENT_EMAIL_DOMAIN:agents.test`), and deliveries signed as Standard Webhooks v1 with the secret the
+test's admin was given once.
+
+| Journey                             | Definition of done | Acceptance examples                                                                                              | States covered                       |
+| ----------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Open on the latest messages         | 2                  | One home call; Scroll back; No replay on open                                                                    | Long history, paging, end of history |
+| Live reply with tokens              | 1, 3               | Connected; Status pushed; Tokens; A plain-text answer                                                            | Streaming, settled                   |
+| Forum turn: words, not JSON         | 1                  | Only the reply's words                                                                                           | Streaming JSON, replacement          |
+| Approval pushed to two members      | 3                  | Watched by two; Approval pushed; Who asked, on a live card; A member sees hooks, never a secret                  | Two viewers, admin and member        |
+| Live replies to mail and webhooks   | 1, 3               | Answering mail; Answering a webhook; A refused arrival is told in chat; Arrivals that start nothing send nothing | Arrival roots, headers, refusals     |
+| Dropped socket, deploy-like close   | 3                  | Dropped and caught up; Backoff; Far behind                                                                       | Reconnect, catch-up, reload          |
+| Sockets blocked: polling fallback   | 3                  | Backoff; Never a full reload                                                                                     | Fallback                             |
+| Socket auth                         | 4                  | Signed out; Another organisation's agent; Not a member                                                           | Refusals                             |
+| Removed mid-connection              | 4                  | Removed mid-connection                                                                                           | Membership lost                      |
+| Cursors refuse                      | 5                  | Unreadable `after`; Another agent's cursor; A cursor from the future; The wrong kind; On the socket; No cursor   | Errors                               |
+| The socket only listens, and limits | 6                  | The socket only listens; Too many                                                                                | Protocol                             |
 
 ## Journey: open on the latest messages
 
@@ -92,11 +102,27 @@ forum <unique> (place:<id>)" replaces the preview. The place exists once (`GET /
 
 ## Journey: approval pushed to two members
 
-The admin invites Ana as a `user`. Both have Scout's page open, in two browser contexts. Ana sends
-"Create a public forum called <unique>". Both sockets receive the same `message` frames in the same
+The admin invites Ana as a `user`. Both have Scout's page open, in two browser contexts. Ana's page
+lists Scout's hooks (from the one `opening` call) with no Issue or Revoke control, and its HTML
+contains no `whsec_` string. Ana sends "Create a public forum called <unique>". Both sockets receive the same `message` frames in the same
 order. Both receive an `approval` frame with status `pending`. Sam's page shows the card with Grant
-and Revoke, and Ana's without them. Sam grants. Both receive `approval` with status `granted`, then
+and Revoke, and Ana's without them; both name Ana as who asked, as the loaded list does. Sam grants. Both receive `approval` with status `granted`, then
 the follow-up reply as a `message` frame. Neither page reloads.
+
+## Journey: live replies to mail and webhooks
+
+Sam has Scout's page open. The test mails Scout from Sam's address, subject "Seed Swap ideas", body
+"What can you do?". The frame log shows no `message` frame for the mail itself. It shows `token`
+frames whose `causeId` is the mail's item id and whose `answering` is
+`{ channel: 'email', label: 'Seed Swap ideas' }`, and the page shows a preview headed "Answering
+your email "Seed Swap ideas"" (`data-testid="chat-answering"`) while `aria-busy="true"`. Then a
+`message` frame with the reply, the same `causeId` and `answering`, replaces it: one agent bubble.
+
+The admin issues an `instruction` hook given to "Zapier: <unique>", scoped to one place, and the
+test delivers "Create a forum called <other>" outside that scope. A `message` frame brings a reply
+giving the reason, headed "Answering webhook Zapier: <unique>", and no place is created. Then mail
+from a stranger and a delivery to a `content` hook arrive: a fence (Sam's own chat message, which
+does produce frames) shows that neither sent a frame.
 
 ## Journey: dropped socket, deploy-like close
 
@@ -110,6 +136,11 @@ fake model answers it. The page must:
 - show the message and the reply once each.
 
 The `meter` log on preview shows a `live` point with `resumeCode: 1012`.
+
+Then far behind: the test closes the page's side again, posts 60 chat messages through the API
+(the fake model answers each), and lets the page reconnect. `ready` says `catchUp: false`. The page
+requests `GET /messages/latest` once and reconnects with `after=<its head>`; the request log shows no
+`GET /messages?after=` paging. The chat shows the newest 50, ending with the last reply.
 
 ## Journey: sockets blocked, polling fallback
 
@@ -185,8 +216,17 @@ signed in as an admin, in a desktop and a 390 px wide window, light and dark:
 ## Not covered by E2E
 
 - **Rows.** `rows-per-turn.test.ts` replays a plain and a forum turn with a fake socket open and with
-  none, and asserts 31 and 40 combined in both cases. It also asserts 0 rows for `latest`, `opening`,
+  none, and asserts 31 and 40 combined in both cases (39 for a public forum that waits). It replays
+  stage 7's arrival turns with a socket open and asserts their numbers unchanged (owner mail 31 and
+  40; webhook 28, 37, and 36 refused out of scope). It also asserts 0 rows for `latest`, `opening`,
   the upgrade, `stream`, `publish`, and `dropViewer`.
+- **Rows read.** `scan-guard.test.ts` runs `latest (first page)`, `latest (an older page)`,
+  `messages (strict, from a cursor)`, `opening`, and `live catch-up (from a cursor)` in the mixed,
+  mission, and mailbox histories, and they must be bounded at 1k against 10k (default) and 100k
+  (`SCAN_GUARD=full`), not offenders and not `capped`.
+- **`turnContext`'s new fields.** `turn-context.test.ts`: `receivedAt` is the root's stored time;
+  `answering` is null for chat, the subject for owner mail, and the `givenTo` for a hook (the hook
+  row read once); rows read unchanged.
 - **The executor's streaming rule.** `execute-operation.test.ts`:
   - partials only for an operation with `streams`, and only with `onPartial`;
   - the whole output validated after partials;
@@ -213,7 +253,20 @@ signed in as an admin, in a desktop and a 390 px wide window, light and dark:
   - a rolled-back transaction publishes nothing;
   - a retried `post` publishes nothing;
   - `settle` publishes the root and then the reply;
+  - on an arrival root: an answer, a refused or failed `settle`, and a `propose` refused at the gate
+    each publish only the reply, with `answering`; the root is never published;
+  - `admit`, `arrive`, `receiveHook` (capped included), `issueHook`, `revokeHook`, `markThinking` on
+    an arrival, and the alarm's arrival pass moving past chat rows publish nothing;
+  - `propose` waiting publishes the approval as an `ApprovalView`, and `complete` republishes it with
+    its destination;
+  - no published value carries a secret (a hook issued in the same test, its secret searched for in
+    every frame);
   - the queue empties with no sockets.
+- **`opening`.** `agent-store.test.ts` and the page load's unit test: the same answer for an admin
+  and a member, hooks as `Page<ListedHook>` with `legacy` in it and no `secret` field anywhere, and
+  one home call per load.
+- **Who asked.** `initiator-label` unit test: `user:`, `person:`, `hook:` on the page's hooks, and a
+  hook not on that page.
 - **The lease and `dropViewer`.** `agent-home` tests with a fake socket set and clock: a send past
   `until` becomes `4001`; `dropViewer` closes only that viewer's sockets.
 - **Upgrade auth in the route.** Route tests:

@@ -36,10 +36,16 @@
 
 - **One home call.** Given Scout's conversation has 300 messages, when Sam opens Scout's page, then
   the server makes one call to Scout's home before the shell is sent. The chat shows the latest 50
-  messages, oldest at the top, and the pending approvals, inbox, addresses, hooks (Sam is an admin),
-  and trail are filled from the same call.
-- **A member sees no admin data.** Given Ana is a `user` member, her page's first read returns no
-  hooks, and no hook secret is in the page.
+  messages, oldest at the top, and the pending approvals, inbox, addresses, hooks, and trail are
+  filled from the same call.
+- **A member sees hooks, never a secret.** Given Ana is a `user` member, her page's first read
+  returns the same hook list Sam's does (to whom, trust, scope, cap, URL, turns today), as stage 7's
+  page does, without Issue, Revoke, or "Show secret". No hook secret, and no legacy secret, is in
+  her page or in any frame. Sam's page has the controls; his "Show secret" on the `legacy` hook
+  still reads `GET /api/agents/<id>/hook`.
+- **A long mailbox does not slow the chat.** Given Scout has received 100,000 mails and 300 chat
+  messages, the first read and every "Load earlier messages" read the same number of rows as with
+  no mail at all (the scan guard's mailbox history).
 - **Scroll back.** Given the 300 messages, when Sam presses "Load earlier messages", the chat calls
   `GET /messages/latest?before=<older>` and adds 50 older messages above, in order. After six pages
   the button is gone (`older: null`).
@@ -72,12 +78,24 @@
   dropped as above.
 - **Watched by two.** Given Sam and Ana both have Scout's page open, both see the same frames in the
   same order, including Sam's own message and the tokens.
-- **Answering mail (stage 7).** Given Sam mailed Scout and has its page open, the preview appears as
-  an agent bubble headed "Answering your email …", and the settled reply replaces it.
+- **Answering mail (stage 7).** Given Sam mailed Scout "Seed Swap ideas" and has its page open, the
+  mail itself does not appear in the chat. The preview appears as an agent bubble headed "Answering
+  your email "Seed Swap ideas"" from the first `token` frame (its `answering`), and the settled
+  reply, with the same header, replaces it.
+- **Answering a webhook.** Given an `instruction` hook given to "Zapier: allotment form" starts a
+  turn while Sam watches, the preview is headed "Answering webhook Zapier: allotment form".
+- **A refused arrival is told in chat.** Given that hook asks for a forum outside its scope, no
+  action runs, and a reply giving the reason arrives as a `message` frame (with `answering`),
+  replacing any preview. The delivery's own status change sends no frame.
+- **Arrivals that start nothing send nothing.** Given mail from a stranger arrives, or a hook's
+  delivery is over its daily cap, no frame is sent to any socket.
 - **Approval pushed.** Given Ana asks for a public forum, when the turn waits for an admin, every
   open page receives an `approval` frame. Sam (an admin) sees the card with Grant and Revoke, and Ana
   sees it without them. When Sam grants it, the card's status changes on both pages, and the follow-up
   reply arrives as a `message` frame.
+- **Who asked, on a live card.** Given the approval was asked for by Ana in chat, the card names
+  her as the loaded list does; by mail from `ana@example.com`, it shows that address; by the hook
+  given to "Zapier: allotment form", it shows "Zapier: allotment form".
 - **Nobody watching.** Given no socket is open, a turn makes no `stream` call and writes the same
   rows as in stage 7.
 - **The socket only listens.** Given a client sends anything but `ping` on the socket, the socket is
@@ -89,7 +107,9 @@
   page polls until it reconnects. When it reconnects with `after=<last cursor>&resume=1006`, it gets
   `ready` and then the changes it missed, and the reply appears once.
 - **Far behind.** Given more than 50 changes happened while Sam was disconnected, `ready` says
-  `catchUp: false`, and the page pages `GET /messages?after=` until it reaches the `ready` cursor.
+  `catchUp: false`. The page reloads the chat from `GET /messages/latest` (the newest 50) and
+  reconnects with its `head`. It does not page `GET /messages?after=` forward through everything it
+  missed; older messages are behind "Load earlier messages".
 - **Backoff.** Given the socket cannot connect, the page retries after about 1, 2, 4, 8, 16, then 30
   seconds, and polls meanwhile (1 s while a reply is owed, 5 s otherwise, only while the tab is
   visible).
@@ -143,14 +163,21 @@ Counted by `rows-per-turn.test.ts`, home plus ledger, on a later turn:
 
 - **A plain turn streamed to an open socket:** **31**, as with no socket.
 - **A forum turn streamed:** **40**, as with no socket.
-- **Mail- and webhook-started turns:** stage 7's numbers, unchanged by a socket.
+- **A public forum that waits for an admin:** **39**.
+- **Mail- and webhook-started turns:** stage 7's numbers, unchanged by a socket: owner mail 31
+  plain and 40 forum; webhook 28 plain, 37 post, and 36 refused out of scope (its reply is published
+  at no extra row).
 - **The upgrade, `stream`, frames, `opening`, `latest`, `dropViewer`, a lease end:** 0 rows each.
+- **Reads that do not grow.** `opening`, `latest`, the strict `messages` check, and the upgrade's
+  catch-up read the same number of rows at 1,000 and 100,000 history rows, in a chat-heavy, a
+  mixed, and a mail-only home (the scan guard).
 - **`stream` calls:** at most 16 per turn, none when nobody watches, and never more than one in
   flight. The `interaction` point's `liveCalls` reports them.
 
 ### Meters
 
-- **A watched turn.** Its `interaction` point has `liveCalls` > 0 and a `firstTokenMs`.
+- **A watched turn.** Its `interaction` point has `liveCalls` > 0 and a `firstTokenMs`, measured
+  from when the home stored the root (a mail's or a delivery's arrival included), and its `channel`.
 - **An unwatched turn.** `liveCalls: 0`, `firstTokenMs: null`.
 - **Every upgrade.** One `live` point: `opened`, or the refusal, with `resumeCode` and `gapMs` as
   the client reported them.
@@ -167,7 +194,11 @@ Counted by `rows-per-turn.test.ts`, home plus ledger, on a later turn:
 - The home holds a timer, an open RPC session, or an outgoing socket that keeps it from hibernating.
 - A socket is accepted without a session, a member row read from D1, and the home's ownership
   check, or keeps receiving after its viewer was removed or its lease ended.
-- A frame carries a hook secret or anything a member may not read.
+- A frame, `opening`, or anything the page loads carries a hook secret or the legacy secret, or
+  anything a member may not read.
+- A read stage 8 adds reads more rows as history grows, or a client pages forward through
+  everything it missed.
+- An arrival's own status change, or an arrival that starts no turn, sends a frame.
 - An unreadable, foreign, or future chat cursor replays the conversation.
 - The agent page loads a conversation from its first message.
 - The page reloads the document to recover a socket.

@@ -189,8 +189,8 @@ Starter list — keep, cut, or replace:
 - [ ] Commit `address/IDEA.md` and `index.json` in the ideas repo.
 - [ ] The template's sign-in rate limit trips after about four quick sign-ins under `bun run dev`.
       Use `preview:e2e` for repeated e2e runs.
-- [ ] Delete `src/lib/modules/agents/adapters/webhooks/hook-verifier.ts` and its test: unused since
-      stage 7 (verification moved into the home), kept until Sam approves deleting files.
+- [x] Deleted `src/lib/modules/agents/adapters/webhooks/hook-verifier.ts` and its test (2026-12-12,
+      Sam approved; commit 322051c).
 - [ ] Styling slice, when the product's shape is clearer.
 - [ ] Remove lazy adoption after the next deploy (see the stage 4 note above).
 - [ ] Turn on D1 read and write billing notifications and account budget alerts at 50%, 80%, and
