@@ -542,6 +542,51 @@ test("an outsider sees nothing of an organisation's forum", async ({ page, brows
 	expect(listed.map((place: { placeId: string }) => place.placeId)).not.toContain(placeId);
 });
 
+test("an agent cannot post into another organisation's public forum by id", async ({
+	page,
+	browser
+}) => {
+	// Another organisation runs a public forum, approved by its own admin.
+	const other = await (await browser.newContext()).newPage();
+	await signInFresh(other);
+	const theirAgent = await birth(other.request, 'Keeper');
+	const title = `Seed Swap ${crypto.randomUUID().slice(0, 8)}`;
+	await ask(other.request, theirAgent, `Create a public forum called ${title}`);
+	const approval = await pendingApproval(
+		other.request,
+		theirAgent,
+		`Create the public forum ${title}`
+	);
+	const granted = await other.request.post(`/api/agents/${theirAgent}/approvals/${approval.id}`, {
+		data: { decision: 'grant' }
+	});
+	expect(granted.status()).toBe(200);
+	let theirPlace = '';
+	await expect
+		.poll(
+			async () => {
+				const listed = await other.request.get(`/api/agents/${theirAgent}/trail?limit=200`);
+				const created = (await listed.json()).items.find(
+					(receipt: WireReceipt) => receipt.verb === 'create' && receipt.actionId
+				);
+				theirPlace = created?.target?.replace('place:', '') ?? '';
+				return theirPlace;
+			},
+			{ timeout: turnTimeout }
+		)
+		.not.toBe('');
+	const before = await placeReceipts(other.request, theirPlace);
+
+	// Our owner names that forum by id: the agent treats it as no place here, and nothing is posted.
+	await signInFresh(page);
+	const ours = await birth(page.request);
+	const { message } = await instruct(page.request, ours, `Post "hello" in place:${theirPlace}`);
+	expect(await settled(page.request, ours, message.id)).toMatchObject({ status: 'refused' });
+	const refusal = (await trail(page.request, ours)).filter((receipt) => receipt.actionId);
+	expect(refusal.every((receipt) => receipt.target !== `place:${theirPlace}`)).toBe(true);
+	expect(await placeReceipts(other.request, theirPlace)).toEqual(before);
+});
+
 test('a zero budget refuses the turn, and nothing acts', async ({ page }) => {
 	await signInFresh(page);
 	const api = page.request;

@@ -537,12 +537,11 @@ export function turnPlacesFor(env: Env): TurnPlaces {
 	const places = createPlaces(env);
 	return {
 		async resolve(organizationId, place) {
-			// A place id skips the read; the place itself checks access when the action runs.
-			if (place.startsWith('place:')) return place.slice('place:'.length) || null;
-			const label = labelFrom(place);
-			if (!label) return null;
-			const opened = await places.open({ organizationId, actor: null }, label);
-			// Only the organisation's own place: a public place elsewhere with that label is not it.
+			// Ids and labels resolve the same way: only the organisation's own place counts, so a
+			// model-proposed `place:<id>` cannot point the agent at another organisation's public place.
+			const ref = place.startsWith('place:') ? place.slice('place:'.length) : labelFrom(place);
+			if (!ref) return null;
+			const opened = await places.open({ organizationId, actor: null }, ref);
 			if (!opened.ok || opened.value.listing.organizationId !== organizationId) return null;
 			return opened.value.listing.placeId;
 		},
@@ -569,6 +568,10 @@ export function turnPlacesFor(env: Env): TurnPlaces {
 				input.placeId
 			);
 			if (!opened.ok) return placeAnswer(opened, () => null as never);
+			// Re-checked at dispatch: an agent posts only in its own organisation's places.
+			if (opened.value.listing.organizationId !== input.organizationId) {
+				return { ok: false, reason: 'no_place' };
+			}
 			const place = opened.value;
 			if (input.threadId) {
 				const replied = await place.reply(input.threadId, { body: input.body }, input.action);
