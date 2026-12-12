@@ -13,6 +13,12 @@ with what it actually cost in that agent's ledger. Each agent owns its own model
 agent starts on the recommended models and $1.00 a day. When there is no key or no budget left,
 nothing is spent and the reason is recorded. The owner sees every agent's spending in one overview.
 
+A chat turn thinks through the turns Queue (agents stage 6): the consumer calls the model outside any
+Durable Object, on the agent's sealed key, routed by the `plan` task, which starts with Claude Haiku
+5.5. Outside production, an agent with no key is answered by the fake model, a scripted planner that
+proposes actions in the same shape a real model must. Every thought reports what it wrote to the
+agent's ledger, so each completed action can be metered without writing telemetry anywhere.
+
 ## Examples
 
 - Given no model key is connected, when an agent is asked to think, it is refused with "No model key
@@ -33,13 +39,27 @@ nothing is spent and the reason is recorded. The owner sees every agent's spendi
   whole exposure, and what each agent spent today.
 - Given the AI Gateway's guardrails block a prompt, the thought is refused with "The safety screen
   blocked this" and no other model is tried.
+- Given Sam's message is queued, when Sam saves a $0 budget before the consumer reserves, the
+  thought re-reads its settings and is refused `budget_used`: no model is called, no action is
+  written, and the message settles `refused` with the budget's reason.
+- Given Scout thinks on "Personal" in production and its own `plan` route is the recommendation, a
+  turn's model call is Claude Haiku 5.5 through OpenRouter on that sealed key, and the cost OpenRouter
+  reports is what the owner paid.
+- Given Scout has no key outside production and Sam sends "Create a forum called Allotment Swap",
+  the fake model proposes `create_forum` with the title Allotment Swap; "What can you do?" gets a
+  labelled rehearsal reply that never acts.
+- Given a thought that tried two models, its meter adds up the ledger rows every reservation and
+  settlement wrote, and gives the ledger's size after the last.
 
 ## Contract anchors
 
 - Product vocabulary: `src/lib/modules/thinking/domain/` (`agent.ts`, `task.ts`, `routing.ts`,
   `budget.ts`, `prompt.ts`)
 - External capabilities: `src/lib/modules/thinking/ports/`
-- Behaviour: `src/lib/modules/thinking/application/think.ts`
+- Behaviour: `src/lib/modules/thinking/application/think.ts`; the turns consumer,
+  `src/lib/composition/turns.ts`
 - Proof: `domain/routing.test.ts`, `domain/prompt.test.ts`,
   `adapters/cloudflare/ledger-store.test.ts`, `adapters/cloudflare/rollup-store.test.ts`,
-  `adapters/in-memory/thinking-flow.test.ts`, `tests/e2e/thinking.e2e.ts`
+  `adapters/in-memory/thinking-flow.test.ts`, `adapters/in-memory/planner.test.ts`,
+  `adapters/openrouter/model-gateway.test.ts`, `src/lib/composition/turns.test.ts`,
+  `tests/e2e/thinking.e2e.ts`

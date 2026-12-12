@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { openPlace } from './open-place';
 import {
+	ActionConflictError,
 	InvalidPostError,
 	PlaceNotFoundError,
 	PlaceUnavailableError,
@@ -11,16 +12,17 @@ import { placeRules, type PlaceListing, type PlaceProfile, type Viewer } from '.
 import type { PlaceReceipt } from '../domain/receipt';
 import type { Post, Thread } from '../domain/thread';
 import type { PlaceDirectory } from '../ports/place-directory';
-import type { PlaceHomes } from '../ports/place-homes';
+import type { PlaceAction, PlaceHomes } from '../ports/place-homes';
 import type { PlacesDependencies } from './dependencies';
 
 const at = new Date('2026-12-08T10:00:00Z');
+const gardenId = '5d0c7c1e-8f43-4b8e-9f5a-0d7b6f1e2a33';
 
 function listing(overrides: Partial<PlaceListing> = {}): PlaceListing {
 	return {
-		placeId: 'place-garden',
+		placeId: gardenId,
 		slug: 'garden-club',
-		address: 'place:garden-club',
+		address: `place:${gardenId}`,
 		title: 'Garden club',
 		description: 'Seeds, soil, and swaps.',
 		visibility: 'public',
@@ -37,8 +39,15 @@ function memoryDirectory(listings: PlaceListing[]): PlaceDirectory {
 			return 'claimed';
 		},
 		async release() {},
-		async findBySlug(slug) {
-			return listings.find((entry) => entry.slug === slug) ?? null;
+		async findById(placeId) {
+			return listings.find((entry) => entry.placeId === placeId) ?? null;
+		},
+		async findBySlug(slug, organizationId) {
+			return (
+				listings.find((entry) => entry.slug === slug && entry.organizationId === organizationId) ??
+				listings.find((entry) => entry.slug === slug && entry.visibility === 'public') ??
+				null
+			);
 		},
 		async listForOrganisation(organizationId) {
 			return listings.filter((entry) => entry.organizationId === organizationId);
@@ -52,13 +61,14 @@ function memoryDirectory(listings: PlaceListing[]): PlaceDirectory {
 interface HomeCalls {
 	threads: { placeId: string; limit: number }[];
 	receipts: { placeId: string; limit: number }[];
+	actions: (PlaceAction | undefined)[];
 }
 
 /** One in-memory home per place id, just faithful enough to exercise the use case. */
 function memoryHomes(options: { unreachable?: boolean; homeless?: boolean } = {}) {
 	const threads: Thread[] = [];
 	const posts: Post[] = [];
-	const calls: HomeCalls = { threads: [], receipts: [] };
+	const calls: HomeCalls = { threads: [], receipts: [], actions: [] };
 	let seq = 0;
 
 	const guard = () => {
@@ -75,7 +85,7 @@ function memoryHomes(options: { unreachable?: boolean; homeless?: boolean } = {}
 			return {
 				placeId,
 				slug: 'garden-club',
-				address: 'place:garden-club',
+				address: `place:${placeId}`,
 				type: 'genesis.collection',
 				title: 'Garden club',
 				description: 'Seeds, soil, and swaps.',
@@ -128,7 +138,12 @@ function memoryHomes(options: { unreachable?: boolean; homeless?: boolean } = {}
 			};
 			threads.push(thread);
 			posts.push(post);
-			return { thread, post, receipts: [] };
+			calls.actions.push(start.action);
+			const receipts = [
+				{ verb: 'create' } as PlaceReceipt,
+				{ verb: 'post', actionId: start.action?.id ?? null } as PlaceReceipt
+			];
+			return { ok: true, thread, post, receipts };
 		},
 		async reply(_placeId, reply) {
 			guard();
@@ -150,7 +165,8 @@ function memoryHomes(options: { unreachable?: boolean; homeless?: boolean } = {}
 				createdAt: reply.at
 			};
 			posts.push(post);
-			return { ok: true, post, receipt: {} as PlaceReceipt };
+			calls.actions.push(reply.action);
+			return { ok: true, post, receipt: { actionId: reply.action?.id ?? null } as PlaceReceipt };
 		},
 		async receipts(placeId, limit) {
 			guard();
@@ -187,6 +203,27 @@ async function open(deps: PlacesDependencies, viewer: Viewer, slug = 'garden-clu
 }
 
 describe('opening a place', () => {
+	it('opens by id, by `place:<id>`, and by label, to the same listing', async () => {
+		const { deps } = world();
+
+		for (const ref of [gardenId, `place:${gardenId}`, 'garden-club']) {
+			const place = await open(deps, member, ref);
+			expect(place.listing.placeId).toBe(gardenId);
+		}
+	});
+
+	it("resolves a label to the viewer's own organisation's place first", async () => {
+		const ours = listing({
+			placeId: '0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b',
+			organizationId: 'org-b',
+			visibility: 'organisation'
+		});
+		const { deps } = world([listing(), ours]);
+
+		expect((await open(deps, outsider)).listing.placeId).toBe(ours.placeId);
+		expect((await open(deps, member)).listing.placeId).toBe(gardenId);
+	});
+
 	it('is not found when no place has the slug', async () => {
 		const { deps } = world();
 
@@ -234,7 +271,7 @@ describe('opening a place', () => {
 			placeRules.pageMax,
 			placeRules.pageDefault
 		]);
-		expect(home.calls.receipts).toEqual([{ placeId: 'place-garden', limit: 5 }]);
+		expect(home.calls.receipts).toEqual([{ placeId: gardenId, limit: 5 }]);
 	});
 
 	it('describes itself from its profile, with hrefs on the origin it was reached at', async () => {
@@ -243,8 +280,8 @@ describe('opening a place', () => {
 
 		const description = await place.describe('https://address.example');
 
-		expect(description.address).toBe('place:garden-club');
-		expect(description.operations[0].href).toBe('https://address.example/api/places/garden-club');
+		expect(description.address).toBe(`place:${gardenId}`);
+		expect(description.operations[0].href).toBe(`https://address.example/api/places/${gardenId}`);
 	});
 
 	it('reports a homeless listing as unavailable rather than describing nothing', async () => {
@@ -378,5 +415,47 @@ describe('posting in a place', () => {
 
 		expect(read.ok && read.value.posts.items).toHaveLength(1);
 		expect(missing).toEqual({ ok: false, error: expect.any(PlaceNotFoundError) });
+	});
+});
+
+describe('posting for an action', () => {
+	const action = { id: 'action-a', inputHash: 'sha256:first' };
+
+	it('passes the action to the place and returns the receipt that carries it', async () => {
+		const { deps, home } = world();
+		const place = await open(deps, member);
+
+		const started = await place.startThread({ body: 'Welcome!\nGlad you are here.' }, action);
+		if (!started.ok) throw started.error;
+		const replied = await place.reply(started.value.thread.threadId, { body: 'Hi' }, action);
+
+		expect(home.calls.actions).toEqual([action, action]);
+		expect(started.value.receipt.actionId).toBe('action-a');
+		expect(replied.ok && replied.value.receipt.actionId).toBe('action-a');
+	});
+
+	it('takes a missing thread title from the first line of the body', async () => {
+		const { deps } = world();
+		const place = await open(deps, member);
+
+		const started = await place.startThread({ title: null, body: '\n Welcome!\nMore below.' });
+
+		expect(started.ok && started.value.thread.title).toBe('Welcome!');
+	});
+
+	it('reports a changed input for a committed action as a conflict', async () => {
+		const { deps } = world();
+		deps.homes.reply = async () => ({ ok: false, reason: 'conflict' });
+		deps.homes.startThread = async () => ({ ok: false, reason: 'conflict' });
+		const place = await open(deps, member);
+
+		expect(await place.reply('t', { body: 'Hi' }, action)).toEqual({
+			ok: false,
+			error: expect.any(ActionConflictError)
+		});
+		expect(await place.startThread({ title: 'Hi', body: 'Hi' }, action)).toEqual({
+			ok: false,
+			error: expect.any(ActionConflictError)
+		});
 	});
 });

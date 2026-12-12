@@ -30,10 +30,10 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 	};
 };
 
-// Shape only. Slug, title, and visibility rules belong to the domain and are applied by the use
-// case, which is what turns a malformed slug into a message in the product's own words.
+// Shape only. Label, title, and visibility rules belong to the domain and are applied by the use
+// case, which is what turns a malformed label into a message in the product's own words.
 const createForm = createValidator<{
-	slug: string;
+	slug?: string;
 	title: string;
 	description?: string;
 	visibility?: string;
@@ -47,10 +47,10 @@ const createForm = createValidator<{
 		visibility: { type: 'string', maxLength: 32 },
 		as: { type: 'string', maxLength: 64 }
 	},
-	required: ['slug', 'title'],
+	required: ['title'],
 	// Anything else is refused, never ignored: owner and actor come from the session only.
 	additionalProperties: false,
-	errorMessage: 'A place needs a slug and a title.'
+	errorMessage: 'A place needs a title.'
 });
 
 export const actions: Actions = {
@@ -80,6 +80,6 @@ export const actions: Actions = {
 		if (!result.ok)
 			return fail(statusOf(result.error), { message: result.error.message, failed: true });
 
-		redirect(303, `/app/places/${result.value.listing.slug}`);
+		redirect(303, `/app/places/${result.value.listing.placeId}`);
 	}
 };

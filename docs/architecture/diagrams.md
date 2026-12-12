@@ -33,7 +33,7 @@ flowchart LR
     PH[["PlaceHome DO, one per place"]]:::built
     TL[["ThinkingLedger DO, one per agent<br/>model settings, budget, usage"]]:::built
     Roll[["Org usage rollup DO"]]:::built
-    Q["Queue + turn consumer"]:::planned
+    Q["Turns Queue + consumer<br/>/hooks/turns (stage 6)"]:::built
     R2[("R2 address-files<br/>attachments")]:::built
     KV[("KV<br/>sessions, mail routes;<br/>planned: head pointers")]:::built
     World[("Shared world plane<br/>R2 immutable versions +<br/>edge cache (ADR 0006)")]:::planned
@@ -69,8 +69,10 @@ flowchart LR
 
 ## 2. A chat turn, end to end
 
-Delivery never waits for the model. Steps 1–4 are built (with a placeholder "received" reply). The
-model, queue, and live socket are next.
+Delivery never waits for the model. Since agents stage 6 the whole turn is built: the home hands a
+pointer to the turns Queue, and the consumer thinks on the `plan` route and may propose one action
+(`features/agents/stage6/docs/plan.md`). `bun run dev` keeps the placeholder "received" reply. The
+live socket is next (stage 8).
 
 ```mermaid
 sequenceDiagram
@@ -78,7 +80,7 @@ sequenceDiagram
   participant App as Expo app / web
   participant W as Worker
   participant H as AgentHome DO
-  participant Q as Queue consumer (planned)
+  participant Q as Turns Queue consumer
   participant T as think() + ThinkingLedger
   participant G as AI Gateway, OpenRouter
 
@@ -87,16 +89,17 @@ sequenceDiagram
   H->>H: store item once, post receipt, outbox turn (one transaction)
   H-->>App: 202 {message: delivered, receipt}
   H->>H: alarm runs deliverOutbox, Turns.begin(turn)
-  Note over H: today placeholderTurns answers "received"
-  H-->>Q: enqueue turn (planned), status thinking
-  Q->>T: think(agent, task=reply, messages tagged by trust)
+  Note over H: bun run dev keeps placeholderTurns ("received")
+  H-->>Q: enqueue {agentId, messageId}, status thinking
+  Q->>H: turnContext(messageId): parts tagged by trust, tainted
+  Q->>T: think(agent, task=plan, messages tagged by trust)
   T->>T: route by agent settings, reserve worst-case cost
   T->>T: screen untrusted content
   T->>G: chat/completions, owner key, metadata org+agent
   G-->>T: text + usage + cost
   T->>T: settle actual cost, push daily total to org rollup
-  T-->>Q: reply or refusal (budget_used, no_key, screened)
-  Q->>H: settle(messageId, outcome)
+  T-->>Q: reply, proposal, or refusal (budget_used, no_key, screened)
+  Q->>H: settle(messageId, outcome), or propose then dispatch to the place and complete
   H->>H: reply item, receipt caused by owner's message
   App->>W: GET /messages?after=cursor (poll, WebSocket planned)
   W-->>App: owner message answered + agent reply
@@ -174,8 +177,9 @@ flowchart LR
   Task["task: reply / classify /<br/>summarise / plan / reason"] --> Route{"route()"}:::built
   S --> Route
   R --> Route
-  Route -->|reply, classify| Haiku["Haiku 5.5<br/>$0.10 in / $0.50 out per Mtok"]
-  Route -->|plan| Sonnet["Sonnet 5.5<br/>$2 / $10"]
+  Route -->|reply, classify, plan| Haiku["Haiku 5.5<br/>$0.10 in / $0.50 out per Mtok"]
+  Haiku -. plan fails .-> Gemini["Gemini 3.8 Flash"]
+  Gemini -. plan fails .-> Sonnet["Sonnet 5.5<br/>$2 / $10"]
   Route -->|reason| Opus["Opus 5.5<br/>$4 / $20"]
   Route -->|over budget| Refuse["refusal: budget_used"]
   Haiku -. fails .-> FB["fallback model<br/>DeepSeek V4.1 Flash"]

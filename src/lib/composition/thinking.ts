@@ -10,7 +10,9 @@ import {
 	createCredentialVault,
 	createProviderLoader,
 	executeSealed,
-	sealConnection
+	sealConnection,
+	type ConnectionRepository,
+	type CredentialVault
 } from '$lib/modules/integrations/server';
 import {
 	createThinking,
@@ -42,23 +44,39 @@ export function thinkingFor(env: Env): Thinking {
  * The provider loader reads the app's settings from `env`, so the OpenRouter provider routes through
  * Cloudflare AI Gateway when `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, and `AI_GATEWAY_TOKEN` are set.
  */
-function openRouterKeys(env: Env): {
-	connections: OpenRouterConnections;
-	catalogue: KeyCatalogue;
-} {
-	const repository = createConnectionRepository(env.DB);
+function openRouterKeys(env: Env): OpenRouterKeys {
 	const secrets = env as unknown as Record<string, string | undefined>;
 	let vault: ReturnType<typeof createCredentialVault> | undefined;
-	// Read lazily, as `createIntegrations` does: listing keys needs no secret, and a missing one
-	// surfaces as an authentication failure on the call itself.
-	const vaultOf = () => {
-		if (!env.INTEGRATION_CREDENTIAL_KEY) {
-			throw new Error('INTEGRATION_CREDENTIAL_KEY is not set.');
-		}
-		return (vault ??= createCredentialVault(env.DB, { key: env.INTEGRATION_CREDENTIAL_KEY }));
-	};
-	const loadProvider = createProviderLoader((key) => secrets[key]);
+	return openRouterKeysFrom({
+		repository: createConnectionRepository(env.DB),
+		// Read lazily, as `createIntegrations` does: listing keys needs no secret, and a missing one
+		// surfaces as an authentication failure on the call itself.
+		vault: () => {
+			if (!env.INTEGRATION_CREDENTIAL_KEY) {
+				throw new Error('INTEGRATION_CREDENTIAL_KEY is not set.');
+			}
+			return (vault ??= createCredentialVault(env.DB, { key: env.INTEGRATION_CREDENTIAL_KEY }));
+		},
+		loadProvider: createProviderLoader((key) => secrets[key])
+	});
+}
 
+export interface OpenRouterKeys {
+	readonly connections: OpenRouterConnections;
+	readonly catalogue: KeyCatalogue;
+}
+
+/**
+ * The same wiring from its parts, so a test can run a real model call end to end (sealing, the
+ * integrations executor, the OpenRouter provider) against a recorded response, with in-memory
+ * connections and vault and no network (agents stage 6).
+ */
+export function openRouterKeysFrom(parts: {
+	readonly repository: ConnectionRepository;
+	readonly vault: () => CredentialVault;
+	readonly loadProvider: ReturnType<typeof createProviderLoader>;
+}): OpenRouterKeys {
+	const { repository, vault: vaultOf, loadProvider } = parts;
 	return {
 		catalogue: {
 			async list(organizationId) {

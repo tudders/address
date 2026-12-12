@@ -14,7 +14,7 @@ import {
 	readQuery,
 	type PageQuery
 } from '$lib/composition/json-api';
-import { agentRules } from '$lib/modules/agents/client';
+import { agentRules, messageRules } from '$lib/modules/agents/client';
 import { agentEmailDomain } from '$lib/modules/agents/server';
 import { createValidator } from '$lib/shared/validation';
 import { json } from '@sveltejs/kit';
@@ -33,17 +33,20 @@ export const GET: RequestHandler = ({ url, locals, platform }) =>
 	});
 
 // Shape only, at twice the domain's limits: the use case refuses an over-long name in the product's
-// own words. There is no handle: an agent's identity is an id made at birth (ADR 0007).
-const birthBody = createValidator<{ name: string; purpose: string }>({
+// own words. There is no handle: an agent's identity is an id made at birth (ADR 0007). `clientId`
+// (stage 6) makes a retried birth find the agent the first attempt made.
+const birthBody = createValidator<{ name: string; purpose: string; clientId?: string }>({
 	type: 'object',
 	properties: {
 		name: { type: 'string', maxLength: agentRules.nameMax * 2 },
-		purpose: { type: 'string', maxLength: agentRules.purposeMax * 2 }
+		purpose: { type: 'string', maxLength: agentRules.purposeMax * 2 },
+		clientId: { type: 'string', maxLength: messageRules.clientIdMax * 2 }
 	},
 	required: ['name', 'purpose'],
 	// Anything else is refused, never ignored: owner and actor come from the session only.
 	additionalProperties: false,
-	errorMessage: 'An agent is born with a name and a purpose — strings, nothing else.'
+	errorMessage:
+		'An agent is born with a name and a purpose, and optionally a clientId — strings, nothing else.'
 });
 
 export const POST: RequestHandler = ({ request, locals, platform }) =>

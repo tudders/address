@@ -13,6 +13,7 @@ export function statusOf(error: PlacesError): number {
 		case 'not_found':
 			return 404;
 		case 'slug_taken':
+		case 'conflict':
 			return 409;
 		case 'place_unavailable':
 			return 503;

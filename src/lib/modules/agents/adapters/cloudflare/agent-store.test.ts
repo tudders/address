@@ -290,7 +290,7 @@ describe('a conversation', () => {
 		const sent = await posted();
 
 		expect(store.pending()).toEqual([
-			{ id: expect.any(String), kind: 'turn', messageId: sent.message.id }
+			{ id: expect.any(String), kind: 'turn', messageId: sent.message.id, rows: expect.any(Number) }
 		]);
 		expect(store.turnFor(sent.message.id)).toEqual({
 			agentId: 'agent-1',
@@ -300,7 +300,8 @@ describe('a conversation', () => {
 			messageId: sent.message.id,
 			author: 'user:alice',
 			body: 'hello',
-			receivedAt: at(1)
+			receivedAt: at(1),
+			homeRows: 0
 		});
 	});
 
@@ -507,7 +508,8 @@ describe('delivering the outbox', () => {
 			begin: async (turn) => {
 				begun.push(turn.messageId);
 				return { kind: 'answered', body: 'received' };
-			}
+			},
+			act: async () => {}
 		};
 
 		await deliverOutbox(store, { directory, turns, now });
@@ -524,25 +526,32 @@ describe('delivering the outbox', () => {
 	it('marks the message thinking when the answer will come later', async () => {
 		await post('c-1');
 
-		await deliverOutbox(store, { directory, turns: { begin: async () => null }, now });
+		await deliverOutbox(store, {
+			directory,
+			turns: { begin: async () => null, act: async () => {} },
+			now
+		});
 
 		expect(store.messages(null, 10).items.map((message) => message.status)).toEqual(['thinking']);
 		expect(store.pending()).toEqual([]);
 	});
 
-	it('keeps a turn that could not be handed on, to try again', async () => {
+	it('keeps a turn that could not be handed on, thinking, to try again', async () => {
 		await post('c-1');
 		const failing: Turns = {
 			begin: async () => {
 				throw new Error('queue unavailable');
-			}
+			},
+			act: async () => {}
 		};
 
 		await expect(deliverOutbox(store, { directory, turns: failing, now })).rejects.toThrow(
 			'queue unavailable'
 		);
 		expect(store.pending()).toHaveLength(1);
-		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'delivered' });
+		// Stage 6: the message is marked thinking before it is handed on, so the rows that wrote are
+		// counted in the turn message. A retry hands it on from there.
+		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'thinking' });
 	});
 });
 

@@ -9,3 +9,6 @@ bun.lockb
 /static/
 /drizzle/
 /worker-configuration.d.ts
+
+# Agent worktrees
+/.claude/worktrees/

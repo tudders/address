@@ -19,7 +19,7 @@ import { chainFor } from '../domain/routing';
 import { isTaskKind, profileOf, type TaskKind } from '../domain/task';
 import type { UsageRecord } from '../domain/usage';
 import type { ModelFailure } from '../ports/model-gateway';
-import type { Settlement } from '../ports/usage-ledger';
+import type { LedgerMeter, Settlement } from '../ports/usage-ledger';
 import type { ThinkingDependencies } from './dependencies';
 
 export interface ThinkInput {
@@ -44,7 +44,16 @@ export interface ThinkInput {
 	readonly onText?: (delta: string) => void;
 }
 
-export type Thought =
+/**
+ * What the thought cost the agent's ledger, summed over every attempt (agents stage 6 meters):
+ * rows written by each reserve and settle, and the ledger's size after the last.
+ */
+export interface ThoughtMeter {
+	readonly ledgerRowsWritten: number;
+	readonly ledgerBytes: number;
+}
+
+export type Thought = (
 	| {
 			readonly ok: true;
 			readonly text: string;
@@ -53,6 +62,11 @@ export type Thought =
 			readonly usage: UsageRecord | null;
 			/** Models tried, including the one that answered. */
 			readonly attempts: number;
+			/**
+			 * Answered without a key, by the rehearsal gateway (outside production only). Nobody paid for
+			 * it, whatever the usage record prices its tokens at.
+			 */
+			readonly rehearsed: boolean;
 			/** What the screen said about each screened part, for the caller to record. */
 			readonly screening: readonly ScreenedPart[];
 	  }
@@ -61,7 +75,8 @@ export type Thought =
 			readonly refusal: Refusal;
 			readonly attempts: number;
 			readonly screening: readonly ScreenedPart[];
-	  };
+	  }
+) & { readonly meter: ThoughtMeter };
 
 /** Key and guardrail problems are not the model's; trying another model cannot help. */
 function stopsTheChain(failure: ModelFailure): Refusal['code'] | null {
@@ -81,7 +96,11 @@ export const thinkRules = {
 async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promise<ScreenedPart[]> {
 	const chosen = input.messages
 		.map((part, index) => ({ part, index }))
-		.filter(({ part }) => part.trust === 'content' || input.screen === 'all');
+		// The agent's own words are never screened: they are not someone else's to inject through.
+		.filter(
+			({ part }) =>
+				part.trust === 'content' || (input.screen === 'all' && part.trust === 'instruction')
+		);
 	return Promise.all(
 		chosen.map(async ({ part, index }) => ({
 			index,
@@ -115,11 +134,20 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 
 	const scope = { organizationId: input.organizationId, agent: input.agent };
 	let screening: readonly ScreenedPart[] = [];
+	let ledgerRowsWritten = 0;
+	let ledgerBytes = 0;
+	const metered = (meter: LedgerMeter | undefined) => {
+		if (!meter) return;
+		ledgerRowsWritten += meter.rowsWritten;
+		ledgerBytes = meter.databaseSize;
+	};
+	const meter = (): ThoughtMeter => ({ ledgerRowsWritten, ledgerBytes });
 	const refuse = (code: Refusal['code'], attempts = 0): Thought => ({
 		ok: false,
 		refusal: refusal(code),
 		attempts,
-		screening
+		screening,
+		meter: meter()
 	});
 
 	// The settings and the chain routed from them. Read again when the ledger says they changed
@@ -170,6 +198,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		} catch {
 			return refuse('ledger_unavailable', attempts);
 		}
+		metered(reservation.meter);
 		if (!reservation.ok && reservation.stale) {
 			// Two saves landing between a read and a reserve, twice over, is an owner editing in a
 			// loop; refusing then is safer than chasing them.
@@ -182,7 +211,9 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			candidates = routed.chain;
 			continue;
 		}
-		if (!reservation.ok) return { ok: false, refusal: reservation.refusal, attempts, screening };
+		if (!reservation.ok) {
+			return { ok: false, refusal: reservation.refusal, attempts, screening, meter: meter() };
+		}
 
 		attempts++;
 		const model = reservation.model;
@@ -214,7 +245,9 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			};
 			let usage: UsageRecord | null = null;
 			try {
-				usage = await deps.ledger.settle(scope, settlement);
+				const { meter: settled, ...record } = await deps.ledger.settle(scope, settlement);
+				metered(settled);
+				usage = record;
 			} catch (cause) {
 				// The answer was paid for and is real; losing the record must not lose the answer. The
 				// reservation stays counted until it expires, so the budget errs on the safe side.
@@ -226,12 +259,14 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 				model: answer.servedBy,
 				usage,
 				attempts,
-				screening
+				rehearsed: reservation.key === null,
+				screening,
+				meter: meter()
 			};
 		}
 
 		try {
-			await deps.ledger.settle(scope, {
+			const failed = await deps.ledger.settle(scope, {
 				reservationId: reservation.id,
 				outcome: 'failed',
 				tokens: noTokens,
@@ -240,6 +275,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 				latencyMs,
 				at: finished
 			});
+			metered(failed.meter);
 		} catch (cause) {
 			console.error('thinking: could not record a failed call', cause);
 		}

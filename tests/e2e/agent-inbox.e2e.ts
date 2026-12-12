@@ -109,8 +109,9 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 
 	const inbox = await (await api.get(`/api/agents/${agentId}/inbox`)).json();
 	expect(inbox.next).toBeNull();
+	// The agent's own reply is `self` (stage 6): never an instruction, never someone else's content.
 	expect(inbox.items.map((item: WireEntry) => [item.channel, item.author, item.trust])).toEqual([
-		['chat', `agent:${agentId}`, 'content'],
+		['chat', `agent:${agentId}`, 'self'],
 		['chat', message.author, 'instruction'],
 		['webhook', 'hook:zapier', 'instruction']
 	]);

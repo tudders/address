@@ -1,6 +1,7 @@
 // The only server entry point for thinking. Routes and composition import this and nothing deeper.
 
 import { createLedgers } from './adapters/cloudflare/ledgers';
+import { createInMemoryLedger, type InMemoryLedger } from './adapters/in-memory/ledger';
 import { createHeuristicScreen } from './adapters/in-memory/prompt-screen';
 import { withRehearsal } from './adapters/in-memory/rehearsal';
 import { createOpenRouterCatalogue } from './adapters/openrouter/catalogue';
@@ -27,7 +28,9 @@ import {
 import type { LedgerScope } from './domain/agent';
 import type { AgentKey } from './domain/routing';
 import type { KeyCatalogue } from './ports/key-catalogue';
+import type { ModelGateway, ModelRequest } from './ports/model-gateway';
 import type { PromptScreen } from './ports/prompt-screen';
+import type { SettingsChange } from './ports/settings-store';
 
 export {
 	InvalidSettingsError,
@@ -38,7 +41,7 @@ export {
 } from './domain/errors';
 export type { AgentRef, LedgerScope } from './domain/agent';
 export type { ChangeSettingsInput, RouteView, SettingsView } from './application/settings';
-export type { ThinkInput, Thought } from './application/think';
+export type { ThinkInput, Thought, ThoughtMeter } from './application/think';
 export type {
 	AgentOverview,
 	BudgetView,
@@ -81,7 +84,7 @@ function screenFor(env: Env): PromptScreen {
 export function createThinking(env: Env, wiring: ThinkingWiring) {
 	const { ledger, settings, rollup } = createLedgers(env.THINKING_LEDGER, env.THINKING_ROLLUP);
 	const real = createOpenRouterGateway(wiring.connections);
-	const deps: ThinkingDependencies = {
+	return thinkingFrom({
 		catalogue: createOpenRouterCatalogue(),
 		gateway: wiring.rehearseWithoutKey ? withRehearsal(real) : real,
 		keys: wiring.keys,
@@ -92,8 +95,70 @@ export function createThinking(env: Env, wiring: ThinkingWiring) {
 		screen: screenFor(env),
 		now: () => new Date(),
 		newBoundary: () => crypto.randomUUID().slice(0, 8)
-	};
+	});
+}
 
+export interface InMemoryThinkingOptions {
+	/**
+	 * The OpenRouter side, for running the real gateway against a recorded response. Without it,
+	 * the only model is the rehearsal (so `rehearsal` must be true for anything to answer).
+	 */
+	readonly connections?: OpenRouterConnections;
+	readonly keys?: KeyCatalogue;
+	/** As `rehearseWithoutKey`: an agent with no key is answered by the fake model. */
+	readonly rehearsal: boolean;
+	readonly now?: () => Date;
+	/**
+	 * Called after each read of an agent's settings, before the thought reserves: where a test saves
+	 * a change "while the thought is under way".
+	 */
+	readonly afterSettingsRead?: (scope: LedgerScope, ledger: InMemoryLedger) => Promise<void>;
+}
+
+/**
+ * Thinking with in-memory ledgers and the OpenRouter catalogue, for other modules' tests (the turns
+ * consumer, agents stage 6). Never used by the app. `modelCalls` counts every request that reached
+ * a gateway, rehearsal included.
+ */
+export function createInMemoryThinking(options: InMemoryThinkingOptions) {
+	const ledger = createInMemoryLedger();
+	const modelCalls: ModelRequest[] = [];
+	const unkeyed: ModelGateway = {
+		host: 'openrouter',
+		complete: async () => ({ ok: false, kind: 'no_key', message: 'No key.', retryable: false })
+	};
+	const real = options.connections ? createOpenRouterGateway(options.connections) : unkeyed;
+	const routed = options.rehearsal ? withRehearsal(real) : real;
+	const gateway: ModelGateway = {
+		host: routed.host,
+		complete: (request) => {
+			modelCalls.push(request);
+			return routed.complete(request);
+		}
+	};
+	const thinking = thinkingFrom({
+		catalogue: createOpenRouterCatalogue(),
+		gateway,
+		keys: options.keys ?? { list: async () => [], seal: async () => null },
+		rehearsal: options.rehearsal,
+		ledger,
+		settings: {
+			read: async (scope) => {
+				const read = await ledger.read(scope);
+				await options.afterSettingsRead?.(scope, ledger);
+				return read;
+			},
+			write: (scope, change: SettingsChange) => ledger.write(scope, change)
+		},
+		rollup: ledger.rollup,
+		screen: createHeuristicScreen(),
+		now: options.now ?? (() => new Date()),
+		newBoundary: () => crypto.randomUUID().slice(0, 8)
+	});
+	return { ...thinking, ledger, modelCalls };
+}
+
+function thinkingFrom(deps: ThinkingDependencies) {
 	return {
 		/** Screen, route, reserve, call, record. Returns the reply or the reason there is none. */
 		think: (input: ThinkInput): Promise<Thought> => think(deps, input),
@@ -130,4 +195,4 @@ export function createThinking(env: Env, wiring: ThinkingWiring) {
 	};
 }
 
-export type Thinking = ReturnType<typeof createThinking>;
+export type Thinking = ReturnType<typeof thinkingFrom>;

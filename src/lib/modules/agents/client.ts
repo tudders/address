@@ -35,6 +35,13 @@ export {
 	type Trust
 } from './domain/item';
 export { hookRules } from './domain/hook';
+export {
+	approvalReasonText,
+	approvalStatuses,
+	type ApprovalReason,
+	type ApprovalStatus,
+	type ApprovalView
+} from './domain/approval';
 
 export { default as AgentDirectory } from './ui/agent-directory.svelte';
 export { default as AgentHomeView } from './ui/agent-home.svelte';

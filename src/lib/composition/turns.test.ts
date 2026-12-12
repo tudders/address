@@ -1,0 +1,867 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+	createInMemoryConnectionRepository,
+	createInMemoryCredentialVault,
+	createProviderLoader
+} from '$lib/modules/integrations/server';
+import { createInMemoryThinking } from '$lib/modules/thinking/server';
+import type {
+	Action,
+	ActionOutcome,
+	Approval,
+	Completed,
+	Gate,
+	Proposed,
+	ResolvedProposal,
+	Settled,
+	TurnAgent,
+	TurnContext,
+	TurnHomes,
+	TurnMessage,
+	TurnOutcome
+} from '$lib/modules/agents/server';
+import type { InteractionPoint, Meters, SecurityPoint } from './meters';
+import { openRouterKeysFrom } from './thinking';
+import {
+	consumeTurn,
+	mayApprove,
+	type PlaceActionRef,
+	type TurnPlaces,
+	type TurnPorts
+} from './turns';
+
+// The turns consumer end to end on fakes of the ports in models.md: a home that records actions as
+// the agents module's does (one per message, gated, completed once), places that commit an action id
+// with its first result, and real thinking on in-memory ledgers. The answer parser, the gate's
+// meter names, dispatch, and the authority check are the agents module's own. The fakes are
+// deliberately small; the agents and places modules prove their own halves.
+
+const organizationId = 'org-1';
+const scout: TurnAgent = {
+	id: 'agent-scout',
+	name: 'Scout',
+	purpose: 'Look after the allotment.',
+	organizationId,
+	jurisdiction: null
+};
+const at = new Date('2026-12-12T12:00:00Z');
+
+// --- a home that behaves like the agents module's, in memory -----------------------------------
+
+interface StoredMessage {
+	readonly id: string;
+	readonly author: `user:${string}`;
+	readonly text: string;
+	status: 'thinking' | 'answered' | 'refused' | 'failed';
+	reason: string | null;
+	/** Whether the turn read content (a stranger's mail arrived since the last chat message). */
+	readonly tainted: boolean;
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type StoredAction = Mutable<Action> & { outcome: ActionOutcome | null };
+
+/** Receipts and messages the consumer never reads: their shapes are the agents module's to test. */
+const unread = null as never;
+
+class FakeHome implements TurnHomes {
+	readonly messages = new Map<string, StoredMessage>();
+	readonly actions = new Map<string, StoredAction>();
+	readonly approvals = new Map<string, Approval>();
+	readonly replies: string[] = [];
+	readonly calls = { propose: 0, complete: 0, settle: 0 };
+	/** The place commits, then the consumer dies before `complete` is acknowledged. */
+	loseNextCompletion = false;
+	private size = 40_960;
+	private ids = 0;
+
+	private meter(rowsWritten: number) {
+		this.size += rowsWritten * 100;
+		return { rowsWritten, databaseSize: this.size };
+	}
+
+	post(text: string, options: { tainted?: boolean; author?: `user:${string}` } = {}): string {
+		const id = `message-${++this.ids}`;
+		this.messages.set(id, {
+			id,
+			author: options.author ?? 'user:sam',
+			text,
+			status: 'thinking',
+			reason: null,
+			tainted: options.tainted ?? false
+		});
+		return id;
+	}
+
+	private actionOf(messageId: string) {
+		return [...this.actions.values()].find((action) => action.messageId === messageId) ?? null;
+	}
+
+	async turnContext(agentId: string, messageId: string): Promise<TurnContext | null> {
+		expect(agentId).toBe(scout.id);
+		const message = this.messages.get(messageId);
+		if (!message || message.status !== 'thinking') return null;
+		return {
+			agent: scout,
+			message: { id: message.id, author: message.author, receiptId: 'r-1', trust: 'instruction' },
+			parts: [
+				{ trust: 'instruction', role: 'system', text: 'You are Scout.' },
+				...(message.tainted
+					? [{ trust: 'content' as const, source: 'email from bob@example.com', text: 'Hi!' }]
+					: []),
+				{ trust: 'instruction', role: 'user', text: message.text }
+			],
+			tainted: message.tainted,
+			action: this.actionOf(messageId),
+			meter: { rowsWritten: 0, databaseSize: this.size }
+		};
+	}
+
+	async actionContext(agentId: string, actionId: string) {
+		expect(agentId).toBe(scout.id);
+		const action = this.actions.get(actionId);
+		if (!action) return null;
+		return { action, approval: this.approvals.get(actionId) ?? null, agent: scout };
+	}
+
+	async propose(
+		agentId: string,
+		messageId: string,
+		proposals: readonly ResolvedProposal[],
+		tainted: boolean
+	): Promise<Proposed | null> {
+		this.calls.propose++;
+		const message = this.messages.get(messageId)!;
+		const existing = this.actionOf(messageId);
+		if (existing) {
+			return {
+				action: existing,
+				gate: { decision: 'run' },
+				approval: null,
+				reply: null,
+				meter: this.meter(0)
+			};
+		}
+
+		const first = proposals[0];
+		const gate: Gate =
+			proposals.length > 1
+				? { decision: 'refused', reason: 'too_many' }
+				: first.tool === 'unknown'
+					? { decision: 'refused', reason: 'unknown_tool' }
+					: first.tool === 'post' && !first.place
+						? { decision: 'refused', reason: 'no_place' }
+						: first.tool === 'create_forum' && first.visibility === 'public'
+							? { decision: 'approval', reason: 'public' }
+							: tainted && first.tool === 'create_forum'
+								? { decision: 'approval', reason: 'new_destination' }
+								: { decision: 'run' };
+
+		const input: Action['input'] =
+			first.tool === 'create_forum'
+				? {
+						tool: 'create_forum',
+						title: first.title,
+						visibility: first.visibility ?? 'organisation'
+					}
+				: first.tool === 'post'
+					? { tool: 'post', placeId: first.place, threadId: null, title: null, body: first.body }
+					: { tool: 'unknown' };
+		const id = `action-${++this.ids}`;
+		const action: StoredAction = {
+			id,
+			messageId,
+			initiator: message.author,
+			tool: first.tool,
+			destination:
+				first.tool === 'create_forum'
+					? `place:place-${this.ids}`
+					: first.tool === 'post' && first.place
+						? `place:${first.place}`
+						: null,
+			visibility: input.tool === 'create_forum' ? input.visibility : null,
+			input,
+			inputHash: JSON.stringify(input),
+			tainted,
+			status:
+				gate.decision === 'run'
+					? 'ready'
+					: gate.decision === 'approval'
+						? 'awaiting_approval'
+						: 'refused',
+			reason: gate.decision === 'refused' ? gate.reason : null,
+			result: null,
+			receiptId: null,
+			createdAt: at,
+			updatedAt: at,
+			outcome: null
+		};
+		this.actions.set(id, action);
+		let approval: Approval | null = null;
+		if (gate.decision === 'approval') {
+			approval = {
+				id: `approval-${id}`,
+				actionId: id,
+				reason: gate.reason,
+				status: 'pending',
+				requestedAt: at,
+				resolvedBy: null,
+				resolvedAt: null,
+				receiptId: null
+			};
+			this.approvals.set(id, approval);
+		}
+		if (gate.decision !== 'run') {
+			message.status = gate.decision === 'approval' ? 'answered' : 'refused';
+			this.replies.push(gate.decision === 'approval' ? 'An admin must approve this.' : gate.reason);
+		}
+		return {
+			action,
+			gate,
+			approval,
+			reply: null,
+			meter: this.meter(gate.decision === 'run' ? 2 : 4)
+		};
+	}
+
+	grant(actionId: string, by: `user:${string}`): void {
+		const approval = this.approvals.get(actionId)!;
+		this.approvals.set(actionId, {
+			...approval,
+			status: 'granted',
+			resolvedBy: by,
+			resolvedAt: at
+		});
+		this.actions.get(actionId)!.status = 'ready';
+	}
+
+	async complete(
+		agentId: string,
+		actionId: string,
+		outcome: ActionOutcome,
+		say: string
+	): Promise<Completed | null> {
+		this.calls.complete++;
+		if (this.loseNextCompletion) {
+			this.loseNextCompletion = false;
+			throw new Error('The acknowledgement was lost.');
+		}
+		const action = this.actions.get(actionId)!;
+		if (action.status !== 'ready') {
+			return { action, receipt: unread, reply: null, meter: this.meter(0) };
+		}
+		action.status = outcome.ok ? 'completed' : outcome.failed ? 'failed' : 'refused';
+		action.outcome = outcome;
+		const message = this.messages.get(action.messageId)!;
+		if (message.status === 'thinking') message.status = outcome.ok ? 'answered' : 'refused';
+		this.replies.push(say);
+		return { action, receipt: unread, reply: unread, meter: this.meter(4) };
+	}
+
+	async settle(agentId: string, messageId: string, outcome: TurnOutcome): Promise<Settled | null> {
+		this.calls.settle++;
+		const message = this.messages.get(messageId);
+		if (!message) return null;
+		if (message.status !== 'thinking')
+			return { message: unread, reply: null, meter: this.meter(0) };
+		message.status = outcome.kind;
+		message.reason = outcome.kind === 'answered' ? null : outcome.reason;
+		if (outcome.kind === 'answered') this.replies.push(outcome.body);
+		return {
+			message: unread,
+			reply: null,
+			meter: this.meter(outcome.kind === 'answered' ? 4 : 2)
+		};
+	}
+}
+
+// --- places that commit an action id with its first result ----------------------------------------
+
+interface Forum {
+	readonly placeId: string;
+	readonly label: string;
+	readonly title: string;
+}
+
+class FakePlaces implements TurnPlaces {
+	readonly forums: Forum[] = [];
+	readonly posts: { placeId: string; postId: string; body: string }[] = [];
+	readonly receipts: { actionId: string; verb: string }[] = [];
+	private readonly committed = new Map<string, { hash: string; value: unknown }>();
+	private ids = 0;
+
+	private once<T>(action: PlaceActionRef, make: () => T) {
+		const prior = this.committed.get(action.id);
+		if (prior) {
+			return prior.hash === action.inputHash
+				? { ok: true as const, value: prior.value as T }
+				: { ok: false as const, reason: 'conflict' as const };
+		}
+		const value = make();
+		this.committed.set(action.id, { hash: action.inputHash, value });
+		return { ok: true as const, value };
+	}
+
+	async resolve(_organizationId: string, place: string) {
+		if (place.startsWith('place:')) return place.slice('place:'.length);
+		const label = place.toLowerCase().replace(/\s+/g, '-');
+		return this.forums.find((forum) => forum.label === label)?.placeId ?? null;
+	}
+
+	async createForum(input: Parameters<TurnPlaces['createForum']>[0]) {
+		const label = input.title.toLowerCase().replace(/\s+/g, '-');
+		const existing = this.forums.find((forum) => forum.label === label);
+		if (existing && existing.placeId !== input.placeId) {
+			return {
+				ok: true as const,
+				value: { placeId: existing.placeId, reused: true, receiptId: null }
+			};
+		}
+		return this.once(input.action, () => {
+			this.forums.push({ placeId: input.placeId, label, title: input.title });
+			this.receipts.push({ actionId: input.action.id, verb: 'create' });
+			return { placeId: input.placeId, reused: false, receiptId: `place-receipt-${++this.ids}` };
+		});
+	}
+
+	async post(input: Parameters<TurnPlaces['post']>[0]) {
+		if (!this.forums.some((forum) => forum.placeId === input.placeId)) {
+			return { ok: false as const, reason: 'no_place' as const };
+		}
+		return this.once(input.action, () => {
+			const postId = `post-${++this.ids}`;
+			this.posts.push({ placeId: input.placeId, postId, body: input.body });
+			this.receipts.push({ actionId: input.action.id, verb: 'post' });
+			return { threadId: `thread-${this.ids}`, postId, receiptId: `place-receipt-${this.ids}` };
+		});
+	}
+}
+
+// --- the rest of the ports -------------------------------------------------------------------------
+
+function recordingMeters() {
+	const interaction: InteractionPoint[] = [];
+	const security: SecurityPoint[] = [];
+	const meters: Meters = {
+		interaction: (point) => interaction.push(point),
+		security: (point) => security.push(point)
+	};
+	return { meters, interaction, security };
+}
+
+type Thinking = ReturnType<typeof createInMemoryThinking>;
+
+let home: FakeHome;
+let places: FakePlaces;
+let recorded: ReturnType<typeof recordingMeters>;
+let thinking: Thinking;
+let members: Map<string, string>;
+
+function ports(overrides: Partial<TurnPorts> = {}): TurnPorts {
+	return {
+		homes: home,
+		think: (input) => thinking.think(input),
+		places,
+		memberships: { roleOf: async (_organizationId, userId) => members.get(userId) ?? null },
+		mayApprove,
+		meters: recorded.meters,
+		now: () => at,
+		...overrides
+	};
+}
+
+const turn = (messageId: string, homeRows = 3): TurnMessage => ({
+	v: 1,
+	kind: 'turn',
+	agentId: scout.id,
+	messageId,
+	homeRows
+});
+const first = { attempt: 1, final: false };
+
+beforeEach(() => {
+	home = new FakeHome();
+	places = new FakePlaces();
+	recorded = recordingMeters();
+	thinking = createInMemoryThinking({ rehearsal: true });
+	members = new Map([
+		['sam', 'admin'],
+		['ana', 'user']
+	]);
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
+});
+
+describe('the queue message', () => {
+	it('is acknowledged and logged when malformed, and nothing runs', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		expect(await consumeTurn(ports(), { body: 'secret words' }, first)).toBe('malformed');
+		expect(thinking.modelCalls).toHaveLength(0);
+		expect(JSON.stringify(logged.mock.calls)).not.toContain('secret words');
+	});
+});
+
+describe('a turn', () => {
+	it('creates a forum once, on the fake model, and says where it is', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+
+		expect(await consumeTurn(ports(), turn(messageId), first)).toBe('done');
+
+		expect(places.forums).toEqual([
+			{ placeId: 'place-2', label: 'allotment-swap', title: 'Allotment Swap' }
+		]);
+		expect(home.messages.get(messageId)?.status).toBe('answered');
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		const [action] = home.actions.values();
+		expect(action).toMatchObject({ status: 'completed', initiator: 'user:sam' });
+		// The place committed the same action id the home recorded.
+		expect(places.receipts).toEqual([{ actionId: action.id, verb: 'create' }]);
+		// The model was asked to plan, for the agent, about this message.
+		expect(thinking.modelCalls[0]).toMatchObject({
+			trace: { agent: scout.id, task: 'plan', causeId: messageId },
+			model: { id: 'anthropic/claude-haiku-5.5' }
+		});
+	});
+
+	it('meters the gate and the completed action, rows summed over the whole turn', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports(), turn(messageId, 3), first);
+
+		expect(recorded.security).toEqual([
+			{
+				agentId: scout.id,
+				channel: 'chat',
+				gate: 'allowed',
+				tool: 'create_forum',
+				tainted: false,
+				reason: null,
+				actionId: 'action-2',
+				suspectScreenings: 0
+			}
+		]);
+		expect(recorded.interaction).toHaveLength(1);
+		const [point] = recorded.interaction;
+		expect(point).toMatchObject({
+			phase: 'action',
+			outcome: 'completed',
+			tool: 'create_forum',
+			model: 'anthropic/claude-haiku-5.5',
+			messageId,
+			actionId: 'action-2',
+			// 3 from the message, 2 from propose, 4 from complete.
+			homeRowsWritten: 9,
+			homeBytesDelta: 600,
+			modelAttempts: 1,
+			queueAttempt: 1,
+			// The fake model ran without a key: nobody paid.
+			ownerPaidMicroUsd: 0
+		});
+		expect(point.platformPaidMicroUsd).toBeGreaterThan(9);
+		// No private text: neither the title nor the instruction is in any point.
+		expect(JSON.stringify(recorded)).not.toMatch(/Allotment Swap|Create a forum/);
+	});
+
+	it('settles a plain reply without proposing anything', async () => {
+		const messageId = home.post('What can you do?');
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(home.calls.propose).toBe(0);
+		expect(home.messages.get(messageId)?.status).toBe('answered');
+		expect(home.replies[0]).toMatch(/^\(Rehearsal: no model was called\.\)/);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'turn', outcome: 'answered', actionId: null })
+		]);
+		expect(recorded.security).toEqual([]);
+	});
+
+	it('treats an answer that is not the proposal shape as a plain reply that never acts', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		const almost = 'Sure! {"say": "Done", "actions": [{"tool": "create_forum", "title": "X"}]}';
+		await consumeTurn(
+			ports({
+				think: async (input) => ({ ...(await thinking.think(input)), text: almost }) as never
+			}),
+			turn(messageId),
+			first
+		);
+		expect(home.calls.propose).toBe(0);
+		expect(places.forums).toEqual([]);
+		expect(home.replies).toEqual([almost]);
+	});
+
+	it('is refused no_key, calling nothing, when the agent has no key and may not rehearse', async () => {
+		thinking = createInMemoryThinking({ rehearsal: false });
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(thinking.modelCalls).toHaveLength(0);
+		expect(home.messages.get(messageId)).toMatchObject({
+			status: 'refused',
+			reason: 'No model key is connected. Connect one under Integrations.'
+		});
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'refused', refusal: 'no_key' })
+		]);
+	});
+});
+
+describe('a zero budget saved mid-thought, through the Queue', () => {
+	it('means no model call, no action, and the message refused with the budget reason', async () => {
+		let saved = false;
+		thinking = createInMemoryThinking({
+			rehearsal: true,
+			// The owner saves a $0 budget after the turn read the settings, before it reserves.
+			afterSettingsRead: async (scope, ledger) => {
+				if (saved) return;
+				saved = true;
+				await ledger.write(scope, {
+					settings: { routes: [], dailyBudgetMicroUsd: 0 },
+					actor: 'user:sam',
+					at: new Date('2026-12-12T12:00:00Z')
+				});
+			}
+		});
+		const messageId = home.post('Create a forum called Allotment Swap');
+
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(saved).toBe(true);
+		expect(thinking.modelCalls).toHaveLength(0);
+		expect(home.calls.propose).toBe(0);
+		expect(home.actions.size).toBe(0);
+		expect(places.forums).toEqual([]);
+		expect(home.messages.get(messageId)).toMatchObject({
+			status: 'refused',
+			reason: "This agent's daily model budget is used."
+		});
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'turn', outcome: 'refused', refusal: 'budget_used' })
+		]);
+	});
+});
+
+describe('retries', () => {
+	it('does nothing for a turn delivered again after it settled: no second model call or action', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports(), turn(messageId), first);
+		await consumeTurn(ports(), turn(messageId), { attempt: 1, final: false });
+
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(home.calls.propose).toBe(1);
+		expect(home.actions.size).toBe(1);
+		expect(places.forums).toHaveLength(1);
+		expect(home.replies).toHaveLength(1);
+	});
+
+	it('survives a lost acknowledgement: one forum, one place receipt, one completion, one call', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		home.loseNextCompletion = true;
+
+		// The place commits, then the consumer dies before the home records it: the Queue retries.
+		await expect(consumeTurn(ports(), turn(messageId), first)).rejects.toThrow(/lost/);
+		expect(places.forums).toHaveLength(1);
+		expect(home.messages.get(messageId)?.status).toBe('thinking');
+
+		await consumeTurn(ports(), turn(messageId), { attempt: 2, final: false });
+
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(home.calls.propose).toBe(1);
+		expect(places.forums).toHaveLength(1);
+		expect(places.receipts).toHaveLength(1);
+		expect([...home.actions.values()].map((action) => action.status)).toEqual(['completed']);
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'action', outcome: 'completed', queueAttempt: 2 })
+		]);
+	});
+
+	it('makes two posts for two messages asking for the same thing', async () => {
+		await consumeTurn(ports(), turn(home.post('Create a forum called Allotment Swap')), first);
+		const one = home.post('Post "Welcome!" in Allotment Swap');
+		const two = home.post('Post "Welcome!" in Allotment Swap');
+		await consumeTurn(ports(), turn(one), first);
+		await consumeTurn(ports(), turn(two), first);
+
+		expect(places.posts.map((post) => post.body)).toEqual(['Welcome!', 'Welcome!']);
+		expect(new Set(places.receipts.map((receipt) => receipt.actionId)).size).toBe(3);
+	});
+
+	it('fails the action, writing nothing, when the place holds its id with another input', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		places.createForum = async () => ({ ok: false, reason: 'conflict' });
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect([...home.actions.values()][0]).toMatchObject({ status: 'failed' });
+		expect(home.replies).toEqual(['This action was already done with different details.']);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'action', outcome: 'failed', refusal: 'conflict' })
+		]);
+	});
+
+	it('retries a failing attempt, and settles the message failed on the last one', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const messageId = home.post('Create a forum called Allotment Swap');
+		const broken = ports({
+			think: async () => {
+				throw new Error('ledger down');
+			}
+		});
+
+		await expect(consumeTurn(broken, turn(messageId), first)).rejects.toThrow('ledger down');
+		expect(home.messages.get(messageId)?.status).toBe('thinking');
+
+		expect(await consumeTurn(broken, turn(messageId), { attempt: 4, final: true })).toBe('gave_up');
+		expect(home.messages.get(messageId)).toMatchObject({
+			status: 'failed',
+			reason: 'Scout could not finish this.'
+		});
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'turn', outcome: 'failed', queueAttempt: 4 })
+		]);
+	});
+});
+
+describe('rule 5b and approvals', () => {
+	it('holds a tainted forum for an admin, and runs it once granted', async () => {
+		const messageId = home.post('Create a forum called Seed Library', { tainted: true });
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(places.forums).toEqual([]);
+		const [action] = home.actions.values();
+		expect(action).toMatchObject({ status: 'awaiting_approval', tainted: true });
+		expect(recorded.security).toEqual([
+			expect.objectContaining({ gate: 'approval_requested', reason: 'new_destination' })
+		]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'turn', outcome: 'approval', tainted: true })
+		]);
+
+		home.grant(action.id, 'user:sam');
+		const granted: TurnMessage = {
+			v: 1,
+			kind: 'action',
+			agentId: scout.id,
+			actionId: action.id,
+			homeRows: 2
+		};
+		await consumeTurn(ports(), granted, first);
+
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Seed Library']);
+		expect(home.actions.get(action.id)?.status).toBe('completed');
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(recorded.interaction.at(-1)).toMatchObject({
+			phase: 'action',
+			outcome: 'completed',
+			messageId
+		});
+	});
+
+	it('waits on an admin for a public forum, even untainted', async () => {
+		await consumeTurn(ports(), turn(home.post('Create a public forum called Seed Library')), first);
+		expect(recorded.security[0]).toMatchObject({ gate: 'approval_requested', reason: 'public' });
+		expect(places.forums).toEqual([]);
+	});
+
+	it('refuses an action whose initiator left before it ran, and meters lost authority', async () => {
+		const messageId = home.post('Create a public forum called Seed Library', {
+			author: 'user:ana'
+		});
+		await consumeTurn(ports(), turn(messageId), first);
+		const [action] = home.actions.values();
+		members.delete('ana');
+		home.grant(action.id, 'user:sam');
+
+		await consumeTurn(
+			ports(),
+			{ v: 1, kind: 'action', agentId: scout.id, actionId: action.id, homeRows: 0 },
+			first
+		);
+
+		expect(places.forums).toEqual([]);
+		expect(home.actions.get(action.id)).toMatchObject({
+			status: 'refused',
+			outcome: { ok: false, reason: 'initiator_left' }
+		});
+		expect(home.replies.at(-1)).toBe(
+			'The person who asked is no longer a member of this organisation.'
+		);
+		expect(recorded.security.at(-1)).toMatchObject({
+			gate: 'authority_lost',
+			reason: 'initiator_left'
+		});
+	});
+
+	it('refuses an approved action whose approver is no longer an admin', async () => {
+		const messageId = home.post('Create a public forum called Seed Library');
+		await consumeTurn(ports(), turn(messageId), first);
+		const [action] = home.actions.values();
+		home.grant(action.id, 'user:ana');
+
+		await consumeTurn(
+			ports(),
+			{ v: 1, kind: 'action', agentId: scout.id, actionId: action.id, homeRows: 0 },
+			first
+		);
+
+		expect(places.forums).toEqual([]);
+		expect(home.replies.at(-1)).toBe('The admin who approved this no longer can.');
+	});
+
+	it('refuses two actions in one answer, running neither', async () => {
+		const messageId = home.post('Create two forums');
+		const two = JSON.stringify({
+			say: 'Creating both.',
+			actions: [
+				{ tool: 'create_forum', title: 'One' },
+				{ tool: 'create_forum', title: 'Two' }
+			]
+		});
+		await consumeTurn(
+			ports({
+				think: async (input) => ({
+					...(await thinking.think(input)),
+					ok: true,
+					text: two,
+					model: 'anthropic/claude-haiku-5.5',
+					usage: null,
+					rehearsed: true
+				})
+			}),
+			turn(messageId),
+			first
+		);
+		expect(places.forums).toEqual([]);
+		expect(recorded.security).toEqual([
+			expect.objectContaining({ gate: 'blocked_tainted_policy', reason: 'too_many' })
+		]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'turn', outcome: 'refused', refusal: 'too_many' })
+		]);
+	});
+
+	it('resolves a post to a label the organisation does not have to null, for the home to refuse', async () => {
+		const proposed = vi.spyOn(home, 'propose');
+		await consumeTurn(ports(), turn(home.post('Post "Hi" in Nowhere')), first);
+		expect(proposed.mock.calls[0][2]).toEqual([{ tool: 'post', place: null, body: 'Hi' }]);
+		expect(places.posts).toEqual([]);
+	});
+});
+
+describe('the real model path, on a recorded OpenRouter response', () => {
+	it("calls Haiku 5.5 on the agent's sealed key, records what OpenRouter charged, and acts", async () => {
+		// The connection Sam chose for Scout, its key in a vault, and the provider as the app loads it.
+		const repository = createInMemoryConnectionRepository([
+			{
+				id: 'conn-1',
+				organizationId,
+				providerId: 'openrouter',
+				externalAccountId: null,
+				displayName: 'Personal',
+				authMode: 'api-key',
+				credentialRef: 'cred-1',
+				grantedScopes: [],
+				status: 'active',
+				expiresAt: null,
+				refreshAfter: null,
+				createdBy: 'sam',
+				createdAt: '2026-12-12T00:00:00Z',
+				updatedAt: '2026-12-12T00:00:00Z'
+			}
+		]);
+		const vault = createInMemoryCredentialVault({ 'cred-1': { apiKey: 'sk-or-sam' } });
+		const keys = openRouterKeysFrom({
+			repository,
+			vault: () => vault,
+			loadProvider: createProviderLoader(() => undefined)
+		});
+		thinking = createInMemoryThinking({
+			connections: keys.connections,
+			keys: keys.catalogue,
+			rehearsal: false
+		});
+		const sealed = await keys.catalogue.seal(organizationId, 'conn-1');
+		await thinking.ledger.write(
+			{ organizationId, agent: { id: scout.id, name: scout.name } },
+			{
+				settings: { routes: [], dailyBudgetMicroUsd: 1_000_000 },
+				key: sealed,
+				actor: 'user:sam',
+				at: new Date()
+			}
+		);
+
+		// Recorded from OpenRouter's chat completions API (Haiku 5.5 answering a stage 6 turn).
+		const recording = {
+			id: 'gen-1765540800-Hk55rec0rded',
+			provider: 'Anthropic',
+			model: 'anthropic/claude-haiku-5.5',
+			object: 'chat.completion',
+			created: 1765540800,
+			choices: [
+				{
+					logprobs: null,
+					finish_reason: 'stop',
+					native_finish_reason: 'end_turn',
+					index: 0,
+					message: {
+						role: 'assistant',
+						content:
+							'{"say":"I\'ll create the Allotment Swap forum for the organisation.","actions":[{"tool":"create_forum","title":"Allotment Swap","visibility":"organisation"}]}',
+						refusal: null,
+						reasoning: null
+					}
+				}
+			],
+			usage: {
+				prompt_tokens: 412,
+				completion_tokens: 46,
+				total_tokens: 458,
+				cost: 0.0000642,
+				is_byok: false,
+				prompt_tokens_details: { cached_tokens: 0 },
+				completion_tokens_details: { reasoning_tokens: 0 }
+			}
+		};
+		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+			async () =>
+				new Response(JSON.stringify(recording), {
+					status: 200,
+					headers: { 'content-type': 'application/json' }
+				})
+		);
+		vi.stubGlobal('fetch', fetched);
+
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports(), turn(messageId), first);
+
+		// One call, straight to OpenRouter, on Sam's key, for Haiku 5.5.
+		expect(fetched).toHaveBeenCalledOnce();
+		const [url, init] = fetched.mock.calls[0];
+		expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+		expect(new Headers(init.headers).get('authorization')).toBe('Bearer sk-or-sam');
+		const sent = JSON.parse(init.body as string) as { model: string; messages: unknown[] };
+		expect(sent.model).toBe('anthropic/claude-haiku-5.5');
+		expect(sent.messages.at(-1)).toEqual({
+			role: 'user',
+			content: 'Create a forum called Allotment Swap'
+		});
+
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		// What OpenRouter charged ($0.0000642) is what the owner paid, in micro-USD.
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({
+				outcome: 'completed',
+				model: 'anthropic/claude-haiku-5.5',
+				ownerPaidMicroUsd: 64
+			})
+		]);
+		expect(thinking.ledger.records).toEqual([
+			expect.objectContaining({ outcome: 'answered', costMicroUsd: 64, costSource: 'reported' })
+		]);
+	});
+});

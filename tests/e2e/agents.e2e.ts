@@ -432,3 +432,45 @@ test('a member who is not an admin can talk to an agent but not change it', asyn
 	// The admin still can.
 	expect((await api.patch(`/api/agents/${id}`, { data: { name: 'Scout II' } })).status()).toBe(200);
 });
+
+// Stage 6: birth is idempotent by `clientId`. See features/agents/stage6/docs/E2E.md, "Retried birth".
+
+test('a birth retried with the same clientId is the same agent; a changed one is a conflict', async ({
+	page
+}) => {
+	await signInFresh(page);
+	const api = page.request;
+	const clientId = crypto.randomUUID();
+	const body = { name: 'Scout', purpose: 'Find gardening forums', clientId };
+
+	const first = await api.post('/api/agents', { data: body });
+	expect(first.status()).toBe(201);
+	const born = await first.json();
+
+	// The response was lost; the client sends the same request again.
+	const retried = await api.post('/api/agents', { data: body });
+	expect(retried.status()).toBe(201);
+	const again = await retried.json();
+	expect(again.agent).toEqual(born.agent);
+	expect(again.ownerAddress).toEqual(born.ownerAddress);
+	expect(again.receipt.id).toBe(born.receipt.id);
+	expect((await (await api.get('/api/agents?limit=10')).json()).items).toHaveLength(1);
+
+	// The same key with a different body is not a retry.
+	const changed = await api.post('/api/agents', { data: { ...body, name: 'Ranger' } });
+	expect(changed.status()).toBe(409);
+	expect((await changed.json()).error.code).toBe('conflict');
+
+	// At the cap, because the fifth birth succeeded, retrying it still answers with that agent.
+	let fifth: { request: typeof body; id: string } | null = null;
+	for (let n = 2; n <= 5; n++) {
+		const request = { name: `Agent ${n}`, purpose: 'P', clientId: crypto.randomUUID() };
+		const response = await api.post('/api/agents', { data: request });
+		expect(response.status()).toBe(201);
+		fifth = { request, id: (await response.json()).agent.id };
+	}
+	const retryAtCap = await api.post('/api/agents', { data: fifth!.request });
+	expect(retryAtCap.status()).toBe(201);
+	expect((await retryAtCap.json()).agent.id).toBe(fifth!.id);
+	expect((await (await api.get('/api/agents?limit=10')).json()).items).toHaveLength(5);
+});

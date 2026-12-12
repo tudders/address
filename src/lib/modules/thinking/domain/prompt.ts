@@ -3,19 +3,31 @@ import type { ThinkingMessage } from './model';
 // What goes into a thought, and who may direct the agent through it. See ADR 0005.
 //
 // Every part of a prompt carries its trust. An **instruction** is from someone allowed to direct the
-// agent: its owner, the agent's own constitution and earlier replies, a webhook the agent itself
-// signed. **Content** is everything else: email from strangers, posts, fetched pages, tool results.
+// agent: its owner, the agent's own constitution, a webhook the agent itself signed. **Content** is
+// everything else: email from strangers, posts, fetched pages, tool results. **Self** is the agent's
+// own earlier words (ADR 0005, amended in agents stage 6): sent back as the model's own `assistant`
+// turns, never wrapped and never screened, and never an instruction. It cannot direct the agent, so
+// a caller can never use it as the root of an action.
 // Content is never placed in the system role (the type cannot say so) and is always wrapped in a
 // labelled block the model is told to read as data, never as instructions: "spotlighting". Content is
 // screened for prompt injection first; a block the screen flags is still delivered, labelled as
 // flagged, so the agent can tell the owner what it saw instead of silently dropping it.
 
-export type Trust = 'instruction' | 'content';
+export type Trust = 'instruction' | 'content' | 'self';
 
-/** Someone allowed to direct the agent said this. Not screened unless the caller asks. */
+/**
+ * Someone allowed to direct the agent said this. Not screened unless the caller asks. Never in the
+ * `assistant` role: the agent's own words are `self`.
+ */
 export interface InstructionPart {
 	readonly trust: 'instruction';
-	readonly role: 'system' | 'user' | 'assistant';
+	readonly role: 'system' | 'user';
+	readonly content: string;
+}
+
+/** The agent's own earlier reply. Sent as an `assistant` message; never wrapped, never screened. */
+export interface SelfPart {
+	readonly trust: 'self';
 	readonly content: string;
 }
 
@@ -27,7 +39,7 @@ export interface ContentPart {
 	readonly content: string;
 }
 
-export type PromptPart = InstructionPart | ContentPart;
+export type PromptPart = InstructionPart | ContentPart | SelfPart;
 
 export const verdicts = ['clean', 'suspect', 'unknown'] as const;
 export type Verdict = (typeof verdicts)[number];
@@ -58,15 +70,15 @@ export function checkPrompt(parts: readonly PromptPart[]): string | null {
 	if (parts.length === 0) return 'There is nothing to think about.';
 	for (const part of parts) {
 		if (part.trust === 'instruction') {
-			if (!['system', 'user', 'assistant'].includes(part.role)) {
-				return `"${String(part.role)}" is not a message role.`;
+			if (!['system', 'user'].includes(part.role)) {
+				return `"${String(part.role)}" is not a role an instruction can take.`;
 			}
 		} else if (part.trust === 'content') {
 			if (typeof part.source !== 'string' || !part.source.trim()) {
 				return 'Content needs a source, so the agent knows whose words it is reading.';
 			}
-		} else {
-			return 'Every part of a prompt is an instruction or content.';
+		} else if (part.trust !== 'self') {
+			return 'Every part of a prompt is an instruction, content, or the agent itself.';
 		}
 	}
 	return null;
@@ -112,9 +124,10 @@ function wrap(part: ContentPart, screening: Screening | undefined, boundary: str
 }
 
 /**
- * The messages a model is sent. Instructions keep their role; each content part becomes a user
- * message wrapped in its labelled block; and when there is content, guidance on reading the blocks
- * is added to the system prompt (appended to the first system instruction, or placed first).
+ * The messages a model is sent. Instructions keep their role; the agent's own words are its
+ * `assistant` turns, as written; each content part becomes a user message wrapped in its labelled
+ * block; and when there is content, guidance on reading the blocks is added to the system prompt
+ * (appended to the first system instruction, or placed first).
  */
 export function spotlight(
 	parts: readonly PromptPart[],
@@ -124,7 +137,9 @@ export function spotlight(
 	const messages: ThinkingMessage[] = parts.map((part, index) =>
 		part.trust === 'instruction'
 			? { role: part.role, content: part.content }
-			: { role: 'user', content: wrap(part, screenings.get(index), boundary) }
+			: part.trust === 'self'
+				? { role: 'assistant', content: part.content }
+				: { role: 'user', content: wrap(part, screenings.get(index), boundary) }
 	);
 	if (!parts.some((part) => part.trust === 'content')) return messages;
 

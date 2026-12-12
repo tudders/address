@@ -28,8 +28,8 @@ vi.mock('./actor', () => ({
 }));
 
 const createRoute = await import('../../routes/api/places/+server');
-const threadsRoute = await import('../../routes/api/places/[slug]/threads/+server');
-const postsRoute = await import('../../routes/api/places/[slug]/threads/[threadId]/posts/+server');
+const threadsRoute = await import('../../routes/api/places/[place]/threads/+server');
+const postsRoute = await import('../../routes/api/places/[place]/threads/[threadId]/posts/+server');
 
 const platform = { env: {} } as App.Platform;
 const locals = {
@@ -59,7 +59,7 @@ beforeEach(() => {
 	create.mockReset();
 	startThread.mockReset();
 	reply.mockReset();
-	create.mockResolvedValue({ ok: true, value: { listing: { slug: 'garden-club' }, receipt: {} } });
+	create.mockResolvedValue({ ok: true, value: { listing: { place: 'garden-club' }, receipt: {} } });
 	startThread.mockResolvedValue({ ok: true, value: { thread: {}, post: {} } });
 	reply.mockResolvedValue({ ok: true, value: { post: {} } });
 });
@@ -96,6 +96,15 @@ describe('creating a place over HTTP', () => {
 		}
 	);
 
+	it('takes a place with no label, reached by its id', async () => {
+		const response = await call(createRoute.POST, post({ title: 'Notes' }));
+
+		expect(response.status).toBe(201);
+		expect(create).toHaveBeenCalledWith(
+			expect.objectContaining({ slug: undefined, title: 'Notes' })
+		);
+	});
+
 	it('refuses a body that is not JSON', async () => {
 		expect((await call(createRoute.POST, post('slug=garden-club', 'text/plain'))).status).toBe(415);
 		expect((await call(createRoute.POST, post('{not json'))).status).toBe(400);
@@ -107,10 +116,10 @@ describe('posting over HTTP', () => {
 		const thread = await call(
 			threadsRoute.POST,
 			post({ title: 'Hi', body: 'Hello', author: 'agent:someone' }),
-			{ slug: 'garden-club' }
+			{ place: 'garden-club' }
 		);
 		const answer = await call(postsRoute.POST, post({ body: 'Hello', author: 'agent:someone' }), {
-			slug: 'garden-club',
+			place: 'garden-club',
 			threadId: 't-1'
 		});
 
@@ -120,9 +129,9 @@ describe('posting over HTTP', () => {
 	});
 
 	it('passes only the draft fields to the place', async () => {
-		await call(threadsRoute.POST, post({ title: 'Hi', body: 'Hello' }), { slug: 'garden-club' });
+		await call(threadsRoute.POST, post({ title: 'Hi', body: 'Hello' }), { place: 'garden-club' });
 		await call(postsRoute.POST, post({ body: 'Yes', replyTo: 'p-1' }), {
-			slug: 'garden-club',
+			place: 'garden-club',
 			threadId: 't-1'
 		});
 

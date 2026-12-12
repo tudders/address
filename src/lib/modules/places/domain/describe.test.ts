@@ -5,11 +5,13 @@ import { createValidator } from '$lib/shared/validation';
 import { describePlace, placeInputs } from './describe';
 import { placeRules, type PlaceProfile } from './place';
 
+const gardenId = '5d0c7c1e-8f43-4b8e-9f5a-0d7b6f1e2a33';
+
 function profile(overrides: Partial<PlaceProfile> = {}): PlaceProfile {
 	return {
-		placeId: 'place-garden',
+		placeId: gardenId,
 		slug: 'garden-club',
-		address: 'place:garden-club',
+		address: `place:${gardenId}`,
 		type: 'genesis.collection',
 		title: 'Garden club',
 		description: 'Seeds, soil, and swaps.',
@@ -29,7 +31,8 @@ const origin = 'https://address.example';
 describe('a place describing itself', () => {
 	it('says what it is, with live counts', () => {
 		expect(describePlace(profile(), origin)).toMatchObject({
-			address: 'place:garden-club',
+			address: `place:${gardenId}`,
+			placeId: gardenId,
 			slug: 'garden-club',
 			type: 'genesis.collection',
 			title: 'Garden club',
@@ -44,18 +47,18 @@ describe('a place describing itself', () => {
 		expect(describePlace(profile({ lastPostAt: null }), origin).lastPostAt).toBeNull();
 	});
 
-	it('lists every operation at an absolute href matching the JSON API', () => {
+	it('lists every operation at an absolute href under its permanent id', () => {
 		const operations = describePlace(profile(), `${origin}/`).operations.map(
 			({ verb, method, href }) => `${verb} ${method} ${href}`
 		);
 
 		expect(operations).toEqual([
-			'describe GET https://address.example/api/places/garden-club',
-			'read GET https://address.example/api/places/garden-club/threads?cursor={cursor}',
-			'create POST https://address.example/api/places/garden-club/threads',
-			'read GET https://address.example/api/places/garden-club/threads/{threadId}?cursor={cursor}',
-			'post POST https://address.example/api/places/garden-club/threads/{threadId}/posts',
-			'read GET https://address.example/api/places/garden-club/receipts'
+			`describe GET https://address.example/api/places/${gardenId}`,
+			`read GET https://address.example/api/places/${gardenId}/threads?cursor={cursor}`,
+			`create POST https://address.example/api/places/${gardenId}/threads`,
+			`read GET https://address.example/api/places/${gardenId}/threads/{threadId}?cursor={cursor}`,
+			`post POST https://address.example/api/places/${gardenId}/threads/{threadId}/posts`,
+			`read GET https://address.example/api/places/${gardenId}/receipts`
 		]);
 	});
 

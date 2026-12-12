@@ -32,7 +32,16 @@ export interface ReservationRequest extends LedgerScope {
 	readonly at: Date;
 }
 
-export type Reservation =
+/**
+ * What one ledger call wrote and the ledger's size after it, for the meters (agents stage 6). A
+ * ledger that cannot tell (the in-memory one) leaves it out.
+ */
+export interface LedgerMeter {
+	readonly rowsWritten: number;
+	readonly databaseSize: number;
+}
+
+export type Reservation = (
 	| {
 			readonly ok: true;
 			readonly id: string;
@@ -45,7 +54,11 @@ export type Reservation =
 	/** Refused. The refusal is already recorded as usage at no cost. */
 	| { readonly ok: false; readonly stale?: false; readonly refusal: Refusal }
 	/** The settings changed since they were read. Nothing was held or recorded; read and route again. */
-	| { readonly ok: false; readonly stale: true };
+	| { readonly ok: false; readonly stale: true }
+) & { readonly meter?: LedgerMeter };
+
+/** A settled call's record, with what settling it wrote. */
+export type SettledUsage = UsageRecord & { readonly meter?: LedgerMeter };
 
 export interface Settlement {
 	readonly reservationId: string;
@@ -61,7 +74,7 @@ export interface UsageLedger {
 	/** Routes against the agent's spend today and holds the worst-case cost, in one atomic step. */
 	reserve(request: ReservationRequest): Promise<Reservation>;
 	/** Replaces a reservation with what the call actually cost, and records it. */
-	settle(scope: LedgerScope, settlement: Settlement): Promise<UsageRecord>;
+	settle(scope: LedgerScope, settlement: Settlement): Promise<SettledUsage>;
 	/** The agent's running totals from `fromDay` to `toDay` inclusive (`YYYY-MM-DD`, UTC). */
 	totals(scope: LedgerScope, fromDay: string, toDay: string): Promise<readonly DailyTotal[]>;
 	/** The agent's most recent usage records, newest first. */

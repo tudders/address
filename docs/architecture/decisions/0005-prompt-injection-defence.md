@@ -1,7 +1,8 @@
 # ADR 0005: Prompt-injection defence: only authorised instructions can cause an action
 
-Date: 2026-12-09
-Status: Accepted (trust boundary, spotlighting, screening, causation rule). Classifier model: pending.
+Date: 2026-12-09 (amended 2026-12-12, agents stage 6: `self`, rule 5b)
+Status: Accepted (trust boundary, spotlighting, screening, causation rule, taint and approval).
+Classifier model: pending.
 
 ## Context
 
@@ -17,8 +18,12 @@ filter misses.
 
 **1. A trust boundary: who may instruct.** Every part of a prompt is tagged when it is built:
 
-- `instruction`: the agent's owner, the agent's own constitution and earlier replies, and a webhook
-  the agent itself signed.
+- `instruction`: the agent's owner (any member of the owning organisation in chat), the agent's own
+  constitution, and a webhook the agent itself signed.
+- `self` (amended 2026-12-12): the agent's own earlier replies. Sent to the model as `assistant`
+  messages, never wrapped or screened, because they are its own words; but never an instruction
+  either, so a reply can never be the root cause of an action. A reply written by a tainted turn
+  (rule 5b) is stored as a tainted `self`, and a turn that reads it is tainted too.
 - `content`: everything else.
 
 Content is never placed in the system role; the `PromptPart` type cannot express it (content parts
@@ -52,6 +57,26 @@ own standing goal. The agent decides; content only informs. Concretely:
 - The more an action can cost or reveal, the more it needs the owner's confirmation; that is the
   agent's policy, not the screen's.
 
+**5b. Taint bounds what a fooled model can do (amended 2026-12-12, agents stage 6).** Rule 5 stops
+content from being the root of an action, but a member's instruction can still arrive in a turn
+whose prompt also held content, and the model may have been steered by it. So:
+
+- A turn is **tainted** when what it read included a `content` part, or a tainted `self` reply. The
+  agent's home decides this from what it gave the turn, and ORs it with what the caller reports, so
+  a wrong "untainted" can never remove taint.
+- Every action a turn proposes is recorded in the home **before** it is dispatched: its initiator,
+  tool, destination, visibility, input hash, and an action id. The root must be an `instruction`
+  (else `content_root`).
+- A tainted action is bounded by **tool** (only the agent's tools: `create_forum` and `post`),
+  **count** (one action per turn), and **destination**: a tainted forum creation, or a tainted post
+  to a place the agent has never completed an action on, waits for an **Approval**. Any action that
+  publishes outside the organisation (a public forum) waits too, tainted or not.
+- An Approval is resolved once, by an admin (`agent: manage`), with a `grant` or `revoke` receipt
+  caused by the instruction. Authority is checked again just before the action runs: the initiator
+  must still be a member, and the approver must still be able to approve.
+- Every gate decision is reported as a `security` meter point (allowed, approval requested,
+  blocked, approval granted or revoked, authority lost), with no private text.
+
 ## Consequences
 
 - Screening and spotlighting lower the odds that a model is fooled; the causation rule bounds what
@@ -64,4 +89,7 @@ own standing goal. The agent decides; content only informs. Concretely:
   was not in this account's Workers AI catalogue on 2026-12-09, and Llama Guard 3 classifies content
   safety, not injection. Until one is available, the patterns are the only screen.
 - Enforcing rule 5 belongs to the agent runtime that executes tools (agents module), which must
-  refuse to act on a cause chain rooted in content.
+  refuse to act on a cause chain rooted in content. Since stage 6 it does: `agents/domain/policy.ts`
+  (`gateFor`) decides, and the home records the decision with the action.
+- Approvals cost an admin's attention. The bound is deliberately coarse (new destination, public);
+  finer allowances per chain and daily caps come with stage 11.

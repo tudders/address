@@ -1,5 +1,6 @@
 import type { Page } from '$lib/shared/keyset-cursor';
 import { pageLimit, type AgentProfile } from '../domain/agent';
+import type { ApprovalStatus, ApprovalView } from '../domain/approval';
 import { parseInboxQuery, type InboxEntry } from '../domain/item';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
@@ -39,6 +40,12 @@ export interface OpenedHome {
 	hookSecret(): Promise<HookSecret | null>;
 	/** Every mail address the agent has issued, revoked ones included, newest first. */
 	addresses(cursor?: string | null, limit?: number): Promise<Page<IssuedAddress>>;
+	/** Approvals newest first, optionally of one status. Any member may read them. */
+	approvals(
+		status?: ApprovalStatus | null,
+		cursor?: string | null,
+		limit?: number
+	): Promise<Page<ApprovalView>>;
 }
 
 /** The owner-scoped key for a request: the agent, and the caller's organisation. Nothing else. */
@@ -68,6 +75,8 @@ export function openHome(
 		},
 		item: (itemId) => deps.homes.item(key, itemId),
 		hookSecret: () => deps.homes.hookSecret(key),
-		addresses: (cursor = null, limit) => deps.homes.addresses(key, cursor, pageLimit(limit))
+		addresses: (cursor = null, limit) => deps.homes.addresses(key, cursor, pageLimit(limit)),
+		approvals: (status = null, cursor = null, limit) =>
+			deps.homes.approvals(key, status, cursor, pageLimit(limit))
 	};
 }

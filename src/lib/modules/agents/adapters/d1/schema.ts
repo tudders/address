@@ -1,4 +1,4 @@
-import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 // The directory's index of agents. It is not the agent: the agent's truth lives in its own Durable
 // Object home (ADR 0004). This table exists because Durable Objects cannot be enumerated, so
@@ -16,6 +16,10 @@ import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 // The organisation index ends in `id`, so the keyset page (created_at, id) is answered from the index
 // alone, however many agents an organisation has.
 //
+// `birth_key` is the member's `clientId` for the birth request (stage 6): unique per member, so a
+// retried birth finds the agent the first attempt made. Null for a birth without one; SQLite treats
+// nulls as distinct, so those never collide.
+//
 // No foreign key to the organisation or user: those belong to auth (rule 22).
 
 export const agentListing = sqliteTable(
@@ -29,6 +33,7 @@ export const agentListing = sqliteTable(
 		profileVersion: integer('profile_version').notNull().default(1),
 		// Where the agent's home lives (finding 9). Null: no jurisdiction, every agent today.
 		jurisdiction: text('jurisdiction'),
+		birthKey: text('birth_key'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 		updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull()
 	},
@@ -37,7 +42,8 @@ export const agentListing = sqliteTable(
 			table.organizationId,
 			table.createdAt,
 			table.id
-		)
+		),
+		uniqueIndex('agent_listing_birth_key_idx').on(table.bornByUserId, table.birthKey)
 	]
 );
 

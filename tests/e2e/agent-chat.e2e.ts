@@ -1,6 +1,8 @@
 // Agents stage 2: chat with an agent. The owner sends a message, the home stores it with a receipt,
-// and the placeholder agent replies "received", caused by it. See
-// features/agents/stage2/docs/E2E.md for the journeys and what each one proves.
+// and the agent replies, caused by it. See features/agents/stage2/docs/E2E.md for the journeys and
+// what each one proves. Since stage 6 the reply is a real turn: the message goes through the turns
+// Queue to the model, which in the e2e environment (no key, not production) is the fake model. A
+// message that asks for no action gets its rehearsal reply (features/agents/stage6/docs/E2E.md).
 
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 
@@ -19,6 +21,11 @@ async function signInFresh(page: Page): Promise<void> {
 	await page.getByLabel('One-time code').fill(OTP);
 	await page.getByRole('button', { name: 'Verify and continue' }).click();
 	await expect(page).toHaveURL(/\/app$/);
+}
+
+/** The fake model's plain reply to `said` on the `plan` route (Claude Haiku 5.5 comes first). */
+function rehearsal(said: string): string {
+	return `(Rehearsal: no model was called.) Claude Haiku 5.5 would answer: "${said}"`;
 }
 
 /** Births an agent and returns its id (ADR 0007). */
@@ -76,17 +83,21 @@ test('the chat API: send, retry, and catch up on the reply by polling', async ({
 	expect(retried.status()).toBe(202);
 	expect((await retried.json()).receipt.id).toBe(receipt.id);
 
-	// Polling after the message's own cursor brings it back answered, then the reply.
+	// Polling after the message's own cursor brings it back answered, then the reply. The turn runs
+	// through the Queue, so it can take a few seconds.
 	let caughtUp: WireMessage[] = [];
 	await expect
-		.poll(async () => {
-			const feed = await api.get(`/api/agents/${agentId}/messages?after=${message.cursor}`);
-			caughtUp = (await feed.json()).items;
-			return caughtUp.map((item) => [item.author, item.status, item.body]);
-		})
+		.poll(
+			async () => {
+				const feed = await api.get(`/api/agents/${agentId}/messages?after=${message.cursor}`);
+				caughtUp = (await feed.json()).items;
+				return caughtUp.map((item) => [item.author, item.status, item.body]);
+			},
+			{ timeout: 30_000 }
+		)
 		.toEqual([
 			[message.author, 'answered', 'Find me an allotment forum'],
-			[`agent:${agentId}`, 'delivered', 'received']
+			[`agent:${agentId}`, 'delivered', rehearsal('Find me an allotment forum')]
 		]);
 	expect(caughtUp[0].id).toBe(message.id);
 	expect(caughtUp[1].causeId).toBe(message.id);
@@ -196,12 +207,12 @@ test('an owner chats with an agent in the console and sees the reply arrive', as
 	await page.getByRole('button', { name: 'Send' }).click();
 
 	const messages = page.getByTestId('chat-message');
-	await expect(messages).toHaveCount(2, { timeout: 10_000 });
+	await expect(messages).toHaveCount(2, { timeout: 30_000 });
 	await expect(messages.nth(0)).toHaveAttribute('data-author', 'owner');
 	await expect(messages.nth(0).getByTestId('chat-body')).toHaveText('Hello, Scout');
 	await expect(messages.nth(0).getByTestId('chat-status')).toHaveText('answered');
 	await expect(messages.nth(1)).toHaveAttribute('data-author', 'agent');
-	await expect(messages.nth(1).getByTestId('chat-body')).toHaveText('received');
+	await expect(messages.nth(1).getByTestId('chat-body')).toHaveText(rehearsal('Hello, Scout'));
 	await expect(page.getByPlaceholder(`Message agent:${agentId}`)).toHaveValue('');
 
 	// Sent and answered without throwing the document away.

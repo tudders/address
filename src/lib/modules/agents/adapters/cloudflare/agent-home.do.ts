@@ -1,7 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 
 import type { HomeOwner } from '../../domain/agent';
+import type { ActionOutcome } from '../../domain/action';
+import type { ApprovalDecision, ApprovalStatus } from '../../domain/approval';
 import type { InboxQuery } from '../../domain/item';
+import type { ResolvedProposal } from '../../domain/proposal';
 import type { TurnOutcome } from '../../domain/message';
 import type {
 	AddressIssue,
@@ -17,6 +20,7 @@ import { createAgentDirectory } from '../d1/agent-directory';
 import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
 import { deliverOutbox } from './deliver-outbox';
+import { queueTurns, type TurnMessage } from './queue-turns';
 
 /**
  * Why an owner-scoped call was not answered. Errors lose their class crossing RPC, so the home
@@ -38,10 +42,11 @@ export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
 	/**
-	 * Where messages go to be answered. Stage 2 answers "received" at once. A later stage swaps this
-	 * for a Queue producer whose consumer settles through `settle` below; nothing else changes.
+	 * Where messages go to be answered: the turns Queue, whose consumer settles through the RPCs
+	 * below (stage 6). Under `bun run dev` the home runs in a separate runtime Worker with no Queue
+	 * bound, and the placeholder answers "received" (plan decision 12).
 	 */
-	private readonly turns: Turns = placeholderTurns;
+	private readonly turns: Turns;
 	/**
 	 * The interpret seam (`ports/interpreter.ts`). Null: nothing extracts meaning yet, and arrivals
 	 * wait past the watermark for free. Plugging one in also arms the alarm on every arrival.
@@ -54,6 +59,8 @@ export class AgentHome extends DurableObject<Env> {
 		super(ctx, env);
 		this.store = new AgentStore(ctx.storage);
 		this.directory = createAgentDirectory(env.DB);
+		const queue = (env as Partial<Env>).TURNS as Queue<TurnMessage> | undefined;
+		this.turns = queue ? queueTurns(queue) : placeholderTurns;
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.wake();
 			// An outbox left behind by a delivery that exhausted its retries is picked up again here.
@@ -179,12 +186,69 @@ export class AgentHome extends DurableObject<Env> {
 	}
 
 	/**
-	 * How a turn that was answered elsewhere comes home (a later stage's Queue consumer). Idempotent:
-	 * a message settles once, and a repeat changes nothing.
+	 * How a turn answered by the consumer comes home: a plain reply, a refusal, or a failure.
+	 * Idempotent: a message settles once, and a repeat changes nothing.
 	 */
 	async settle(messageId: string, outcome: TurnOutcome) {
 		if (!this.born) return null;
 		return this.store.settle(messageId, outcome, new Date());
+	}
+
+	// The turn RPCs (agents stage 6). Internal: called by the turns consumer with the agent id it
+	// read off the Queue, never by an owner. Each is one read, or one transaction.
+
+	/** What a turn reads, and whether it is tainted. Null: settled, unknown, or nothing to answer. */
+	async turnContext(messageId: string) {
+		if (!this.born) return null;
+		return this.store.turnContext(messageId);
+	}
+
+	/** A granted action, its approval, and the agent, for the consumer to run. */
+	async actionContext(actionId: string) {
+		if (!this.born) return null;
+		return this.store.actionContext(actionId);
+	}
+
+	/** Records a turn's proposed action before anything is dispatched (ADR 0005 rule 5b). */
+	async propose(messageId: string, proposals: readonly ResolvedProposal[], tainted: boolean) {
+		if (!this.born) return null;
+		return this.store.propose(messageId, proposals, tainted, new Date());
+	}
+
+	/** Records what became of a dispatched action, once, with its receipt and the agent's reply. */
+	async complete(actionId: string, outcome: ActionOutcome, say: string) {
+		if (!this.born) return null;
+		return this.store.complete(actionId, outcome, say, new Date());
+	}
+
+	/** What the birth recorded, for a birth that threw after the home may have committed. */
+	async birthOf() {
+		if (!this.born) return null;
+		return this.store.birthRecord();
+	}
+
+	async approvals(
+		organizationId: string,
+		status: ApprovalStatus | null,
+		cursor: string | null,
+		limit: number
+	) {
+		return this.refusal(organizationId) ?? this.store.approvals(status, cursor, limit);
+	}
+
+	/** An admin's grant or revoke. A grant queues the action for the consumer. */
+	async resolveApproval(
+		organizationId: string,
+		approvalId: string,
+		change: { decision: ApprovalDecision; actor: `user:${string}`; at: Date }
+	) {
+		const refused = this.refusal(organizationId);
+		if (refused) return refused;
+		const resolved = this.store.resolveApproval(approvalId, change);
+		if (resolved && resolved !== 'conflict' && change.decision === 'grant') {
+			await this.armDelivery();
+		}
+		return resolved;
 	}
 
 	/** Delivers the outbox in order. A failure throws, and the platform retries the alarm. */

@@ -1,0 +1,192 @@
+// What a turn and an action cost, and what the gate decided (agents stage 6). Two streams in the
+// Analytics Engine dataset `address_meters` (binding `METRICS`): `interaction`, one point per turn
+// outcome and per completed action, and `security`, one point per gate decision. `index1` is the
+// agent id. Blobs are short enums and opaque ids only: no names, no text, nothing a model wrote.
+//
+// Telemetry is fire-and-forget. Nothing is written to D1 or SQLite for it, and a meter that cannot
+// write never fails the turn it measures. Without the binding (`bun run dev`, unit tests) the writer
+// does nothing. Outside production every point is also printed as one `meter` log line, which is
+// where the stage's measurement table is read from on preview.
+
+/**
+ * Workers Paid list prices, in micro-US-dollars per unit, for the platform-paid estimate. An
+ * estimate until the weekly reconciliation against GraphQL billing (Neon §6.4) makes it true.
+ */
+export const platformPrices = {
+	date: '2026-12-12',
+	source: 'Cloudflare Workers Paid list prices (Durable Objects, Queues, D1 pricing pages)',
+	/** Durable Object SQLite rows written: $1.00 per million. */
+	sqliteRowWritten: 1,
+	/** Durable Object requests: $0.15 per million. */
+	durableObjectRequest: 0.15,
+	/** Queue operations: $0.40 per million, per 64 KB. */
+	queueOperation: 0.4,
+	/** A message is written, read, and acknowledged. */
+	queueOperationsPerMessage: 3,
+	/** D1 rows written: $1.00 per million. */
+	d1RowWritten: 1
+} as const;
+
+/** What one turn or action used on the platform, counted by the consumer. */
+export interface PlatformUsage {
+	/** Home and ledger rows written, combined. */
+	readonly sqliteRowsWritten: number;
+	readonly durableObjectRequests: number;
+	/** Queue messages, each priced at `queueOperationsPerMessage` operations. */
+	readonly queueMessages: number;
+	readonly d1RowsWritten?: number;
+}
+
+/** Estimated platform-paid cost in micro-USD. Fractional: a turn costs a few micro-dollars. */
+export function estimatePlatformCost(usage: PlatformUsage): number {
+	const p = platformPrices;
+	return (
+		usage.sqliteRowsWritten * p.sqliteRowWritten +
+		usage.durableObjectRequests * p.durableObjectRequest +
+		usage.queueMessages * p.queueOperationsPerMessage * p.queueOperation +
+		(usage.d1RowsWritten ?? 0) * p.d1RowWritten
+	);
+}
+
+export type MeterChannel = 'chat';
+export type MeterTool = 'create_forum' | 'post';
+
+/** One per turn outcome (`phase: turn`), and one per completed action (`phase: action`). */
+export interface InteractionPoint {
+	readonly agentId: string;
+	readonly channel: MeterChannel;
+	readonly phase: 'turn' | 'action';
+	readonly outcome: 'answered' | 'refused' | 'failed' | 'approval' | 'completed' | 'reused';
+	/** A refusal or failure code (`no_key`, `budget_used`, an action reason), else null. */
+	readonly refusal: string | null;
+	readonly tainted: boolean;
+	readonly tool: MeterTool | null;
+	/** The catalogue's model id, never anything the model wrote. */
+	readonly model: string | null;
+	readonly messageId: string | null;
+	readonly actionId: string | null;
+	/** For `phase: action`, summed over the whole turn: the message's `homeRows`, then every call. */
+	readonly homeRowsWritten: number;
+	readonly ledgerRowsWritten: number;
+	readonly homeBytes: number;
+	readonly homeBytesDelta: number;
+	readonly ledgerBytes: number;
+	readonly modelAttempts: number;
+	readonly queueAttempt: number;
+	/** The thought's recorded cost when it ran on the agent's key, else 0. */
+	readonly ownerPaidMicroUsd: number;
+	/** From `estimatePlatformCost`. */
+	readonly platformPaidMicroUsd: number;
+	readonly latencyMs: number;
+}
+
+export type SecurityGate =
+	| 'allowed'
+	| 'approval_requested'
+	| 'blocked_tainted_policy'
+	| 'blocked_content_root'
+	| 'approval_granted'
+	| 'approval_revoked'
+	| 'authority_lost';
+
+/** One per gate decision. */
+export interface SecurityPoint {
+	readonly agentId: string;
+	readonly channel: MeterChannel;
+	readonly gate: SecurityGate;
+	readonly tool: MeterTool | null;
+	readonly tainted: boolean;
+	readonly reason: string | null;
+	readonly actionId: string | null;
+	/** Parts the screen flagged as suspect in this turn. */
+	readonly suspectScreenings: number;
+}
+
+export type MeterPoint =
+	| ({ readonly stream: 'interaction' } & InteractionPoint)
+	| ({ readonly stream: 'security' } & SecurityPoint);
+
+export interface Meters {
+	interaction(point: InteractionPoint): void;
+	security(point: SecurityPoint): void;
+}
+
+/** The parts of `Env` the meters read. `METRICS` is absent under `bun run dev` and in tests. */
+export interface MeterEnv {
+	readonly METRICS?: AnalyticsEngineDataset;
+	readonly APP_ENV?: string;
+}
+
+const knownTools: readonly string[] = ['create_forum', 'post'] satisfies readonly MeterTool[];
+
+/** A tool name from anywhere but the catalogue becomes `unknown`: blobs never carry model text. */
+function toolBlob(tool: string | null): string {
+	if (tool === null) return '';
+	return knownTools.includes(tool) ? tool : 'unknown';
+}
+
+/** The Analytics Engine row for a point, in the column order `models.md` fixes. */
+export function dataPointOf(point: MeterPoint): AnalyticsEngineDataPoint {
+	const flag = (value: boolean) => (value ? '1' : '0');
+	if (point.stream === 'interaction') {
+		return {
+			indexes: [point.agentId],
+			blobs: [
+				'interaction',
+				point.channel,
+				point.phase,
+				point.outcome,
+				point.refusal ?? '',
+				flag(point.tainted),
+				toolBlob(point.tool),
+				point.model ?? '',
+				point.messageId ?? '',
+				point.actionId ?? ''
+			],
+			doubles: [
+				point.homeRowsWritten,
+				point.ledgerRowsWritten,
+				point.homeBytes,
+				point.homeBytesDelta,
+				point.ledgerBytes,
+				point.modelAttempts,
+				point.queueAttempt,
+				point.ownerPaidMicroUsd,
+				point.platformPaidMicroUsd,
+				point.latencyMs
+			]
+		};
+	}
+	return {
+		indexes: [point.agentId],
+		blobs: [
+			'security',
+			point.channel,
+			point.gate,
+			toolBlob(point.tool),
+			flag(point.tainted),
+			point.reason ?? '',
+			point.actionId ?? ''
+		],
+		doubles: [1, point.suspectScreenings]
+	};
+}
+
+export function metersFor(env: MeterEnv): Meters {
+	const dataset = env.METRICS;
+	const log = env.APP_ENV !== 'production';
+	const write = (point: MeterPoint) => {
+		if (log) console.info('meter', JSON.stringify(point));
+		if (!dataset) return;
+		try {
+			dataset.writeDataPoint(dataPointOf(point));
+		} catch (cause) {
+			// Never fail a turn over its telemetry.
+			console.error('meters: could not write a point', cause);
+		}
+	};
+	return {
+		interaction: (point) => write({ stream: 'interaction', ...point }),
+		security: (point) => write({ stream: 'security', ...point })
+	};
+}

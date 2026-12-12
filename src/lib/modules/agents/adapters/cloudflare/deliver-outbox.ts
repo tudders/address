@@ -25,8 +25,10 @@ export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): 
 		for (const item of batch) {
 			if (item.kind === 'listing') {
 				await targets.directory.project(item.projection);
+			} else if (item.kind === 'turn') {
+				await beginTurn(store, targets, item.messageId, item.rows);
 			} else {
-				await beginTurn(store, targets, item.messageId);
+				await handOnAction(store, targets, item.actionId, item.rows);
 			}
 			store.delivered(item.id);
 		}
@@ -46,10 +48,34 @@ async function interpretPending(store: AgentStore, interpreter: Interpreter): Pr
 	}
 }
 
-async function beginTurn(store: AgentStore, targets: OutboxTargets, messageId: string) {
-	const turn = store.turnFor(messageId);
-	if (!turn) return; // already settled by an earlier delivery
+/**
+ * Marks the message `thinking`, then hands it on with the rows the home wrote for it: the post, the
+ * status change, and the outbox row deleted once it is handed on. A hand-on that throws leaves the
+ * message thinking and the item in the outbox, to try again.
+ */
+async function beginTurn(
+	store: AgentStore,
+	targets: OutboxTargets,
+	messageId: string,
+	postRows: number
+) {
+	if (!store.turnFor(messageId)) return; // already settled by an earlier delivery
+	const before = store.rowsWritten;
+	store.markThinking(messageId);
+	const turn = store.turnFor(messageId, postRows + (store.rowsWritten - before) + 1);
+	if (!turn) return;
 	const outcome = await targets.turns.begin(turn);
 	if (outcome) await store.settle(messageId, outcome, targets.now());
-	else store.markThinking(messageId);
+}
+
+/** A granted action, with the rows the grant wrote and the outbox row deleted once handed on. */
+async function handOnAction(
+	store: AgentStore,
+	targets: OutboxTargets,
+	actionId: string,
+	grantRows: number
+) {
+	const context = store.actionContext(actionId);
+	if (!context || context.action.status !== 'ready') return; // already run, or refused
+	await targets.turns.act({ agentId: context.agent.id, actionId, homeRows: grantRows + 1 });
 }

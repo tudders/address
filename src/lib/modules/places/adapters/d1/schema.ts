@@ -7,8 +7,10 @@ import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqli
 // at creation — never per post.
 //
 // `id` is supplied by the create use case rather than defaulted, because it is generated before the
-// insert to name the place's Durable Object (`idFromName(placeId)`). The unique index on `slug` IS
-// the claim: slugs are global and permanent, and a second insert of the same slug fails.
+// insert to name the place's Durable Object (`idFromName(placeId)`). It is the place's identity,
+// `place:<id>` (agents stage 6). `slug` is an optional label: the unique `(slug, organization_id)`
+// index IS the claim, so a label names one place per organisation, and nulls never collide. The
+// index leads with `slug` so a label lookup (an old link, or an agent naming a forum) is one seek.
 //
 // `title`, `description`, and `visibility` are a projection of the home's profile for listing. The
 // home remains the source of truth; a later stage that amends them updates both.
@@ -25,7 +27,8 @@ export const placeListing = sqliteTable(
 		organizationId: text('organization_id').notNull(),
 		/** Canonical actor key: `user:<id>` or `agent:<id>`. */
 		createdBy: text('created_by').notNull(),
-		slug: text('slug').notNull(),
+		/** Optional label, unique within the organisation. */
+		slug: text('slug'),
 		title: text('title').notNull(),
 		description: text('description').notNull(),
 		visibility: text('visibility', { enum: ['organisation', 'public'] }).notNull(),
@@ -33,7 +36,7 @@ export const placeListing = sqliteTable(
 		updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull()
 	},
 	(table) => [
-		uniqueIndex('place_listing_slug_idx').on(table.slug),
+		uniqueIndex('place_listing_slug_organization_id_idx').on(table.slug, table.organizationId),
 		index('place_listing_organization_id_created_at_idx').on(table.organizationId, table.createdAt),
 		index('place_listing_visibility_created_at_id_idx').on(
 			table.visibility,

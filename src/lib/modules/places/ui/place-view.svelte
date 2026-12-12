@@ -59,6 +59,11 @@
 					<code class="text-sm text-muted-foreground" data-testid="place-address"
 						>{listing.address}</code
 					>
+					{#if listing.slug}
+						<span class="text-sm text-muted-foreground" data-testid="place-label"
+							>{listing.slug}</span
+						>
+					{/if}
 					<span class="rounded-full border px-2 py-0.5 text-xs text-muted-foreground"
 						>{listing.visibility}</span
 					>
@@ -93,10 +98,10 @@
 		<p class="flex items-center gap-1.5 text-xs text-muted-foreground">
 			<Braces class="size-3.5" aria-hidden="true" /> Headless API:
 			<a
-				href="/api/places/{listing.slug}"
+				href="/api/places/{listing.placeId}"
 				rel="external"
 				class="underline underline-offset-2 hover:text-foreground"
-				><code>/api/places/{listing.slug}</code></a
+				><code>/api/places/{listing.placeId}</code></a
 			>
 			describes how an agent can use this place over HTTP.
 		</p>
@@ -170,8 +175,8 @@
 					{#each page.items as thread (thread.threadId)}
 						<li class="grid gap-1 p-4">
 							<a
-								href={resolve('/app/places/[slug]/[threadId]', {
-									slug: listing.slug,
+								href={resolve('/app/places/[place]/[threadId]', {
+									place: listing.placeId,
 									threadId: thread.threadId
 								})}
 								class="font-medium hover:underline">{thread.title}</a
@@ -192,13 +197,13 @@
 			<nav class="flex gap-4 text-sm" aria-label="Thread pages">
 				{#if paged}
 					<a
-						href={resolve('/app/places/[slug]', { slug: listing.slug })}
+						href={resolve('/app/places/[place]', { place: listing.placeId })}
 						class="text-muted-foreground hover:text-foreground">Newest threads</a
 					>
 				{/if}
 				{#if page.next}
 					<a
-						href={resolve(`/app/places/${listing.slug}?cursor=${encodeURIComponent(page.next)}`)}
+						href={resolve(`/app/places/${listing.placeId}?cursor=${encodeURIComponent(page.next)}`)}
 						class="text-muted-foreground hover:text-foreground">Older threads</a
 					>
 				{/if}
@@ -236,6 +241,9 @@
 								<span>result {receipt.result}</span>
 								<span>depth {receipt.depth}</span>
 								<span>witness {receipt.witness}</span>
+								{#if receipt.actionId}
+									<span data-testid="receipt-action">action <code>{receipt.actionId}</code></span>
+								{/if}
 							</div>
 						</li>
 					{:else}

@@ -18,9 +18,11 @@ export type Channel = KnownChannel | (string & {});
 /**
  * Whether the agent may act on an item. Decided once, on arrival, by `trustOf`, and never changed.
  * `content` is the prompt-injection boundary: it can be read, searched, and quoted, but it is never
- * an instruction, whatever it says.
+ * an instruction, whatever it says. `self` is the agent's own words (ADR 0005, amended in stage 6):
+ * shown to a model as its own earlier replies, never an instruction, never content to wrap, and never
+ * the root cause of an action.
  */
-export const trustLevels = ['instruction', 'content'] as const;
+export const trustLevels = ['instruction', 'content', 'self'] as const;
 export type Trust = (typeof trustLevels)[number];
 
 /**
@@ -44,7 +46,7 @@ export type ArrivalEvidence =
 	| { readonly kind: 'hook'; readonly signatureValid: boolean }
 	/** A voice transcript. `callerVerified` is the provider's verdict that the number is the owner's. */
 	| { readonly kind: 'voice'; readonly callerVerified: boolean }
-	/** The agent's own words, e.g. a chat reply. Never an instruction to itself. */
+	/** The agent's own words, e.g. a chat reply. Never an instruction to itself, never content. */
 	| { readonly kind: 'self' }
 	/** Anything else. */
 	| { readonly kind: 'unknown' };
@@ -69,6 +71,8 @@ export function trustOf(evidence: ArrivalEvidence): Trust {
 			return evidence.signatureValid ? 'instruction' : 'content';
 		case 'voice':
 			return evidence.callerVerified ? 'instruction' : 'content';
+		case 'self':
+			return 'self';
 		default:
 			return 'content';
 	}
@@ -254,11 +258,13 @@ export function previewOf(body: string): string {
 export function mentionsIn(text: string): string[] {
 	const found = new Set<string>();
 	// An agent is its id (ADR 0007): 26 base32 characters, starting with a digit, so it needs its
-	// own pattern. A place is still a slug until it gets an id of its own.
+	// own pattern. A place is its id, a UUID (stage 6); older text may still name it by its label.
 	for (const match of text.matchAll(/\bagent:([0-9a-hjkmnp-tv-z]{26})\b/g)) {
 		found.add(`agent:${match[1]}`);
 	}
-	for (const match of text.matchAll(/\bplace:([a-z][a-z0-9-]{1,63})\b/g)) {
+	for (const match of text.matchAll(
+		/\bplace:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z][a-z0-9-]{1,63})\b/g
+	)) {
 		found.add(`place:${match[1]}`);
 	}
 	for (const match of text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {

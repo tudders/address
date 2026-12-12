@@ -1,5 +1,5 @@
 import { resolve } from '$app/paths';
-import { adminOnly, mayChangeAgents } from '$lib/composition/agents-api';
+import { adminOnly, mayChangeAgents, meterDecision } from '$lib/composition/agents-api';
 import {
 	AgentNotFoundError,
 	agentEmailDomain,
@@ -49,7 +49,8 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.agentId }), url.origin).href,
 		emailDomain,
 		addresses: home.addresses().then((page) => page.items),
-		trail: home.trail().then((page) => page.items)
+		trail: home.trail().then((page) => page.items),
+		approvals: home.approvals('pending').then((page) => page.items)
 	};
 };
 
@@ -86,6 +87,17 @@ const issueForm = createValidator<{
 	errorMessage: 'Say who the address is for.'
 });
 
+const decideForm = createValidator<{ approvalId: string; decision: 'grant' | 'revoke' }>({
+	type: 'object',
+	properties: {
+		approvalId: { type: 'string', maxLength: 64 },
+		decision: { type: 'string', enum: ['grant', 'revoke'] }
+	},
+	required: ['approvalId', 'decision'],
+	additionalProperties: false,
+	errorMessage: 'Grant or revoke one approval.'
+});
+
 const revokeForm = createValidator<{ addressId: string }>({
 	type: 'object',
 	properties: { addressId: { type: 'string', maxLength: 64 } },
@@ -95,6 +107,30 @@ const revokeForm = createValidator<{ addressId: string }>({
 });
 
 export const actions: Actions = {
+	/** An admin grants or revokes an action that waits (stage 6). The same as the JSON API. */
+	async decideApproval({ request, locals, params, platform }) {
+		if (!locals.user) redirect(303, '/login');
+		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
+		const organizationId = locals.session?.activeOrganizationId;
+		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
+
+		const parsed = decideForm.parse(formDataToObject(await request.formData()));
+		if (!parsed.ok) return fail(400, { message: parsed.message });
+
+		const decided = await createAgents(platform.env).decideApproval({
+			...parsed.value,
+			agentId: params.agent,
+			organizationId,
+			userId: locals.user.id
+		});
+		if (!decided.ok) return fail(statusOf(decided.error), { message: decided.error.message });
+		meterDecision(platform.env, params.agent, decided.value);
+		return {
+			decided: { approvalId: decided.value.approval.id, status: decided.value.approval.status }
+		};
+	},
+
 	async send({ request, locals, params, platform }) {
 		if (!locals.user) redirect(303, '/login');
 		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });

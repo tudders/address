@@ -2,16 +2,20 @@
 // becomes JSON, and the public shape of a listing. Clients build against docs/neon/expo-client.md.
 
 import {
+	actionSummary,
 	AgentsError,
 	createAgents,
 	statusOf,
+	type Action,
 	type Agents,
-	type IssuedAddress
+	type IssuedAddress,
+	type Resolved
 } from '$lib/modules/agents/server';
 import type { AgentListing } from '$lib/modules/agents/client';
 import { roleHasPermission } from '$lib/modules/auth/server';
 
 import { apiError, ApiRefusal, envOf, respondWith } from './json-api';
+import { metersFor, type MeterEnv, type MeterTool } from './meters';
 
 export function respond(work: () => Promise<Response>): Promise<Response> {
 	return respondWith(
@@ -110,4 +114,56 @@ export function openOwned(owner: Owner, agentId: string) {
 	const home = owner.agents.open(owner.organizationId, agentId);
 	if (!home) throw new ApiRefusal(404, 'not_found', 'No agent with that id here.');
 	return home;
+}
+
+/** An action as an approval's answer shows it: what it does, where, for whom, and how it ended. */
+export function actionView(action: Action) {
+	return {
+		id: action.id,
+		tool: action.tool,
+		summary: actionSummary(action),
+		destination: action.destination,
+		initiator: action.initiator,
+		tainted: action.tainted,
+		status: action.status,
+		reason: action.reason,
+		result: action.result,
+		createdAt: action.createdAt,
+		updatedAt: action.updatedAt
+	};
+}
+
+/** What `POST /api/agents/<id>/approvals/<approvalId>` answers (docs/neon/expo-client.md). */
+export function resolvedView(resolved: Resolved) {
+	const { approval } = resolved;
+	return {
+		approval: {
+			id: approval.id,
+			status: approval.status,
+			reason: approval.reason,
+			requestedAt: approval.requestedAt,
+			resolvedBy: approval.resolvedBy,
+			resolvedAt: approval.resolvedAt
+		},
+		action: actionView(resolved.action)
+	};
+}
+
+/**
+ * The `security` point for an admin's decision (models.md, "Meter points"). Written only when this
+ * call made the decision, so asking again counts once. Opaque ids and enums only.
+ */
+export function meterDecision(env: MeterEnv, agentId: string, resolved: Resolved): void {
+	if (!resolved.fresh) return;
+	const { action, approval } = resolved;
+	metersFor(env).security({
+		agentId,
+		channel: 'chat',
+		gate: approval.status === 'granted' ? 'approval_granted' : 'approval_revoked',
+		tool: action.tool === 'unknown' ? null : (action.tool satisfies MeterTool),
+		tainted: action.tainted,
+		reason: approval.reason,
+		actionId: action.id,
+		suspectScreenings: 0
+	});
 }

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
 
 import { getDb } from '$lib/platform/database/client';
 import { pageLimit, placeAddressOf, type ActorKey, type PlaceListing } from '../../domain/place';
@@ -22,7 +22,7 @@ function toListing(row: ListingRow): PlaceListing {
 	return {
 		placeId: row.id,
 		slug: row.slug,
-		address: placeAddressOf(row.slug),
+		address: placeAddressOf(row.id),
 		title: row.title,
 		description: row.description,
 		visibility: row.visibility,
@@ -65,8 +65,9 @@ export function createPlaceDirectory(d1: D1Database | D1DatabaseSession): PlaceD
 
 	return {
 		async claim(listing) {
-			// The insert IS the uniqueness check: a taken slug conflicts and returns no row, with no
-			// read-then-write race between two owners reaching for the same name.
+			// The insert IS the uniqueness check: a label taken in the organisation conflicts and
+			// returns no row, with no read-then-write race between two members reaching for the same
+			// name. Only a conflict pays for the read that says which constraint it was.
 			const inserted = await db
 				.insert(table)
 				.values({
@@ -82,7 +83,13 @@ export function createPlaceDirectory(d1: D1Database | D1DatabaseSession): PlaceD
 				})
 				.onConflictDoNothing()
 				.returning({ id: table.id });
-			return inserted.length > 0 ? 'claimed' : 'taken';
+			if (inserted.length > 0) return 'claimed';
+			const listed = await db
+				.select({ id: table.id })
+				.from(table)
+				.where(eq(table.id, listing.placeId))
+				.get();
+			return listed ? 'exists' : 'taken';
 		},
 
 		async release(placeId) {
@@ -91,8 +98,25 @@ export function createPlaceDirectory(d1: D1Database | D1DatabaseSession): PlaceD
 			await db.delete(table).where(eq(table.id, placeId));
 		},
 
-		async findBySlug(slug) {
-			const row = await db.select(columns).from(table).where(eq(table.slug, slug)).get();
+		async findById(placeId) {
+			const row = await db.select(columns).from(table).where(eq(table.id, placeId)).get();
+			return row ? toListing(row) : null;
+		},
+
+		async findBySlug(slug, organizationId) {
+			// One seek on the (slug, organization_id) index: the organisation's own place first,
+			// then the oldest public place with that label.
+			const own = organizationId ? eq(table.organizationId, organizationId) : undefined;
+			const row = await db
+				.select(columns)
+				.from(table)
+				.where(and(eq(table.slug, slug), or(own, eq(table.visibility, 'public'))))
+				.orderBy(
+					own ? sql`${table.organizationId} = ${organizationId} DESC` : asc(table.createdAt),
+					asc(table.createdAt)
+				)
+				.limit(1)
+				.get();
 			return row ? toListing(row) : null;
 		},
 

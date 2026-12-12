@@ -18,10 +18,15 @@ export interface ListingProjection {
  */
 export interface AgentDirectory {
 	/**
-	 * Lists a newly born agent. There is no uniqueness check: the id is unique by construction
-	 * (ADR 0007), so birth coordinates with nothing.
+	 * Lists a newly born agent. The id is unique by construction (ADR 0007), so birth coordinates
+	 * with nothing, except a birth key: one member's key names one agent, for ever. `exists` means
+	 * the row was not written: this id, or this member's key, is already listed.
 	 */
-	register(listing: AgentListing): Promise<void>;
+	register(
+		listing: AgentListing & { readonly birthKey?: string | null }
+	): Promise<'registered' | 'exists'>;
+	/** The agent a member's birth with this key made, if any (stage 6). One indexed read. */
+	findByBirthKey(userId: string, birthKey: string): Promise<AgentListing | null>;
 	/** Undoes a listing whose home never opened. Only ever called for an agent that was never born. */
 	release(agentId: string): Promise<void>;
 	/** Newest first, one page at a time. */

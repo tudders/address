@@ -4,12 +4,16 @@ import { InvalidPlaceError } from './errors';
 import {
 	canPost,
 	canRead,
+	labelFrom,
 	pageLimit,
 	parsePlaceRequest,
 	placeAddressOf,
+	placeRefOf,
 	placeRules,
 	type Viewer
 } from './place';
+
+const placeId = 'a1b2c3d4-e5f6-4789-a012-3456789abcde';
 
 function request(overrides: Record<string, string> = {}) {
 	return { slug: 'garden-club', title: 'Garden club', ...overrides };
@@ -31,8 +35,17 @@ describe('asking for a place', () => {
 		).toMatchObject({ description: 'Seeds and soil', visibility: 'public' });
 	});
 
-	it('gives every place the address place:<slug>', () => {
-		expect(placeAddressOf('garden-club')).toBe('place:garden-club');
+	it('gives every place the address place:<id>', () => {
+		expect(placeAddressOf(placeId)).toBe(`place:${placeId}`);
+	});
+
+	it('makes the label optional: absent or blank is no label', () => {
+		expect(parsePlaceRequest({ title: 'Notes' }).slug).toBeNull();
+		expect(parsePlaceRequest(request({ slug: '   ' })).slug).toBeNull();
+	});
+
+	it('refuses a label shaped like a place id, so a path segment is never both', () => {
+		expect(() => parsePlaceRequest(request({ slug: placeId }))).toThrow(/place id/);
 	});
 
 	it.each([
@@ -124,5 +137,41 @@ describe('page size', () => {
 		[placeRules.pageMax + 1, placeRules.pageMax]
 	])('turns a requested %s into %s', (requested, expected) => {
 		expect(pageLimit(requested)).toBe(expected);
+	});
+});
+
+describe('what a reference names', () => {
+	it('reads a bare id and a place address as the id', () => {
+		expect(placeRefOf(placeId)).toEqual({ placeId });
+		expect(placeRefOf(`place:${placeId}`)).toEqual({ placeId });
+	});
+
+	it('reads anything shaped like a label as a label', () => {
+		expect(placeRefOf('allotment-swap')).toEqual({ slug: 'allotment-swap' });
+	});
+
+	it.each(['', '../garden', 'Garden', 'place:garden', 'place:'])('names nothing for %j', (ref) => {
+		expect(placeRefOf(ref)).toBeNull();
+	});
+});
+
+describe('the label a title suggests', () => {
+	it.each([
+		['Allotment Swap', 'allotment-swap'],
+		['  Seed   Library! ', 'seed-library'],
+		['Café Crème', 'cafe-creme'],
+		['2026 Plans', 'plans'],
+		['A'.repeat(30) + ' ' + 'b'.repeat(30), 'a'.repeat(30) + '-' + 'b'.repeat(17)]
+	])('labels %j as %j', (title, label) => {
+		expect(labelFrom(title)).toBe(label);
+	});
+
+	it.each(['!!', '12', 'ab', 'Admin'])('suggests no label for %j', (title) => {
+		expect(labelFrom(title)).toBeNull();
+	});
+
+	it('never suggests a label that ends in a hyphen after the cut', () => {
+		const label = labelFrom('a'.repeat(47) + ' tail');
+		expect(label).toBe('a'.repeat(47));
 	});
 });

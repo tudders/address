@@ -22,10 +22,20 @@ export class InvalidPostError extends PlacesError {
 	}
 }
 
-/** The slug already names a place anywhere on the platform. Slugs are global and permanent. 409. */
+/** The label already names a place in this organisation. Labels are unique per organisation. 409. */
 export class SlugTakenError extends PlacesError {
 	constructor(slug: string) {
-		super(`The slug "${slug}" is taken. Choose another.`, 'slug_taken');
+		super(`The label "${slug}" is taken in your organisation. Choose another.`, 'slug_taken');
+	}
+}
+
+/**
+ * The place already committed this action id with different input. A retry must carry the same
+ * input; a deliberate second action needs a new id. Nothing was written. 409.
+ */
+export class ActionConflictError extends PlacesError {
+	constructor() {
+		super('This action was already done with different details.', 'conflict');
 	}
 }
 

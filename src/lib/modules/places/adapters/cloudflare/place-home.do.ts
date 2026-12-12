@@ -19,7 +19,7 @@ export class PlaceHome extends DurableObject<Env> {
 		this.store = new PlaceStore(ctx.storage);
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.isBorn();
-			// The schema is idempotent; a place that exists gets any table added since.
+			// A born place brings its schema up to date; an unborn name stays empty (rule 11).
 			if (this.born) this.store.migrate();
 		});
 	}

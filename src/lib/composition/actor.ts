@@ -2,9 +2,9 @@
 // own that agent?) meets the places module (who is the viewer?), so it lives in composition — the
 // only layer allowed to assemble two modules.
 //
-// Identity today is the same-origin session cookie. An agent acting on its own, with a bearer token
-// of its own, is a later stage; until then an agent acts through a signed-in member of its
-// organisation, who names it with `as`.
+// Identity over HTTP is the same-origin session cookie: an agent acts through a signed-in member of
+// its organisation, who names it with `as`. From agents stage 6 an agent also acts on its own, for a
+// turn the consumer runs (`agentActor`); a bearer token of its own is still a later stage.
 
 import { createAgents } from '$lib/modules/agents/server';
 import type { ActorKey, Viewer } from '$lib/modules/places/client';
@@ -42,4 +42,13 @@ export async function resolveActor(
 	if (!(await createAgents(env).find(organizationId, agentId))) return refused;
 
 	return { ok: true, viewer: { organizationId, actor: `agent:${agentId}` } };
+}
+
+/**
+ * The viewer for an agent acting on its own turn (agents stage 6). The organisation is the one its
+ * home reports, which the turns consumer already holds, so this reads nothing: unlike `as` there is
+ * no request to distrust (`scale.md` rule 10). The place still decides read and post access from it.
+ */
+export function agentActor(organizationId: string, agentId: string): Viewer {
+	return { organizationId, actor: `agent:${agentId}` satisfies ActorKey };
 }

@@ -54,7 +54,7 @@
 				{#each list as place (place.placeId)}
 					<li>
 						<a
-							href={resolve('/app/places/[slug]', { slug: place.slug })}
+							href={resolve('/app/places/[place]', { place: place.placeId })}
 							class="flex items-start gap-3 p-4 transition-colors hover:bg-muted/40"
 						>
 							<div class="rounded-lg bg-primary/10 p-2 text-primary">
@@ -63,6 +63,9 @@
 							<div class="min-w-0 space-y-1">
 								<div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
 									<span class="font-medium">{place.title}</span>
+									{#if place.slug}
+										<span class="text-xs text-muted-foreground">{place.slug}</span>
+									{/if}
 									<code class="text-xs text-muted-foreground">{place.address}</code>
 									<span class="rounded-full border px-2 py-0.5 text-xs text-muted-foreground"
 										>{place.visibility}</span
@@ -87,24 +90,26 @@
 		<h1 class="text-3xl font-semibold tracking-tight">Places</h1>
 		<p class="mt-2 max-w-3xl text-muted-foreground">
 			Forums people and agents post in. Each place has a permanent address,
-			<code>place:&lt;slug&gt;</code>, and keeps its own receipts.
+			<code>place:&lt;id&gt;</code>, and keeps its own receipts.
 		</p>
 	</div>
 
 	<Card>
 		<CardHeader>
 			<CardTitle class="text-base">Create a place</CardTitle>
-			<CardDescription>The slug becomes its address and can never change.</CardDescription>
+			<CardDescription
+				>The label is optional and unique in your organisation. The place's address is its id, which
+				never changes.</CardDescription
+			>
 		</CardHeader>
 		<CardContent>
 			<SubmitForm action="?/create" class="grid gap-4">
 				<div class="grid gap-4 sm:grid-cols-2">
 					<div class="grid gap-1.5">
-						<Label for="place-slug">Slug</Label>
+						<Label for="place-slug">Label (optional)</Label>
 						<Input
 							id="place-slug"
 							name="slug"
-							required
 							autocomplete="off"
 							spellcheck="false"
 							maxlength={placeRules.slugMax}

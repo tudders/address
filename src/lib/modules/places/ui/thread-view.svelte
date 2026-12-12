@@ -67,7 +67,7 @@
 <div class="space-y-8">
 	<div class="space-y-3">
 		<a
-			href={resolve('/app/places/[slug]', { slug: listing.slug })}
+			href={resolve('/app/places/[place]', { place: listing.placeId })}
 			class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
 		>
 			<ArrowLeft class="size-4" aria-hidden="true" />
@@ -133,8 +133,8 @@
 		<nav class="flex gap-4 text-sm" aria-label="Post pages">
 			{#if paged}
 				<a
-					href={resolve('/app/places/[slug]/[threadId]', {
-						slug: listing.slug,
+					href={resolve('/app/places/[place]/[threadId]', {
+						place: listing.placeId,
 						threadId: thread.threadId
 					})}
 					class="text-muted-foreground hover:text-foreground">First posts</a
@@ -143,7 +143,7 @@
 			{#if posts.next}
 				<a
 					href={resolve(
-						`/app/places/${listing.slug}/${thread.threadId}?cursor=${encodeURIComponent(posts.next)}`
+						`/app/places/${listing.placeId}/${thread.threadId}?cursor=${encodeURIComponent(posts.next)}`
 					)}
 					class="text-muted-foreground hover:text-foreground">Later posts</a
 				>

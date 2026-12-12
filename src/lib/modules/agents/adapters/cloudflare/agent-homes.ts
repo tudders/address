@@ -3,9 +3,12 @@ import type { AgentListing } from '../../domain/agent';
 import {
 	AddressNotFoundError,
 	AgentNotFoundError,
+	ApprovalConflictError,
+	ApprovalNotFoundError,
 	ClientIdConflictError
 } from '../../domain/errors';
 import type { AgentHomes, HomeKey } from '../../ports/agent-homes';
+import type { TurnHomes } from '../../ports/turn-homes';
 import type { HomeRefusal } from './agent-home.do';
 
 // Every agent's home is the Durable Object named by its agent id. There is no provisioning: birth is
@@ -115,6 +118,35 @@ export function createAgentHomes(
 			);
 			if (!revoked) throw new AddressNotFoundError();
 			return revoked;
-		}
+		},
+		approvals: (key, status, cursor, limit) =>
+			owned(key, async (stub) => await stub.approvals(key.organizationId, status, cursor, limit)),
+		async resolveApproval(key, approvalId, change) {
+			const resolved = await owned(
+				key,
+				async (stub) => await stub.resolveApproval(key.organizationId, approvalId, change)
+			);
+			if (resolved === 'conflict') throw new ApprovalConflictError();
+			if (!resolved) throw new ApprovalNotFoundError();
+			return resolved;
+		},
+		birthOf: async (agentId) => await home(agentId).birthOf()
+	};
+}
+
+/**
+ * The home as the turns consumer sees it: internal calls by agent id, never an owner's. Each awaits
+ * the stub for the same reason as above.
+ */
+export function createTurnHomes(namespace: Env['AGENT_HOME']): TurnHomes {
+	const home = (agentId: string) => stubOf(namespace, agentId);
+	return {
+		turnContext: async (agentId, messageId) => await home(agentId).turnContext(messageId),
+		actionContext: async (agentId, actionId) => await home(agentId).actionContext(actionId),
+		propose: async (agentId, messageId, proposals, tainted) =>
+			await home(agentId).propose(messageId, proposals, tainted),
+		complete: async (agentId, actionId, outcome, say) =>
+			await home(agentId).complete(actionId, outcome, say),
+		settle: async (agentId, messageId, outcome) => await home(agentId).settle(messageId, outcome)
 	};
 }

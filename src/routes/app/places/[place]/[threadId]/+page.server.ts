@@ -23,20 +23,24 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	const actor = await resolveActor(platform.env, locals, null);
 	if (!actor.ok) error(actor.status, actor.message);
 
-	// Opened once: the listing and access decision are shared by every section below (ADR 0003).
-	// A place this viewer cannot read and a missing one get the same answer.
-	const opened = await createPlaces(platform.env).open(actor.viewer, params.slug);
+	const opened = await createPlaces(platform.env).open(actor.viewer, params.place);
 	if (!opened.ok) error(statusOf(opened.error), opened.error.message);
 	const place = opened.value;
+	if (params.place !== place.listing.placeId) {
+		redirect(302, `/app/places/${place.listing.placeId}/${params.threadId}${url.search}`);
+	}
+
+	// Awaited, not streamed: a missing thread has to be a real 404, not a page that says so.
+	const found = await place.thread(params.threadId, cursor);
+	if (!found.ok) error(statusOf(found.error), found.error.message);
 
 	const organizationId = locals.session?.activeOrganizationId;
 	return {
 		listing: place.listing,
 		canPost: place.canPost,
 		paged: cursor !== null,
-		profile: place.profile(),
-		threads: place.threads(cursor),
-		receipts: place.receipts(placeRules.pageDefault),
+		thread: found.value.thread,
+		posts: found.value.posts,
 		agents: organizationId
 			? createAgents(platform.env)
 					.list(organizationId)
@@ -45,40 +49,44 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	};
 };
 
-// Shape only; the thread rules belong to the domain and are applied by the use case.
-const threadForm = createValidator<{ title: string; body: string; as?: string }>({
+// Shape only; the post rules belong to the domain and are applied by the use case.
+const replyForm = createValidator<{ body: string; replyTo?: string; as?: string }>({
 	type: 'object',
 	properties: {
-		title: { type: 'string', maxLength: placeRules.threadTitleMax * 2 },
 		body: { type: 'string', maxLength: placeRules.bodyMax * 2 },
+		replyTo: { type: 'string', maxLength: 128 },
 		as: { type: 'string', maxLength: 64 }
 	},
-	required: ['title', 'body'],
+	required: ['body'],
 	additionalProperties: false,
-	errorMessage: 'A thread needs a title and a body.'
+	errorMessage: 'A reply needs a body.'
 });
 
 export const actions: Actions = {
-	async thread({ request, locals, params, platform }) {
+	async reply({ request, locals, params, platform }) {
 		if (!locals.user) redirect(303, '/login');
 		if (!platform)
 			return fail(503, { message: 'Platform bindings are unavailable.', failed: true });
 
-		const parsed = threadForm.parse(formDataToObject(await request.formData()));
+		const parsed = replyForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
-		const { as, title, body } = parsed.value;
+		const { as, body, replyTo } = parsed.value;
 
 		const actor = await resolveActor(platform.env, locals, as);
 		if (!actor.ok) return fail(actor.status, { message: actor.message, failed: true });
 
-		const opened = await createPlaces(platform.env).open(actor.viewer, params.slug);
+		const opened = await createPlaces(platform.env).open(actor.viewer, params.place);
 		if (!opened.ok)
 			return fail(statusOf(opened.error), { message: opened.error.message, failed: true });
 
-		const started = await opened.value.startThread({ title, body });
-		if (!started.ok)
-			return fail(statusOf(started.error), { message: started.error.message, failed: true });
+		const replied = await opened.value.reply(params.threadId, { body, replyTo: replyTo || null });
+		if (!replied.ok)
+			return fail(statusOf(replied.error), { message: replied.error.message, failed: true });
 
-		redirect(303, `/app/places/${params.slug}/${started.value.thread.threadId}`);
+		// A redirect, not a message: `enhance` follows it, the load re-runs, and the new post is in view.
+		redirect(
+			303,
+			`/app/places/${opened.value.listing.placeId}/${params.threadId}#post-${replied.value.post.postId}`
+		);
 	}
 };

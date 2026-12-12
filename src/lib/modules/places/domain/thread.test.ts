@@ -51,3 +51,16 @@ describe('posting a reply', () => {
 		);
 	});
 });
+
+describe('a thread without a title', () => {
+	it('takes its title from the first line of the body, cut to the limit', () => {
+		expect(parseThreadDraft({ body: '\n  Welcome!  \nSecond line' }).title).toBe('Welcome!');
+		expect(parseThreadDraft({ title: null, body: 'x'.repeat(300) }).title).toHaveLength(
+			placeRules.threadTitleMax
+		);
+	});
+
+	it('still refuses a title that was given but left blank', () => {
+		expect(() => parseThreadDraft({ title: '  ', body: 'Hello' })).toThrow(InvalidPostError);
+	});
+});

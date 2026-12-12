@@ -316,7 +316,7 @@ describe('an item and the graph around it', () => {
 		const view = store.item(sent.message.id);
 		expect(view?.item).toMatchObject({ trust: 'instruction', status: 'answered' });
 		expect(view?.caused.items.map((entry) => [entry.author, entry.trust])).toEqual([
-			['agent:agent-1', 'content']
+			['agent:agent-1', 'self']
 		]);
 		expect(view?.caused.receipts.map((receipt) => [receipt.actor, receipt.depth])).toEqual([
 			['agent:agent-1', 1]
@@ -449,7 +449,8 @@ describe('moving a stage 2 home into the inbox', () => {
 		expect(query({ q: 'allotment' }).items.map((entry) => [entry.id, entry.trust])).toEqual([
 			['m1', 'instruction']
 		]);
-		expect(store.item('m2')?.item).toMatchObject({ trust: 'content', causeId: 'm1' });
+		// Stage 6 (home migration 7): the agent's own words are `self`.
+		expect(store.item('m2')?.item).toMatchObject({ trust: 'self', causeId: 'm1' });
 		expect(store.item('m1')?.entities.map((entity) => [entity.key, entity.items])).toEqual(
 			expect.arrayContaining([
 				['user:alice', 1],

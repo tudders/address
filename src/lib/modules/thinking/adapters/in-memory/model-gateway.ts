@@ -36,7 +36,8 @@ export interface FakeGateway extends ModelGateway {
 
 const tokens = (text: string) => Math.max(1, Math.ceil(text.length / 4));
 
-const rehearse: Scripted = (request) => {
+/** The stage 3 rehearsal: says which model would have answered, and what it heard. */
+export const rehearse: Scripted = (request) => {
 	const last = [...request.messages].reverse().find((message) => message.role === 'user');
 	const heard = (last?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
 	return {

@@ -25,8 +25,11 @@ export interface OperationDescription {
 }
 
 export interface PlaceDescription {
+	/** `place:<placeId>`: permanent. */
 	readonly address: PlaceAddress;
-	readonly slug: Slug;
+	readonly placeId: string;
+	/** The optional label, unique within the owning organisation. */
+	readonly slug: Slug | null;
 	readonly type: PlaceType;
 	readonly title: string;
 	readonly description: string;
@@ -72,9 +75,12 @@ export const placeInputs = {
 	}
 } as const;
 
-/** Where the place's JSON API lives. One definition, so the description cannot drift from it. */
-export function placeApiBase(origin: string, slug: Slug): string {
-	return `${origin.replace(/\/+$/, '')}/api/places/${encodeURIComponent(slug)}`;
+/**
+ * Where the place's JSON API lives: under its id, which never changes. One definition, so the
+ * description cannot drift from it.
+ */
+export function placeApiBase(origin: string, placeId: string): string {
+	return `${origin.replace(/\/+$/, '')}/api/places/${encodeURIComponent(placeId)}`;
 }
 
 /**
@@ -82,12 +88,13 @@ export function placeApiBase(origin: string, slug: Slug): string {
  * reached us on, so the hrefs are always absolute and always point back at this deployment.
  */
 export function describePlace(profile: PlaceProfile, origin: string): PlaceDescription {
-	const base = placeApiBase(origin, profile.slug);
+	const base = placeApiBase(origin, profile.placeId);
 	const readsNeedIdentity = profile.visibility !== 'public';
 	const paging = `Pages hold up to ${placeRules.pageMax} items (default ${placeRules.pageDefault}; add &limit=N for fewer). Pass an empty cursor for the first page, then the \`next\` value from the previous page; \`next\` is null on the last page.`;
 
 	return {
 		address: profile.address,
+		placeId: profile.placeId,
 		slug: profile.slug,
 		type: profile.type,
 		title: profile.title,

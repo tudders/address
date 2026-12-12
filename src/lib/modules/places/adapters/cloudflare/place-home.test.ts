@@ -36,8 +36,9 @@ const bot: ActorKey = 'agent:scout';
 const t0 = new Date('2026-12-01T10:00:00Z');
 const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
 
+const placeId = '0b6c8a52-3f1e-4c47-9a1d-5e2f7b9c1d00';
 const opening = {
-	placeId: 'place-1',
+	placeId,
 	slug: 'garden',
 	title: 'Garden',
 	description: 'Talk about plants.',
@@ -55,8 +56,8 @@ beforeEach(async () => {
 	await store.open(opening);
 });
 
-function start(threadId: string, minutes: number) {
-	return store.startThread({
+async function start(threadId: string, minutes: number) {
+	const started = await store.startThread({
 		threadId,
 		postId: `${threadId}-p0`,
 		title: `Thread ${threadId}`,
@@ -64,14 +65,17 @@ function start(threadId: string, minutes: number) {
 		author: alice,
 		at: at(minutes)
 	});
+	if (!started.ok) throw new Error('expected the thread to start');
+	return started;
 }
 
 describe('PlaceStore.open', () => {
 	it('writes the profile and one create receipt for the place address', async () => {
 		const profile = store.profile();
 		expect(profile).toMatchObject({
-			placeId: 'place-1',
-			address: 'place:garden',
+			placeId,
+			slug: 'garden',
+			address: `place:${placeId}`,
 			type: 'genesis.collection',
 			version: 1,
 			createdBy: alice,
@@ -83,10 +87,11 @@ describe('PlaceStore.open', () => {
 		expect(receipts).toHaveLength(1);
 		expect(receipts[0]).toMatchObject({
 			verb: 'create',
-			target: 'place:garden',
+			target: `place:${placeId}`,
 			depth: 0,
 			causeId: null,
-			witness: 'platform'
+			witness: 'platform',
+			actionId: null
 		});
 		expect(receipts[0].rootCauseId).toBe(receipts[0].id);
 		expect(receipts[0].contentHash).toMatch(/^sha256:[0-9a-f]{64}$/);
@@ -95,9 +100,16 @@ describe('PlaceStore.open', () => {
 	it('is idempotent for the same place id and refuses another', async () => {
 		const first = store.receipts(1)[0];
 		const again = await store.open(opening);
-		expect(again.id).toBe(first.id);
+		expect(again).toEqual({ ok: true, receipt: first });
 		expect(store.receipts(10)).toHaveLength(1);
 		await expect(store.open({ ...opening, placeId: 'place-2' })).rejects.toThrow(/another place/);
+	});
+
+	it('keeps a place with no label', async () => {
+		const unlabelled = new PlaceStore(memoryStorage());
+		unlabelled.migrate();
+		expect(await unlabelled.open({ ...opening, slug: null })).toMatchObject({ ok: true });
+		expect(unlabelled.profile()).toMatchObject({ slug: null, address: `place:${placeId}` });
 	});
 });
 
@@ -112,13 +124,13 @@ describe('PlaceStore.startThread', () => {
 		const [created, posted] = receipts;
 		expect(created).toMatchObject({
 			verb: 'create',
-			target: 'place:garden/thread/t1',
+			target: `place:${placeId}/thread/t1`,
 			depth: 0,
 			causeId: null
 		});
 		expect(posted).toMatchObject({
 			verb: 'post',
-			target: 'place:garden/post/t1-p0',
+			target: `place:${placeId}/post/t1-p0`,
 			causeId: created.id,
 			rootCauseId: created.id,
 			depth: 1,
@@ -182,7 +194,7 @@ describe('PlaceStore.reply', () => {
 		expect(r1.post.replyTo).toBe('t1-p0');
 		expect(r1.receipt).toMatchObject({
 			verb: 'post',
-			target: 'place:garden/post/r1',
+			target: `place:${placeId}/post/r1`,
 			depth: 0,
 			actor: bot
 		});
@@ -284,5 +296,199 @@ describe('a place nobody opened', () => {
 
 		fresh.migrate();
 		expect(fresh.isBorn()).toBe(true);
+	});
+});
+
+// The retry rule (agents stage 6): the place commits an action id with its result. The same actor
+// with the same id and hash gets the first result; another hash is `conflict` and writes nothing;
+// a new id is a new action.
+describe('actions', () => {
+	const action = { id: 'action-a', inputHash: 'sha256:first' };
+	const changed = { id: 'action-a', inputHash: 'sha256:changed' };
+
+	function reply(postId: string, withAction = action, author: ActorKey = bot) {
+		return store.reply({
+			postId,
+			threadId: 't1',
+			replyTo: null,
+			body: 'Welcome!',
+			author,
+			at: at(10),
+			action: withAction
+		});
+	}
+
+	function startWith(threadId: string, withAction = action) {
+		return store.startThread({
+			threadId,
+			postId: `${threadId}-p0`,
+			title: 'Welcome',
+			body: 'Welcome!',
+			author: bot,
+			at: at(10),
+			action: withAction
+		});
+	}
+
+	it('commits the action id on the receipt it writes', async () => {
+		await start('t1', 1);
+		const first = await reply('r1');
+
+		expect(first.ok && first.receipt.actionId).toBe('action-a');
+		expect(store.receipts(1)[0]).toMatchObject({
+			actionId: 'action-a',
+			target: `place:${placeId}/post/r1`
+		});
+	});
+
+	it('answers a reply retried after a lost acknowledgement with the first post, and writes once', async () => {
+		await start('t1', 1);
+		const first = await reply('r1');
+		// The acknowledgement was lost; the caller retries with fresh ids and the same action.
+		const retried = await reply('r1-again');
+
+		expect(retried).toEqual(first);
+		expect(store.thread('t1', null, 10)?.posts.items.map((p) => p.postId)).toEqual(['t1-p0', 'r1']);
+		expect(store.receipts(100).filter((r) => r.verb === 'post')).toHaveLength(2);
+		expect(store.profile()).toMatchObject({ postCount: 2 });
+	});
+
+	it('refuses the same id with another input as a conflict, writing nothing', async () => {
+		await start('t1', 1);
+		await reply('r1');
+		const before = store.receipts(100);
+
+		expect(await reply('r2', changed)).toEqual({ ok: false, reason: 'conflict' });
+		expect(store.receipts(100)).toEqual(before);
+		expect(store.profile()).toMatchObject({ postCount: 2 });
+	});
+
+	it('makes a second post for a new action id, even with identical text', async () => {
+		await start('t1', 1);
+		await reply('r1');
+		const second = await reply('r2', { id: 'action-b', inputHash: 'sha256:first' });
+
+		expect(second.ok && second.post.body).toBe('Welcome!');
+		expect(store.thread('t1', null, 10)?.posts.items.map((p) => p.body)).toEqual([
+			'Opening t1',
+			'Welcome!',
+			'Welcome!'
+		]);
+	});
+
+	it('keys an action by actor: another actor with the same id is its own action', async () => {
+		await start('t1', 1);
+		await reply('r1');
+		const other = await reply('r2', action, alice);
+
+		expect(other.ok && other.post.postId).toBe('r2');
+	});
+
+	it('answers a retried thread start with the thread and post it first made', async () => {
+		const first = await startWith('t1');
+		const retried = await startWith('t1-again');
+
+		if (!first.ok || !retried.ok) throw new Error('expected the thread to start');
+		expect(retried.thread.threadId).toBe('t1');
+		expect(retried.post).toEqual(first.post);
+		expect(retried.receipts.map((r) => r.id)).toEqual(first.receipts.map((r) => r.id));
+		// The action rides on the post; the thread's `create` is caused by nothing and carries none.
+		expect(first.receipts.map((r) => r.actionId)).toEqual([null, 'action-a']);
+		expect(store.profile()).toMatchObject({ threadCount: 1, postCount: 1 });
+		expect(await startWith('t2', changed)).toEqual({ ok: false, reason: 'conflict' });
+		expect(store.profile()).toMatchObject({ threadCount: 1 });
+	});
+
+	it('answers a retried open with the first create receipt, and a changed one with conflict', async () => {
+		const storage = memoryStorage();
+		const fresh = new PlaceStore(storage);
+		fresh.migrate();
+		const forum = { ...opening, actor: bot, slug: 'allotment-swap', action };
+
+		const first = await fresh.open(forum);
+		const retried = await fresh.open({ ...forum, at: at(5) });
+
+		expect(first.ok && first.receipt).toMatchObject({ verb: 'create', actionId: 'action-a' });
+		expect(retried).toEqual(first);
+		expect(await fresh.open({ ...forum, title: 'Other', action: changed })).toEqual({
+			ok: false,
+			reason: 'conflict'
+		});
+		expect(fresh.receipts(10)).toHaveLength(1);
+	});
+});
+
+describe('schema versions', () => {
+	// A place as stage 5 left it: the version 1 tables, no meta table, and receipts that target the
+	// slug. Written as the old code wrote it.
+	function stageFivePlace(): PlaceStorage {
+		const storage = memoryStorage();
+		new PlaceStore(storage).migrate(1);
+		storage.sql.exec('DROP TABLE meta');
+		storage.sql.exec(
+			`INSERT INTO place (place_id, slug, title, description, type, visibility, version,
+			 created_by, created_at) VALUES (?, 'garden', 'Garden', '', 'genesis.collection',
+			 'public', 1, ?, ?)`,
+			placeId,
+			alice,
+			t0.getTime()
+		);
+		storage.sql.exec(
+			`INSERT INTO receipt (id, actor, verb, target, target_version, result, content_hash,
+			 occurred_at, cause_id, root_cause_id, depth, witness, signature)
+			 VALUES ('old-create', ?, 'create', 'place:garden', 1, 'ok', 'sha256:x', ?, NULL,
+			 'old-create', 0, 'platform', NULL)`,
+			alice,
+			t0.getTime()
+		);
+		return storage;
+	}
+
+	it('brings a place born before versioning up to date when it wakes', async () => {
+		const storage = stageFivePlace();
+		const old = new PlaceStore(storage);
+		expect(old.isBorn()).toBe(true);
+
+		old.migrate();
+		old.migrate(); // once current, waking again changes nothing
+
+		expect(old.profile()).toMatchObject({ slug: 'garden', address: `place:${placeId}` });
+		// Receipts already written keep their slug targets.
+		expect(old.receipts(10)).toEqual([
+			expect.objectContaining({ id: 'old-create', target: 'place:garden', actionId: null })
+		]);
+		// A retried open finds the first create receipt by order, not by target.
+		expect(await old.open({ ...opening, at: at(1) })).toMatchObject({
+			ok: true,
+			receipt: { id: 'old-create' }
+		});
+		// New receipts target the id.
+		const started = await old.startThread({
+			threadId: 't1',
+			postId: 'p1',
+			title: 'Hi',
+			body: 'Hello',
+			author: alice,
+			at: at(2)
+		});
+		expect(started.ok && started.receipts.map((r) => r.target)).toEqual([
+			`place:${placeId}/thread/t1`,
+			`place:${placeId}/post/p1`
+		]);
+	});
+
+	it('makes the label optional and adds the retry index, keeping every column', () => {
+		const storage = stageFivePlace();
+		new PlaceStore(storage).migrate();
+		const columns = storage.sql
+			.exec<{ name: string; notnull: number }>(`PRAGMA table_info(place)`)
+			.toArray();
+		expect(columns.find((c) => c.name === 'slug')).toMatchObject({ notnull: 0 });
+		expect(columns.map((c) => c.name)).toContain('last_post_at');
+		const indexes = storage.sql
+			.exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+			.toArray()
+			.map((row) => row.name);
+		expect(indexes).toContain('receipt_action_idx');
 	});
 });

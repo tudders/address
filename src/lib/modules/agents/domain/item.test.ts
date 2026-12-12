@@ -60,7 +60,7 @@ describe('who may instruct an agent', () => {
 	it('is a verified caller only, and never the agent itself or anything unknown', () => {
 		expect(trustOf({ kind: 'voice', callerVerified: true })).toBe('instruction');
 		expect(trustOf({ kind: 'voice', callerVerified: false })).toBe('content');
-		expect(trustOf({ kind: 'self' })).toBe('content');
+		expect(trustOf({ kind: 'self' })).toBe('self');
 		expect(trustOf({ kind: 'unknown' })).toBe('content');
 	});
 });

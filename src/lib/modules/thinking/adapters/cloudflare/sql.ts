@@ -12,9 +12,56 @@ export interface SqlStorage {
 		exec<T extends Record<string, SqlStorageValue>>(
 			query: string,
 			...bindings: SqlValue[]
-		): { toArray(): T[] };
+		): {
+			toArray(): T[];
+			/** Rows the statement wrote, indexes included: what Durable Object SQLite bills. */
+			readonly rowsWritten?: number;
+		};
+		/** The database's size in bytes: what Durable Object storage bills. */
+		readonly databaseSize?: number;
 	};
 	transactionSync<T>(closure: () => T): T;
+}
+
+/** What one ledger call wrote, and how big the ledger is after it (agents stage 6 meters). */
+export interface StoreMeter {
+	readonly rowsWritten: number;
+	readonly databaseSize: number;
+}
+
+/**
+ * Storage that counts the rows its statements write, for the meters. Each statement's rows are read
+ * at once, so its `rowsWritten` is final when it is counted; every store reads its results with
+ * `toArray()` anyway. `measure` runs a closure and answers what it wrote.
+ */
+export function countingWrites(storage: SqlStorage): {
+	readonly storage: SqlStorage;
+	measure<T>(closure: () => T): { result: T; meter: StoreMeter };
+} {
+	let written = 0;
+	const sql: SqlStorage['sql'] = {
+		exec<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlValue[]) {
+			const cursor = storage.sql.exec<T>(query, ...bindings);
+			const rows = cursor.toArray();
+			const rowsWritten = cursor.rowsWritten ?? 0;
+			written += rowsWritten;
+			return { toArray: () => rows, rowsWritten };
+		},
+		get databaseSize() {
+			return storage.sql.databaseSize;
+		}
+	};
+	return {
+		storage: { sql, transactionSync: (closure) => storage.transactionSync(closure) },
+		measure(closure) {
+			const before = written;
+			const result = closure();
+			return {
+				result,
+				meter: { rowsWritten: written - before, databaseSize: storage.sql.databaseSize ?? 0 }
+			};
+		}
+	};
 }
 
 /** Brings the schema up to date. Safe to run on every construction. */

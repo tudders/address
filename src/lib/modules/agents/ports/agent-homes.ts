@@ -1,5 +1,6 @@
 import type { Page } from '$lib/shared/keyset-cursor';
 import type { AgentAmendment, AgentProfile, HomeOwner } from '../domain/agent';
+import type { ApprovalDecision, ApprovalStatus, ApprovalView, Resolved } from '../domain/approval';
 import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
 import type { IssueRequest, IssuedAddress } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
@@ -109,6 +110,21 @@ export interface Posted {
 	readonly receipt: Receipt;
 }
 
+/** What a birth recorded in the home: for telling a birth that threw after committing from a failure. */
+export interface BirthRecord {
+	readonly profile: AgentProfile;
+	readonly receipt: Receipt;
+	readonly ownerAddress: IssuedAddress;
+}
+
+/** An admin's decision on one approval. */
+export interface ApprovalChange {
+	readonly decision: ApprovalDecision;
+	/** `user:<id>` of the admin. */
+	readonly actor: `user:${string}`;
+	readonly at: Date;
+}
+
 /**
  * Every agent's private home. One per agent, addressed by agent id.
  *
@@ -192,4 +208,22 @@ export interface AgentHomes {
 		addressId: string,
 		change: { actor: string; at: Date }
 	): Promise<{ address: IssuedAddress; receipt: Receipt | null }>;
+	/** Approvals newest first, optionally of one status, one page at a time (stage 6). */
+	approvals(
+		key: HomeKey,
+		status: ApprovalStatus | null,
+		cursor: string | null,
+		limit: number
+	): Promise<Page<ApprovalView>>;
+	/**
+	 * Grants or revokes one approval, once, with its receipt. The same decision again answers with the
+	 * first. Throws `ApprovalNotFoundError` for no such approval, and `ApprovalConflictError` when it
+	 * was already decided the other way.
+	 */
+	resolveApproval(key: HomeKey, approvalId: string, change: ApprovalChange): Promise<Resolved>;
+	/**
+	 * What the birth recorded, by agent id: only for birth itself, to tell a home that committed and
+	 * then threw from one that never opened. Null when it was never born.
+	 */
+	birthOf(agentId: string): Promise<BirthRecord | null>;
 }

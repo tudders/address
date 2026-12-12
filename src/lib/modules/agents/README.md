@@ -7,19 +7,21 @@ and `features/agents/`.
 
 ## Language
 
-| Term        | Meaning                                                                                      |
-| ----------- | -------------------------------------------------------------------------------------------- |
-| **Agent**   | An identity with a permanent address and a private home.                                     |
-| **Handle**  | The agent's global, permanent name. Never reused.                                            |
-| **Address** | `agent:<handle>` — the canonical key used by the directory and every recall graph.           |
-| **Home**    | The agent's Durable Object (`AgentHome`) and its own SQLite database.                        |
-| **Listing** | The directory's index entry for an agent (D1 `agent_listing`). Not the source of truth.      |
-| **Receipt** | The platform's append-only record that an operation happened, with its cause chain.          |
-| **Trail**   | An agent's receipts, newest first.                                                           |
-| **Item**    | Anything that arrived in the home, on any channel (chat, email, webhook, voice).             |
-| **Trust**   | `instruction` or `content`, decided once on arrival by `trustOf` (`domain/item.ts`).         |
-| **Entity**  | One canonical node per key an item names: `person:<email>`, `hook:<source>`, …               |
-| **Edge**    | An exact link read from an arrival: from, in-locale, caused-by, reply-to, sent-to, mentions. |
+| Term         | Meaning                                                                                      |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| **Agent**    | An identity with a permanent address and a private home.                                     |
+| **Handle**   | The agent's global, permanent name. Never reused.                                            |
+| **Address**  | `agent:<handle>` — the canonical key used by the directory and every recall graph.           |
+| **Home**     | The agent's Durable Object (`AgentHome`) and its own SQLite database.                        |
+| **Listing**  | The directory's index entry for an agent (D1 `agent_listing`). Not the source of truth.      |
+| **Receipt**  | The platform's append-only record that an operation happened, with its cause chain.          |
+| **Trail**    | An agent's receipts, newest first.                                                           |
+| **Item**     | Anything that arrived in the home, on any channel (chat, email, webhook, voice).             |
+| **Trust**    | `instruction`, `content`, or `self` (the agent's own words), decided once by `trustOf`.      |
+| **Action**   | One side effect a turn proposed, recorded before dispatch with an action id (stage 6).       |
+| **Approval** | Holds one action until an admin grants or revokes it (ADR 0005 rule 5b).                     |
+| **Entity**   | One canonical node per key an item names: `person:<email>`, `hook:<source>`, …               |
+| **Edge**     | An exact link read from an arrival: from, in-locale, caused-by, reply-to, sent-to, mentions. |
 
 ## The rules that matter
 

@@ -1,8 +1,13 @@
 // The only server entry point for places. Routes import this and nothing deeper.
 //
-// Shape: `open(viewer, slug)` resolves the directory listing and the access decision ONCE, then
-// hands back a handle whose methods talk to the place's home. A page with several sections pays
-// for one directory read, not one per section (ADR 0003).
+// Shape: `open(viewer, ref)` resolves the directory listing (by place id, or by label within the
+// viewer's organisation) and the access decision ONCE, then hands back a handle whose methods talk
+// to the place's home. A page with several sections pays for one directory read, not one per
+// section (ADR 0003).
+//
+// Retry-safe writes (agents stage 6): `create` takes the `placeId` an action allocated and the
+// action itself; the handle's `startThread` and `reply` take an action. The same actor, id, and
+// hash gets the first result back; another hash is `conflict` (`ActionConflictError`).
 
 import { createPlaceHomes } from './adapters/cloudflare/place-homes';
 import { createPlaceDirectory } from './adapters/d1/place-directory';
@@ -14,6 +19,7 @@ import type { PlaceListing, Viewer } from './domain/place';
 import type { Page } from './domain/thread';
 
 export {
+	ActionConflictError,
 	InvalidPlaceError,
 	InvalidPostError,
 	PlaceNotFoundError,
@@ -24,6 +30,7 @@ export {
 } from './domain/errors';
 export type { CreatePlaceInput, CreatedPlace } from './application/create-place';
 export type { OpenedPlace } from './application/open-place';
+export type { PlaceAction } from './ports/place-homes';
 export type { Result } from './application/result';
 export { statusOf } from './application/result';
 
@@ -41,8 +48,9 @@ export function createPlaces(env: Env) {
 			deps.directory.listForOrganisation(organizationId),
 		listPublic: (cursor: string | null, limit: number): Promise<Page<PlaceListing>> =>
 			deps.directory.listPublic(cursor, limit),
-		open: (viewer: Viewer, slug: string): Promise<Result<OpenedPlace>> =>
-			openPlace(deps, viewer, slug)
+		/** `ref`: a place id, `place:<id>`, or a label in the viewer's organisation. */
+		open: (viewer: Viewer, ref: string): Promise<Result<OpenedPlace>> =>
+			openPlace(deps, viewer, ref)
 	};
 }
 

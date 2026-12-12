@@ -41,6 +41,24 @@
 		{ "binding": "MAIL_ROUTES" }
 	],
 	"r2_buckets": [{ "binding": "FILES" }],
+	// Turns (agents stage 6). The home's alarm sends a pointer per chat message, never the body; the
+	// consumer is `queue()` in worker.js, which hands each message to the internal `/hooks/turns`
+	// route. One consumer at a time keeps model spend and home contention bounded; a batch of at most
+	// six; three retries, after which the route settles the message `failed`.
+	"queues": {
+		"producers": [{ "binding": "TURNS", "queue": "address-turns" }],
+		"consumers": [
+			{
+				"queue": "address-turns",
+				"max_concurrency": 1,
+				"max_batch_size": 6,
+				"max_retries": 3
+			}
+		]
+	},
+	// Meters: the `interaction` and `security` streams (composition/meters.ts). Fire-and-forget;
+	// nothing about telemetry is written to D1 or SQLite.
+	"analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "address_meters" }],
 	"ai": { "binding": "AI" },
 	"durable_objects": {
 		"bindings": [

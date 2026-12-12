@@ -183,7 +183,8 @@ describe("the agent's key", () => {
 		store.rekey(scope, 'conn-1', null, at(1));
 		expect(store.reserve(request({ settingsVersion: routedAt, rehearsal: false }))).toEqual({
 			ok: false,
-			stale: true
+			stale: true,
+			meter: { rowsWritten: 0, databaseSize: expect.any(Number) }
 		});
 	});
 });
@@ -199,7 +200,8 @@ describe('a reservation against settings that changed since they were read', () 
 
 		expect(store.reserve(request({ settingsVersion: readAt, cap: 20_000 }))).toEqual({
 			ok: false,
-			stale: true
+			stale: true,
+			meter: { rowsWritten: 0, databaseSize: expect.any(Number) }
 		});
 		expect(store.recent(scope, 10)).toEqual([]);
 
@@ -285,12 +287,30 @@ describe('settling', () => {
 	it('is idempotent: settling twice records and counts once', () => {
 		const reserved = store.reserve(request());
 		if (!reserved.ok) throw new Error('expected a reservation');
-		const once = store.settle(scope, answered(reserved.id, 1_200));
-		const twice = store.settle(scope, answered(reserved.id, 1_200));
+		const { meter: first, ...once } = store.settle(scope, answered(reserved.id, 1_200));
+		const { meter: again, ...twice } = store.settle(scope, answered(reserved.id, 1_200));
 		expect(twice).toEqual(once);
+		expect(first.rowsWritten).toBeGreaterThan(0);
+		expect(again.rowsWritten).toBe(0);
 		expect(store.totals(scope, '2026-12-09', '2026-12-09')).toEqual([
 			expect.objectContaining({ calls: 1, answered: 1, costMicroUsd: 1_200 })
 		]);
+	});
+
+	it('reports the rows each call wrote and the ledger size, for the meters (stage 6)', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+		// The reservation row; the runtime adds its index writes, which Node does not count.
+		expect(reserved.meter?.rowsWritten).toBe(1);
+		const settled = store.settle(scope, answered(reserved.id, 1_200));
+		// The usage row, the day's total, the rollup mark (owner seq and pending report), and the
+		// reservation deleted.
+		expect(settled.meter?.rowsWritten).toBe(5);
+		expect(settled.meter?.databaseSize).toBeGreaterThan(0);
+
+		const refused = store.reserve(request({ cap: 0 }));
+		// A refusal is recorded: its usage row, the day's total, and the rollup mark.
+		expect(refused).toMatchObject({ ok: false, meter: { rowsWritten: 4 } });
 	});
 
 	it('refuses to settle a reservation it never made', () => {

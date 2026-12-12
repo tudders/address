@@ -1,4 +1,5 @@
-// Places: create a forum, start a thread, reply to a post, and find the trail on the place.
+// Places: create a forum, start a thread, reply to a post, and find the trail on the place. Each
+// place lives at its permanent id; its label is optional and unique only within an organisation.
 // See docs/project/behaviour/places/forum.md for the promises these journeys prove.
 
 import { expect, test, type Page } from '@playwright/test';
@@ -20,11 +21,20 @@ async function signInFresh(page: Page): Promise<void> {
 	await expect(page).toHaveURL(/\/app$/);
 }
 
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
 async function createPlace(page: Page, slug: string, title = 'Gardening'): Promise<void> {
-	await page.getByLabel('Slug').fill(slug);
+	await page.getByLabel('Label (optional)').fill(slug);
 	await page.getByLabel('Title').fill(title);
 	await page.getByLabel('Description').fill('Where we compare notes on soil');
 	await page.getByRole('button', { name: 'Create place' }).click();
+}
+
+/** The place id from a place page's URL. */
+function placeIdOf(page: Page): string {
+	const id = new URL(page.url()).pathname.split('/')[3];
+	expect(id).toMatch(new RegExp(`^${uuid}$`));
+	return id;
 }
 
 test('a member creates a place, starts a thread, replies, and finds the receipts', async ({
@@ -42,14 +52,16 @@ test('a member creates a place, starts a thread, replies, and finds the receipts
 	});
 
 	await createPlace(page, slug);
-	await expect(page).toHaveURL(new RegExp(`/app/places/${slug}$`));
-	await expect(page.getByTestId('place-address')).toHaveText(`place:${slug}`);
+	await expect(page).toHaveURL(new RegExp(`/app/places/${uuid}$`));
+	const placeId = placeIdOf(page);
+	await expect(page.getByTestId('place-address')).toHaveText(`place:${placeId}`);
+	await expect(page.getByTestId('place-label')).toHaveText(slug);
 	await expect(page.getByText('No threads yet.')).toBeVisible();
 
 	await page.getByLabel('Title').fill('Clay soil');
 	await page.getByLabel('Body').fill('What works in heavy clay?\nAsking for a raised bed.');
 	await page.getByRole('button', { name: 'Start thread' }).click();
-	await expect(page).toHaveURL(new RegExp(`/app/places/${slug}/[^/?#]+$`));
+	await expect(page).toHaveURL(new RegExp(`/app/places/${placeId}/[^/?#]+$`));
 	await expect(page.getByRole('heading', { name: 'Clay soil' })).toBeVisible();
 
 	const posts = page.getByTestId('post');
@@ -74,7 +86,7 @@ test('a member creates a place, starts a thread, replies, and finds the receipts
 	);
 
 	await page.getByRole('link', { name: 'Gardening', exact: true }).click();
-	await expect(page).toHaveURL(new RegExp(`/app/places/${slug}$`));
+	await expect(page).toHaveURL(new RegExp(`/app/places/${placeId}$`));
 	await expect(page.getByTestId('threads').getByRole('link', { name: 'Clay soil' })).toBeVisible();
 	await expect(page.getByTestId('place-counts')).toContainText('1 thread · 2 posts');
 
@@ -84,33 +96,90 @@ test('a member creates a place, starts a thread, replies, and finds the receipts
 		receipts.filter({
 			has: page.getByTestId('receipt-target').filter({ hasText: new RegExp(`^${target}$`) })
 		});
-	await expect(targeting(`place:${slug}`)).toHaveCount(1);
-	await expect(targeting(`place:${slug}`).getByTestId('receipt-verb')).toHaveText('create');
-	await expect(targeting(`place:${slug}/post/${replyId}`)).toHaveCount(1);
-	await expect(targeting(`place:${slug}/post/${replyId}`).getByTestId('receipt-verb')).toHaveText(
-		'post'
-	);
+	await expect(targeting(`place:${placeId}`)).toHaveCount(1);
+	await expect(targeting(`place:${placeId}`).getByTestId('receipt-verb')).toHaveText('create');
+	await expect(targeting(`place:${placeId}/post/${replyId}`)).toHaveCount(1);
+	await expect(
+		targeting(`place:${placeId}/post/${replyId}`).getByTestId('receipt-verb')
+	).toHaveText('post');
+
+	// The API answers under the id, and its self-description points there too.
+	const described = await page.request.get(`/api/places/${placeId}`);
+	expect(described.status()).toBe(200);
+	expect(await described.json()).toMatchObject({
+		address: `place:${placeId}`,
+		placeId,
+		slug,
+		operations: expect.arrayContaining([
+			expect.objectContaining({ href: expect.stringContaining(`/api/places/${placeId}/threads`) })
+		])
+	});
 });
 
-test('a slug is global: another organisation cannot take it', async ({ browser }) => {
-	const slug = unique('garden');
+test('a label is per organisation, and old label links still open the place', async ({
+	browser
+}) => {
+	const slug = unique('general');
 
 	const ownerA = await browser.newPage();
 	await signInFresh(ownerA);
 	await ownerA.goto('/app/places');
 	await createPlace(ownerA, slug);
-	await expect(ownerA).toHaveURL(new RegExp(`/app/places/${slug}$`));
+	await expect(ownerA).toHaveURL(new RegExp(`/app/places/${uuid}$`));
+	const placeA = placeIdOf(ownerA);
 
+	// The same organisation cannot use the label twice.
+	await ownerA.goto('/app/places');
+	await createPlace(ownerA, slug, 'Second');
+	await expect(ownerA.getByRole('alert')).toContainText('is taken');
+	await expect(ownerA).toHaveURL(/\/app\/places$/);
+
+	// Another organisation can, and gets its own place.
 	const ownerB = await (await browser.newContext()).newPage();
 	await signInFresh(ownerB);
 	await ownerB.goto('/app/places');
-	await createPlace(ownerB, slug, 'Impostor');
-	await expect(ownerB.getByRole('alert')).toContainText('is taken');
-	await expect(ownerB).toHaveURL(/\/app\/places$/);
+	await createPlace(ownerB, slug, 'Ours too');
+	await expect(ownerB).toHaveURL(new RegExp(`/app/places/${uuid}$`));
+	const placeB = placeIdOf(ownerB);
+	expect(placeB).not.toBe(placeA);
 
-	// An organisation place is invisible to another organisation: same answer as a missing one.
-	const response = await ownerB.goto(`/app/places/${slug}`);
-	expect(response?.status()).toBe(404);
+	// A label link redirects to the viewer's own organisation's place at its id URL.
+	await ownerA.goto(`/app/places/${slug}`);
+	await expect(ownerA).toHaveURL(new RegExp(`/app/places/${placeA}$`));
+	await ownerB.goto(`/app/places/${slug}`);
+	await expect(ownerB).toHaveURL(new RegExp(`/app/places/${placeB}$`));
+	await expect(ownerB.getByRole('heading', { name: 'Ours too' })).toBeVisible();
+	const byLabel = await ownerA.request.get(`/api/places/${slug}`);
+	expect(byLabel.status()).toBe(200);
+	expect((await byLabel.json()).placeId).toBe(placeA);
+
+	// An organisation place is invisible to another organisation and to the signed out: the same
+	// answer as a place that does not exist, by id, by API, and by its receipts.
+	expect((await ownerB.goto(`/app/places/${placeA}`))?.status()).toBe(404);
+	const signedOut = await (await browser.newContext()).newPage();
+	const never = crypto.randomUUID();
+	for (const path of [`/api/places/${placeA}`, `/api/places/${placeA}/receipts`]) {
+		for (const reader of [ownerB, signedOut]) {
+			const response = await reader.request.get(path);
+			expect(response.status()).toBe(404);
+			expect(await response.json()).toEqual(
+				await (await reader.request.get(path.replace(placeA, never))).json()
+			);
+		}
+	}
+});
+
+test('a place with no label opens at its id', async ({ page }) => {
+	await signInFresh(page);
+	await page.goto('/app/places');
+	await page.getByLabel('Title').fill('Notes');
+	await page.getByRole('button', { name: 'Create place' }).click();
+
+	await expect(page).toHaveURL(new RegExp(`/app/places/${uuid}$`));
+	const placeId = placeIdOf(page);
+	await expect(page.getByRole('heading', { name: 'Notes' })).toBeVisible();
+	await expect(page.getByTestId('place-label')).toHaveCount(0);
+	expect((await page.request.get(`/api/places/${placeId}`)).status()).toBe(200);
 });
 
 test('a form cannot name the owner: extra fields are refused, never applied', async ({ page }) => {
@@ -152,7 +221,10 @@ test('a form cannot name the owner: extra fields are refused, never applied', as
 test('a place nobody opened is not found, and stays that way', async ({ page }) => {
 	await signInFresh(page);
 	const slug = unique('never-opened');
-	expect((await page.request.get(`/api/places/${slug}`)).status()).toBe(404);
-	// Asking twice changes nothing: the first ask created nothing to find.
-	expect((await page.request.get(`/api/places/${slug}`)).status()).toBe(404);
+	const placeId = crypto.randomUUID();
+	for (const ref of [slug, placeId]) {
+		expect((await page.request.get(`/api/places/${ref}`)).status()).toBe(404);
+		// Asking twice changes nothing: the first ask created nothing to find.
+		expect((await page.request.get(`/api/places/${ref}`)).status()).toBe(404);
+	}
 });

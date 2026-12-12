@@ -25,8 +25,23 @@ const allConfigs = [productionConfig, ...derivedConfigs, 'wrangler.adapter.jsonc
 const identityFields: Record<string, readonly string[]> = {
 	d1_databases: ['database_name', 'database_id'],
 	kv_namespaces: ['id'],
-	r2_buckets: ['bucket_name']
+	r2_buckets: ['bucket_name'],
+	analytics_engine_datasets: ['dataset']
 };
+
+// Queues live one level down, under `queues.producers` (matched on `binding`; `queue` is identity)
+// and `queues.consumers` (matched on `queue`). A consumer's settings are behaviour, not just
+// identity: preview and E2E must retry and batch exactly as production does, or a retry bug passes
+// locally and ships.
+const queueProducerFields = ['queue'] as const;
+const queueConsumerFields = [
+	'max_concurrency',
+	'max_batch_size',
+	'max_batch_timeout',
+	'max_retries',
+	'retry_delay',
+	'dead_letter_queue'
+] as const;
 
 // Durable Objects are matched on `name`, and `script_name` is the one identity field that *must*
 // differ: dev reaches the rate limiter as an external worker on port 8791, production hosts it
@@ -118,6 +133,10 @@ function entriesByKey(
 	return byKey;
 }
 
+function queueEntries(config: WranglerConfig, list: 'producers' | 'consumers', key: string) {
+	return entriesByKey((config.queues ?? {}) as WranglerConfig, list, key);
+}
+
 function describe(value: unknown): string {
 	return value === undefined ? 'absent' : JSON.stringify(value);
 }
@@ -127,14 +146,14 @@ function compareFields(
 	label: string,
 	fields: readonly string[],
 	expected: ResourceEntry,
-	actual: ResourceEntry
+	actual: ResourceEntry,
+	why = 'a binding that resolves to a different resource per config splits local state'
 ): void {
 	for (const field of fields) {
 		if (expected[field] === actual[field]) continue;
 		violations.push(
 			`${file}: ${label} ${field} is ${describe(actual[field])}, but ${productionConfig} has ` +
-				`${describe(expected[field])}; a binding that resolves to a different resource per config ` +
-				`splits local state`
+				`${describe(expected[field])}; ${why}`
 		);
 	}
 }
@@ -166,6 +185,30 @@ for (const file of allConfigs.slice(1)) {
 	}
 }
 
+// A queue with a producer and no consumer fills silently: messages wait out their retention and are
+// dropped. And a consumer without an explicit `max_concurrency` scales out on backlog, multiplying
+// model spend and contention on the homes it calls. Both hold in every config that runs a worker.
+for (const file of [productionConfig, ...derivedConfigs]) {
+	const config = configs.get(file)!;
+	const consumers = queueEntries(config, 'consumers', 'queue');
+	for (const [binding, producer] of queueEntries(config, 'producers', 'binding')) {
+		if (!consumers.has(producer.queue as string)) {
+			violations.push(
+				`${file}: queue producer ${binding} sends to ${describe(producer.queue)}, which no ` +
+					`consumer in this config reads`
+			);
+		}
+	}
+	for (const [queue, consumer] of consumers) {
+		if (typeof consumer.max_concurrency !== 'number') {
+			violations.push(
+				`${file}: queue consumer ${queue} has no max_concurrency; an unbounded consumer scales ` +
+					`out on backlog`
+			);
+		}
+	}
+}
+
 // Only bindings a derived config actually declares are checked. Omitting a binding is a deliberate
 // local/production difference -- `ai` and `send_email` have no local equivalent, and dev has no
 // `assets` because Vite serves them. Declaring one with the wrong identity is the bug.
@@ -185,6 +228,36 @@ for (const file of derivedConfigs) {
 			}
 			compareFields(file, `${section} binding ${binding}`, fields, productionEntry, entry);
 		}
+	}
+
+	const productionProducers = queueEntries(production, 'producers', 'binding');
+	for (const [binding, entry] of queueEntries(config, 'producers', 'binding')) {
+		const productionEntry = productionProducers.get(binding);
+		if (!productionEntry) {
+			violations.push(
+				`${file}: queues declares producer ${binding}, which ${productionConfig} does not`
+			);
+			continue;
+		}
+		compareFields(file, `queue producer ${binding}`, queueProducerFields, productionEntry, entry);
+	}
+	const productionConsumers = queueEntries(production, 'consumers', 'queue');
+	for (const [queue, entry] of queueEntries(config, 'consumers', 'queue')) {
+		const productionEntry = productionConsumers.get(queue);
+		if (!productionEntry) {
+			violations.push(
+				`${file}: queues declares a consumer of ${queue}, which ${productionConfig} does not`
+			);
+			continue;
+		}
+		compareFields(
+			file,
+			`queue consumer ${queue}`,
+			queueConsumerFields,
+			productionEntry,
+			entry,
+			'preview and E2E would batch and retry differently from production'
+		);
 	}
 
 	const productionObjects = entriesByKey(
@@ -213,6 +286,19 @@ for (const file of derivedConfigs) {
 			entry
 		);
 	}
+}
+
+// worker.js marks a turn's final attempt itself (`x-turn-final`), so the route can settle the message
+// `failed` instead of leaving it `thinking`. Its count must be the consumer's, or the last attempt is
+// never marked (or is marked too soon).
+const workerSource = await readFile(path.join(root, 'worker.js'), 'utf8');
+const workerRetries = /const turnRetries = (\d+);/.exec(workerSource)?.[1];
+const turnsConsumer = queueEntries(production, 'consumers', 'queue').get('address-turns');
+if (turnsConsumer && Number(workerRetries) !== turnsConsumer.max_retries) {
+	violations.push(
+		`worker.js: turnRetries is ${describe(workerRetries === undefined ? undefined : Number(workerRetries))}, ` +
+			`but the address-turns consumer has max_retries ${describe(turnsConsumer.max_retries)}`
+	);
 }
 
 if (violations.length > 0) {

@@ -1,14 +1,19 @@
 import { InvalidPlaceError } from './errors';
 
 // A place is a structure people and agents gather in: the first kind is a forum. It is a
-// `genesis.collection` in kernel terms (docs/project/identity.md), addressed as `place:<slug>`, and
-// lives in its own Durable Object home (ADR 0004 §2, "Places"). The directory lists it; the home is
-// the truth about its threads, posts, and receipts.
+// `genesis.collection` in kernel terms (docs/project/identity.md), addressed as `place:<placeId>`,
+// and lives in its own Durable Object home (ADR 0004 §2, "Places"). The directory lists it; the home
+// is the truth about its threads, posts, and receipts.
+//
+// The id is the identity (ADR 0007): permanent, allocated at creation. The slug is an optional
+// label, unique only within the owning organisation, so two organisations can each have `general`.
 //
 // Headless first: everything a browser shows is also answerable as JSON over plain HTTP, and a place
 // describes its own operations so an outside agent can use it without platform-specific code.
 
 const slugPattern = /^[a-z](?:[a-z0-9]|-(?!-))*[a-z0-9]$/;
+// Every place id is a UUID. A label is never shaped like one, so a path segment is one or the other.
+const placeIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export const placeRules = {
 	slugMin: 3,
@@ -26,8 +31,10 @@ export const placeRules = {
 
 const reservedSlugs = new Set(['address', 'admin', 'api', 'genesis', 'new', 'platform', 'system']);
 
+/** A place's optional label, unique within its organisation. */
 export type Slug = string;
-export type PlaceAddress = `place:${Slug}`;
+/** `place:<placeId>`: the canonical, permanent key. */
+export type PlaceAddress = `place:${string}`;
 
 /** The kernel's seed vocabulary. A forum is a collection; no new type until reuse is demonstrated. */
 export type PlaceType = 'genesis.collection';
@@ -44,7 +51,8 @@ export type Visibility = (typeof visibilities)[number];
 export type ActorKey = `user:${string}` | `agent:${string}`;
 
 export interface PlaceRequest {
-	readonly slug: Slug;
+	/** Null: the place has no label and is reached by its id. */
+	readonly slug: Slug | null;
 	readonly title: string;
 	readonly description: string;
 	readonly visibility: Visibility;
@@ -53,7 +61,7 @@ export interface PlaceRequest {
 /** What the directory knows: where a place is, who owns it, and who may find it. */
 export interface PlaceListing {
 	readonly placeId: string;
-	readonly slug: Slug;
+	readonly slug: Slug | null;
 	readonly address: PlaceAddress;
 	readonly title: string;
 	readonly description: string;
@@ -66,7 +74,7 @@ export interface PlaceListing {
 /** What the place's home knows about itself, with live counters. */
 export interface PlaceProfile {
 	readonly placeId: string;
-	readonly slug: Slug;
+	readonly slug: Slug | null;
 	readonly address: PlaceAddress;
 	readonly type: PlaceType;
 	readonly title: string;
@@ -80,16 +88,50 @@ export interface PlaceProfile {
 	readonly lastPostAt: Date | null;
 }
 
-export function placeAddressOf(slug: Slug): PlaceAddress {
-	return `place:${slug}`;
+export function placeAddressOf(placeId: string): PlaceAddress {
+	return `place:${placeId}`;
+}
+
+export function isPlaceId(value: string): boolean {
+	return placeIdPattern.test(value);
 }
 
 export function isSlug(value: string): value is Slug {
 	return (
 		value.length >= placeRules.slugMin &&
 		value.length <= placeRules.slugMax &&
-		slugPattern.test(value)
+		slugPattern.test(value) &&
+		!isPlaceId(value)
 	);
+}
+
+/**
+ * What a path segment or an agent's proposal names: a place id (bare, or as `place:<id>`), or a
+ * label to look up in the viewer's organisation. Null when it can be neither.
+ */
+export type PlaceRef = { readonly placeId: string } | { readonly slug: Slug };
+
+export function placeRefOf(value: string): PlaceRef | null {
+	const ref = value.trim();
+	const bare = ref.startsWith('place:') ? ref.slice('place:'.length) : ref;
+	if (isPlaceId(bare)) return { placeId: bare };
+	if (bare === ref && isSlug(ref)) return { slug: ref };
+	return null;
+}
+
+/**
+ * The label a title suggests: lower case, words joined by single hyphens, cut to the label limit.
+ * Null when nothing usable is left (no letters, too short, reserved), and the place goes unlabelled.
+ */
+export function labelFrom(title: string): Slug | null {
+	const words = title
+		.normalize('NFKD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^[^a-z]+/, '');
+	const label = words.slice(0, placeRules.slugMax).replace(/-+$/, '');
+	return isSlug(label) && !reservedSlugs.has(label) ? label : null;
 }
 
 export function isVisibility(value: string): value is Visibility {
@@ -97,19 +139,24 @@ export function isVisibility(value: string): value is Visibility {
 }
 
 export function parsePlaceRequest(input: {
-	slug: string;
+	slug?: string | null;
 	title: string;
 	description?: string;
 	visibility?: string;
 }): PlaceRequest {
-	const slug = input.slug.trim();
+	const slug = input.slug?.trim() || null;
 	const title = input.title.trim();
 	const description = (input.description ?? '').trim();
 	const visibility = (input.visibility ?? 'organisation').trim();
 
-	if (!isSlug(slug)) throw new InvalidPlaceError(`A place's slug is ${placeRules.slugDescription}`);
-	if (reservedSlugs.has(slug))
-		throw new InvalidPlaceError(`The slug "${slug}" is reserved by the platform.`);
+	if (slug !== null) {
+		if (isPlaceId(slug))
+			throw new InvalidPlaceError('A label cannot look like a place id. Choose words instead.');
+		if (!isSlug(slug))
+			throw new InvalidPlaceError(`A place's label is ${placeRules.slugDescription}`);
+		if (reservedSlugs.has(slug))
+			throw new InvalidPlaceError(`The label "${slug}" is reserved by the platform.`);
+	}
 	if (!title) throw new InvalidPlaceError('A place needs a title.');
 	if (title.length > placeRules.titleMax)
 		throw new InvalidPlaceError(`A title is at most ${placeRules.titleMax} characters.`);

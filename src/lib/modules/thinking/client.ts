@@ -16,6 +16,7 @@ export {
 	type InstructionPart,
 	type PromptPart,
 	type ScreenedPart,
+	type SelfPart,
 	type Screening,
 	type Trust,
 	type Verdict

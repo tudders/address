@@ -20,6 +20,9 @@ export const inboxNotUsed: Pick<
 	| 'addresses'
 	| 'admission'
 	| 'revokeAddress'
+	| 'approvals'
+	| 'resolveApproval'
+	| 'birthOf'
 > = {
 	arrive: notUsed,
 	inbox: notUsed,
@@ -30,7 +33,10 @@ export const inboxNotUsed: Pick<
 	issueAddress: notUsed,
 	addresses: notUsed,
 	admission: notUsed,
-	revokeAddress: notUsed
+	revokeAddress: notUsed,
+	approvals: notUsed,
+	resolveApproval: notUsed,
+	birthOf: notUsed
 };
 
 /**
@@ -45,6 +51,7 @@ export const directoryNotRead: AgentDirectory = {
 	firstInOrganisation: notUsed,
 	findInOrganisation: notUsed,
 	findById: notUsed,
+	findByBirthKey: notUsed,
 	project: notUsed
 };
 

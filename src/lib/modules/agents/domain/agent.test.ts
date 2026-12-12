@@ -22,7 +22,8 @@ describe('birthing an agent', () => {
 	it('takes a name and a purpose, trimmed, and nothing else', () => {
 		expect(parseBirthRequest(request({ name: ' Scout ', purpose: ' Find forums ' }))).toEqual({
 			name: 'Scout',
-			purpose: 'Find forums'
+			purpose: 'Find forums',
+			clientId: null
 		});
 	});
 

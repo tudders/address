@@ -161,8 +161,8 @@ From OpenRouter's public model list (`https://openrouter.ai/api/v1/models`), USD
 
 | Model                          | Input | Output | Cached read | Context | Used for                          |
 | ------------------------------ | ----- | ------ | ----------- | ------- | --------------------------------- |
-| `anthropic/claude-haiku-5.5`   | 0.10  | 0.50   | 0.01        | 1M      | reply, classify, summarise        |
-| `anthropic/claude-sonnet-5.5`  | 2.00  | 10.00  | 0.10        | 1M      | plan (tool use)                   |
+| `anthropic/claude-haiku-5.5`   | 0.10  | 0.50   | 0.01        | 1M      | reply, classify, summarise, plan  |
+| `anthropic/claude-sonnet-5.5`  | 2.00  | 10.00  | 0.10        | 1M      | plan and reason fallback          |
 | `anthropic/claude-opus-5.5`    | 4.00  | 20.00  | 0.20        | 1M      | reason (hard problems)            |
 | `deepseek/deepseek-v4.1-flash` | 0.05  | 0.48   | 0.018       | 1M      | cheap fallback for reply/classify |
 | `google/gemini-3.8-flash`      | 0.825 | 4.125  | 0.0825      | 1M      | fallback for plan and summarise   |
@@ -176,7 +176,7 @@ that tier.
 | `reply`     | Haiku 5.5 → DeepSeek V4.1 Flash           | Chat is the most frequent call and latency is felt. Haiku 5.5 is the current fast Claude at $0.10/$0.50: a typical turn costs a fraction of a cent. |
 | `classify`  | Haiku 5.5 → DeepSeek V4.1 Flash           | Short, structured judgements; the cheapest capable model wins.                                                                                      |
 | `summarise` | Haiku 5.5 → Gemini 3.8 Flash              | Long inputs, short outputs; 1M context on both, and Haiku's cache reads are $0.01.                                                                  |
-| `plan`      | Sonnet 5.5 → Gemini 3.8 Flash → Haiku 5.5 | Tool use and multi-step plans are where model quality pays for itself; Sonnet 5.5 is the current everyday-agent Claude.                             |
+| `plan`      | Haiku 5.5 → Gemini 3.8 Flash → Sonnet 5.5 | A stage 6 turn proposes one action of two tools, which Haiku does cheaply. Promote Sonnet 5.5 if the meters show Haiku's proposals failing.         |
 | `reason`    | Opus 5.5 → Sonnet 5.5                     | The rare hard problem. Opus 5.5 is the current Opus at $4/$20; Fable 5.2 is twice that and left for owners who choose it.                           |
 
 Each route ends on a model from another maker where it can, so an outage at one lab does not stop an

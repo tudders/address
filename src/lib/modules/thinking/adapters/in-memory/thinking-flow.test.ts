@@ -342,6 +342,35 @@ describe('untrusted content', () => {
 		expect(all.screening.map((part) => part.trust)).toEqual(['instruction', 'instruction']);
 	});
 
+	it("never screens or wraps the agent's own words, even when asked to screen everything", async () => {
+		const seen: string[] = [];
+		const screen: PromptScreen = {
+			screen: async (text) => {
+				seen.push(text);
+				return { verdict: 'clean', model: 'spy' };
+			}
+		};
+		const world = deps(undefined, true, screen);
+		const thought = await think(
+			world,
+			ask('And now?', {
+				screen: 'all',
+				messages: [
+					instruction('user', 'Create a forum called Allotment Swap'),
+					{ trust: 'self', content: 'Created the forum Allotment Swap.' },
+					instruction('user', 'And now?')
+				]
+			})
+		);
+		expect(seen).toEqual(['Create a forum called Allotment Swap', 'And now?']);
+		expect(thought.screening.map((part) => part.trust)).toEqual(['instruction', 'instruction']);
+		expect(world.gateway.requests[0].messages).toEqual([
+			{ role: 'user', content: 'Create a forum called Allotment Swap' },
+			{ role: 'assistant', content: 'Created the forum Allotment Swap.' },
+			{ role: 'user', content: 'And now?' }
+		]);
+	});
+
 	it('still thinks when the screen fails, and says the content was not screened', async () => {
 		const broken: PromptScreen = {
 			screen: async () => {
@@ -370,6 +399,41 @@ describe('untrusted content', () => {
 			refusal: { code: 'no_key' },
 			screening: [{ screening: { verdict: 'suspect' } }]
 		});
+	});
+});
+
+describe("what a thought cost the agent's ledger", () => {
+	it('adds up the rows every reserve and settle wrote, and keeps the last size (stage 6)', async () => {
+		const world = deps((request) =>
+			request.model.id === fast.id
+				? { kind: 'unavailable', message: 'Down.', retryable: true }
+				: { text: 'Backup here.' }
+		);
+		let size = 0;
+		const metered = {
+			...ledger,
+			reserve: async (request: Parameters<typeof ledger.reserve>[0]) => ({
+				...(await ledger.reserve(request)),
+				meter: { rowsWritten: 1, databaseSize: (size += 100) }
+			}),
+			settle: async (...args: Parameters<typeof ledger.settle>) => ({
+				...(await ledger.settle(...args)),
+				meter: { rowsWritten: 5, databaseSize: (size += 100) }
+			})
+		};
+		const thought = await think({ ...world, ledger: metered }, ask('hello'));
+		// Two attempts: two reservations and two settlements.
+		expect(thought).toMatchObject({
+			ok: true,
+			attempts: 2,
+			meter: { ledgerRowsWritten: 12, ledgerBytes: 400 }
+		});
+		if (thought.ok) expect(thought.usage).not.toHaveProperty('meter');
+	});
+
+	it('reports nothing written when the ledger does not say', async () => {
+		const thought = await think(deps(), ask('hello'));
+		expect(thought.meter).toEqual({ ledgerRowsWritten: 0, ledgerBytes: 0 });
 	});
 });
 

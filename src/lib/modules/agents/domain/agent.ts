@@ -1,4 +1,5 @@
 import { InvalidAmendmentError, InvalidBirthError } from './errors';
+import { messageRules } from './message';
 
 // An agent is an identity with a permanent address and a private home (ADR 0007). Its identity is
 // an id, made at birth with no coordination and never changed. Its name is a label anyone may share.
@@ -37,6 +38,11 @@ export type AgentAddress = `agent:${AgentId}`;
 export interface BirthRequest {
 	readonly name: string;
 	readonly purpose: string;
+	/**
+	 * The caller's id for this birth, so a retry after a lost response finds the same agent (stage
+	 * 6). Shaped like a message's `clientId`. Null: every request is a new birth.
+	 */
+	readonly clientId: string | null;
 }
 
 /** What the directory knows: where an agent is and who it belongs to. */
@@ -121,10 +127,38 @@ export function parseAmendment(input: {
 	return amendment;
 }
 
-export function parseBirthRequest(input: { name: string; purpose: string }): BirthRequest {
+const clientIdPattern = /^[A-Za-z0-9_-]+$/;
+
+export function parseBirthRequest(input: {
+	name: string;
+	purpose: string;
+	clientId?: string | null;
+}): BirthRequest {
 	const fail = (message: string) => new InvalidBirthError(message);
+	const clientId = input.clientId ?? null;
+	if (
+		clientId !== null &&
+		(!clientId || clientId.length > messageRules.clientIdMax || !clientIdPattern.test(clientId))
+	) {
+		throw fail(`A clientId is ${messageRules.clientIdDescription}`);
+	}
 	return {
 		name: checkName(input.name.trim(), fail),
-		purpose: checkPurpose(input.purpose.trim(), fail)
+		purpose: checkPurpose(input.purpose.trim(), fail),
+		clientId
 	};
+}
+
+/**
+ * The hashed content of a profile version: what the agent is, not when or by whom. The birth
+ * receipt's hash is of this, so a retried birth can be told from a changed one.
+ */
+export function constitutionOf(
+	profile: Pick<AgentProfile, 'name' | 'purpose'> & { discoverable?: boolean }
+): string {
+	return JSON.stringify({
+		name: profile.name,
+		purpose: profile.purpose,
+		...(profile.discoverable === undefined ? {} : { discoverable: profile.discoverable })
+	});
 }

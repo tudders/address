@@ -1,5 +1,6 @@
 import { describePlace, type PlaceDescription } from '../domain/describe';
 import {
+	ActionConflictError,
 	InvalidPostError,
 	PlaceNotFoundError,
 	PlacesError,
@@ -9,8 +10,8 @@ import {
 import {
 	canPost,
 	canRead,
-	isSlug,
 	pageLimit,
+	placeRefOf,
 	type ActorKey,
 	type PlaceListing,
 	type PlaceProfile,
@@ -26,6 +27,7 @@ import {
 	type Thread,
 	type ThreadDraft
 } from '../domain/thread';
+import type { PlaceAction } from '../ports/place-homes';
 import type { PlacesDependencies } from './dependencies';
 import type { Result } from './result';
 
@@ -46,16 +48,24 @@ export interface OpenedPlace {
 		limit?: number
 	): Promise<Result<{ thread: Thread; posts: Page<Post> }>>;
 	receipts(limit?: number): Promise<readonly PlaceReceipt[]>;
-	/** Validates the raw draft with the domain parser. `posting_refused` when `canPost` is false. */
-	startThread(draft: {
-		title: string;
-		body: string;
-	}): Promise<Result<{ thread: Thread; post: Post }>>;
-	/** `not_found` for a missing thread; `invalid_post` when `replyTo` is not a post in that thread. */
+	/**
+	 * Validates the raw draft with the domain parser. `posting_refused` when `canPost` is false. A
+	 * null or absent title is taken from the body's first line. With an action, a retry answers
+	 * with the thread and post it first made; the same id with another input is `conflict`.
+	 */
+	startThread(
+		draft: { title?: string | null; body: string },
+		action?: PlaceAction
+	): Promise<Result<{ thread: Thread; post: Post; receipt: PlaceReceipt }>>;
+	/**
+	 * `not_found` for a missing thread; `invalid_post` when `replyTo` is not a post in that thread.
+	 * With an action, a retry answers with the post it first made; another input is `conflict`.
+	 */
 	reply(
 		threadId: string,
-		draft: { body: string; replyTo?: string | null }
-	): Promise<Result<{ post: Post }>>;
+		draft: { body: string; replyTo?: string | null },
+		action?: PlaceAction
+	): Promise<Result<{ post: Post; receipt: PlaceReceipt }>>;
 	/** The self-description an outside agent reads to learn how to use this place over HTTP. */
 	describe(origin: string): Promise<PlaceDescription>;
 }
@@ -81,6 +91,9 @@ async function reach<T>(call: () => Promise<T>): Promise<T> {
  * Resolves the place through the directory and decides read access. A place the viewer cannot
  * read is `not_found`, indistinguishable from one that does not exist.
  *
+ * `ref` is a place id (bare or `place:<id>`), or a label: the viewer's organisation's place with
+ * it, else the oldest public one. Callers that want the id URL compare `listing.placeId` to it.
+ *
  * Reads that return a plain value (`profile`, `threads`, `receipts`, `describe`) throw
  * `PlaceUnavailableError` when the home cannot be reached; everything returning a `Result`
  * reports it as a value instead.
@@ -88,12 +101,16 @@ async function reach<T>(call: () => Promise<T>): Promise<T> {
 export async function openPlace(
 	deps: PlacesDependencies,
 	viewer: Viewer,
-	slug: string
+	ref: string
 ): Promise<Result<OpenedPlace>> {
-	// A string that can never be a slug cannot name a place; no need to ask the directory.
-	if (!isSlug(slug)) return { ok: false, error: new PlaceNotFoundError() };
+	// A string that can never name a place does not; no need to ask the directory.
+	const named = placeRefOf(ref);
+	if (!named) return { ok: false, error: new PlaceNotFoundError() };
 
-	const listing = await deps.directory.findBySlug(slug);
+	const listing =
+		'placeId' in named
+			? await deps.directory.findById(named.placeId)
+			: await deps.directory.findBySlug(named.slug, viewer.organizationId);
 	if (!listing || !canRead(listing, viewer)) return { ok: false, error: new PlaceNotFoundError() };
 
 	const placeId = listing.placeId;
@@ -131,7 +148,7 @@ export async function openPlace(
 
 		receipts: (limit) => reach(() => deps.homes.receipts(placeId, pageLimit(limit))),
 
-		async startThread(raw) {
+		async startThread(raw, action) {
 			const actor = author();
 			if (!actor.ok) return actor;
 
@@ -143,22 +160,29 @@ export async function openPlace(
 				throw error;
 			}
 
+			// Fresh ids every call: without an action, a second call is a second thread. With one,
+			// the place answers a retry with the ids it first committed and ignores these.
+			let started;
 			try {
-				const { thread, post } = await deps.homes.startThread(placeId, {
+				started = await deps.homes.startThread(placeId, {
 					threadId: deps.newId(),
 					postId: deps.newId(),
 					title: draft.title,
 					body: draft.body,
 					author: actor.value,
-					at: deps.now()
+					at: deps.now(),
+					action
 				});
-				return { ok: true, value: { thread, post } };
 			} catch (error) {
 				return { ok: false, error: unavailable(error) };
 			}
+			if (!started.ok) return { ok: false, error: new ActionConflictError() };
+			const receipt = started.receipts.find((entry) => entry.verb === 'post');
+			if (!receipt) return { ok: false, error: unavailable('the place kept no post receipt.') };
+			return { ok: true, value: { thread: started.thread, post: started.post, receipt } };
 		},
 
-		async reply(threadId, raw) {
+		async reply(threadId, raw, action) {
 			const actor = author();
 			if (!actor.ok) return actor;
 
@@ -178,13 +202,15 @@ export async function openPlace(
 					replyTo: draft.replyTo,
 					body: draft.body,
 					author: actor.value,
-					at: deps.now()
+					at: deps.now(),
+					action
 				});
 			} catch (error) {
 				return { ok: false, error: unavailable(error) };
 			}
 
-			if (result.ok) return { ok: true, value: { post: result.post } };
+			if (result.ok) return { ok: true, value: { post: result.post, receipt: result.receipt } };
+			if (result.reason === 'conflict') return { ok: false, error: new ActionConflictError() };
 			if (result.reason === 'no_thread')
 				return { ok: false, error: new PlaceNotFoundError('thread') };
 			return { ok: false, error: new InvalidPostError('That post is not in this thread.') };

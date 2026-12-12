@@ -22,7 +22,7 @@ export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
 		const { places } = placesOf(platform);
 		const { cursor, limit } = pageOf(readQuery(url, pageQuery));
-		const place = await openFor(places, await viewerOf(envOf(platform), locals), params.slug);
+		const place = await openFor(places, await viewerOf(envOf(platform), locals), params.place);
 		const page = await place.threads(cursor, limit);
 		return json({ items: page.items, next: page.next });
 	});
@@ -45,7 +45,7 @@ export const POST: RequestHandler = ({ params, request, locals, platform }) =>
 	respond(async () => {
 		const { env, places } = placesOf(platform);
 		const { title, body, as } = await readBody(request, threadBody);
-		const place = await openFor(places, await viewerOf(env, locals, as), params.slug);
+		const place = await openFor(places, await viewerOf(env, locals, as), params.place);
 		const { thread, post } = unwrap(await place.startThread({ title, body }));
 		return json({ thread, post }, { status: 201 });
 	});

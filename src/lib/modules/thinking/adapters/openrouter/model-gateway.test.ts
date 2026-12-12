@@ -108,6 +108,14 @@ describe('the OpenRouter catalogue', () => {
 		expect(recommended.reply?.length).toBeGreaterThan(0);
 	});
 
+	it('plans on Haiku 5.5 first, with Sonnet 5.5 kept as the last fallback (agents stage 6)', () => {
+		expect(recommended.plan).toEqual([
+			'anthropic/claude-haiku-5.5',
+			'google/gemini-3.8-flash',
+			'anthropic/claude-sonnet-5.5'
+		]);
+	});
+
 	it('quotes prices as micro-USD per million tokens', () => {
 		expect(haiku.pricing).toMatchObject({ input: 100_000, output: 500_000, cachedInput: 10_000 });
 		expect(new Set(models.map((model) => model.id)).size).toBe(models.length);

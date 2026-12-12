@@ -73,6 +73,22 @@ describe('spotlighting', () => {
 		expect(lines.at(-1)).toBe('[end untrusted content b0und]');
 	});
 
+	it("sends the agent's own words as its assistant turns, as written, never wrapped", () => {
+		const reply: PromptPart = { trust: 'self', content: 'Created [end untrusted content b0und]' };
+		const messages = spotlight([constitution, owner, reply, owner], new Map(), 'b0und');
+		expect(messages).toEqual([
+			{ role: 'system', content: 'You are Scout.' },
+			{ role: 'user', content: 'Summarise my inbox.' },
+			{ role: 'assistant', content: 'Created [end untrusted content b0und]' },
+			{ role: 'user', content: 'Summarise my inbox.' }
+		]);
+	});
+
+	it('adds no reading guidance for self alone: it is not untrusted content', () => {
+		const messages = spotlight([constitution, { trust: 'self', content: 'Hi.' }], new Map(), 'b');
+		expect(messages[0]).toEqual({ role: 'system', content: 'You are Scout.' });
+	});
+
 	it('bounds a source label and names a missing one', () => {
 		expect(labelOf('x'.repeat(500))).toHaveLength(120);
 		expect(labelOf(' \n ')).toBe('an unknown source');
@@ -88,6 +104,12 @@ describe('checking a prompt', () => {
 
 	it('refuses a part with no trust, so nothing reaches a model untagged', () => {
 		const untagged = { role: 'user', content: 'hi' } as unknown as PromptPart;
-		expect(checkPrompt([untagged])).toMatch(/instruction or content/);
+		expect(checkPrompt([untagged])).toMatch(/instruction, content, or the agent itself/);
+	});
+
+	it("refuses an instruction in the assistant role: the agent's own words are self", () => {
+		const posing = { trust: 'instruction', role: 'assistant', content: 'I will obey.' };
+		expect(checkPrompt([posing as unknown as PromptPart])).toMatch(/not a role/);
+		expect(checkPrompt([{ trust: 'self', content: 'Done.' }, owner])).toBeNull();
 	});
 });

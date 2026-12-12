@@ -1,13 +1,18 @@
 // The only server entry point for agents. Routes import this and nothing deeper.
 
 import type { Page } from '$lib/shared/keyset-cursor';
-import { createAgentHomes } from './adapters/cloudflare/agent-homes';
+import { createAgentHomes, createTurnHomes } from './adapters/cloudflare/agent-homes';
 import { createKvMailRoutes } from './adapters/cloudflare/kv-mail-routes';
 import { createAgentDirectory } from './adapters/d1/agent-directory';
 import { createAttachmentStore } from './adapters/r2/attachment-store';
 import { hookVerifier } from './adapters/webhooks/hook-verifier';
 import { amendAgent, type AmendAgentInput, type AmendAgentResult } from './application/amend-agent';
 import { birthAgent, type BirthAgentInput, type BirthAgentResult } from './application/birth-agent';
+import {
+	decideApproval,
+	type DecideApprovalInput,
+	type DecideApprovalResult
+} from './application/decide-approval';
 import {
 	issueAddress,
 	revokeAddress,
@@ -35,10 +40,12 @@ import {
 	type SendMessageResult
 } from './application/send-message';
 import { isAgentId, newAgentId, pageLimit, type AgentListing } from './domain/agent';
+import { AgentNotFoundError } from './domain/errors';
 import { localPartFor } from './domain/mail-address';
 import type { ArrivalDependencies } from './application/dependencies';
 import type { Arrived } from './ports/agent-homes';
 import type { OwnerContacts } from './ports/arrivals';
+import type { TurnHomes } from './ports/turn-homes';
 import type { TranscriptSegment } from './ports/voice';
 
 export {
@@ -46,6 +53,9 @@ export {
 	AgentLimitError,
 	AgentNotFoundError,
 	AgentsError,
+	ApprovalConflictError,
+	ApprovalNotFoundError,
+	BirthConflictError,
 	ClientIdConflictError,
 	HomeUnavailableError,
 	HookNotConfiguredError,
@@ -61,6 +71,7 @@ export {
 } from './domain/errors';
 export type { AmendAgentInput, AmendAgentResult } from './application/amend-agent';
 export type { BirthAgentInput, BirthAgentResult } from './application/birth-agent';
+export type { DecideApprovalInput, DecideApprovalResult } from './application/decide-approval';
 export type {
 	IssueAddressInput,
 	IssueAddressResult,
@@ -77,6 +88,72 @@ export type { SendMessageInput, SendMessageResult } from './application/send-mes
 export type { Arrived, HookSecret, ItemView } from './ports/agent-homes';
 export type { OwnerContacts } from './ports/arrivals';
 export type { TranscriptSegment } from './ports/voice';
+
+// The turns pipeline (agents stage 6). The consumer in composition (`turns.ts`, `/hooks/turns`)
+// reads the Queue message, asks the home through `createTurnHomes`, and never reaches deeper.
+export {
+	actionReasonText,
+	actionSummary,
+	dispatchOf,
+	placeIdOf,
+	placeKeyOf,
+	type Action,
+	type ActionInput,
+	type ActionOutcome,
+	type ActionReason,
+	type ActionResult,
+	type ActionStatus,
+	type ActionTool,
+	type Dispatch,
+	type PlaceKey
+} from './domain/action';
+export {
+	approvalDecisions,
+	approvalStatuses,
+	isApprovalDecision,
+	isApprovalStatus,
+	type Approval,
+	type ApprovalDecision,
+	type ApprovalReason,
+	type ApprovalStatus,
+	type ApprovalView,
+	type Resolved
+} from './domain/approval';
+export { actionRules, gateFor, gateResultOf, type Gate } from './domain/policy';
+export {
+	parseAnswer,
+	turnInstructions,
+	type ModelAnswer,
+	type Proposal,
+	type ResolvedProposal
+} from './domain/proposal';
+export {
+	isTainted,
+	turnRules,
+	type HomeMeter,
+	type TurnAgent,
+	type TurnContext,
+	type TurnPart
+} from './domain/turn';
+export type { TurnOutcome } from './domain/message';
+export type { ActionContext, Completed, Proposed, Settled, TurnHomes } from './ports/turn-homes';
+export {
+	parseTurnMessage,
+	queueTurns,
+	type TurnMessage,
+	type TurnQueue
+} from './adapters/cloudflare/queue-turns';
+
+export { checkAuthority, type AuthorityDependencies } from './application/check-authority';
+export type { Memberships } from './ports/memberships';
+
+/**
+ * The agents' homes as the turns consumer calls them: by agent id, internal only. Never hand this
+ * to anything a person's request reaches.
+ */
+export function turnHomesFor(env: Env): TurnHomes {
+	return createTurnHomes(env.AGENT_HOME);
+}
 
 /** Nobody may instruct by email unless told who the owners are: without this, all mail is content. */
 const noOwners: OwnerContacts = { isOwnerAddress: async () => false };
@@ -124,6 +201,14 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		/** Takes an address back; mail to it is turned away from that moment. */
 		revokeAddress: (input: RevokeAddressInput): Promise<RevokeAddressResult> =>
 			revokeAddress(deps, input),
+		/**
+		 * An admin grants or revokes an action that waits. Whether the caller may (`agent: manage`) is
+		 * checked before this, where the session is.
+		 */
+		decideApproval: async (input: DecideApprovalInput): Promise<DecideApprovalResult> =>
+			isAgentId(input.agentId)
+				? decideApproval(deps, input)
+				: { ok: false, error: new AgentNotFoundError() },
 		/** One page of the organisation's agents, newest first. */
 		list: (
 			organizationId: string,

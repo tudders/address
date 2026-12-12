@@ -29,7 +29,7 @@ export const POST: RequestHandler = ({ params, request, locals, platform }) =>
 	respond(async () => {
 		const { env, places } = placesOf(platform);
 		const { body, replyTo, as } = await readBody(request, replyBody);
-		const place = await openFor(places, await viewerOf(env, locals, as), params.slug);
+		const place = await openFor(places, await viewerOf(env, locals, as), params.place);
 		const { post } = unwrap(await place.reply(params.threadId, { body, replyTo }));
 		return json({ post }, { status: 201 });
 	});

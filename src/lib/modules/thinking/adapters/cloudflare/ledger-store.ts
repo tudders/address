@@ -12,9 +12,14 @@ import {
 } from '../../domain/routing';
 import type { DailyTotal, Outcome, UsageRecord } from '../../domain/usage';
 import type { SettingsChange } from '../../ports/settings-store';
-import type { Reservation, ReservationRequest, Settlement } from '../../ports/usage-ledger';
+import type {
+	LedgerMeter,
+	Reservation,
+	ReservationRequest,
+	Settlement
+} from '../../ports/usage-ledger';
 import type { RollupReport } from './rollup-store';
-import { dayMs, migrate, type SqlStorage, type SqlValue } from './sql';
+import { countingWrites, dayMs, migrate, type SqlStorage, type SqlValue } from './sql';
 
 // The SQL inside one agent's thinking ledger. `ThinkingLedger` (the Durable Object) is a thin RPC
 // shell over this, so the same code runs and is tested against Node's SQLite.
@@ -248,10 +253,17 @@ function toTotal(row: TotalRow): DailyTotal {
 const daysAgo = (at: number, days: number) => dayOf(new Date(at - days * dayMs));
 
 export class LedgerStore {
+	private readonly storage: SqlStorage;
+	/** Counts the rows each call writes, so `reserve` and `settle` can report them (stage 6). */
+	private readonly writes: ReturnType<typeof countingWrites>;
+
 	constructor(
-		private readonly storage: SqlStorage,
+		storage: SqlStorage,
 		private readonly newId: () => string = () => crypto.randomUUID()
-	) {}
+	) {
+		this.writes = countingWrites(storage);
+		this.storage = this.writes.storage;
+	}
 
 	/** Brings the schema up to date. Safe to run on every construction. */
 	migrate(): void {
@@ -495,9 +507,14 @@ export class LedgerStore {
 	/**
 	 * Routes against the agent's spend today and, if a model fits, holds its worst-case cost. One
 	 * transaction, and the object is single-threaded, so two calls can never both take the last of a
-	 * budget. A refusal is recorded as usage at no cost.
+	 * budget. A refusal is recorded as usage at no cost. Answers with the rows it wrote.
 	 */
-	reserve(request: ReservationRequest): Reservation {
+	reserve(request: ReservationRequest): Reservation & { meter: LedgerMeter } {
+		const { result, meter } = this.writes.measure(() => this.reserveOnce(request));
+		return { ...result, meter };
+	}
+
+	private reserveOnce(request: ReservationRequest): Reservation {
 		return this.storage.transactionSync((): Reservation => {
 			this.claim(request);
 			// The caller routed with the settings it read. If they changed since, a budget lowered or a
@@ -575,9 +592,15 @@ export class LedgerStore {
 
 	/**
 	 * Replaces a reservation with what the call cost. Idempotent: the usage record takes the
-	 * reservation's id, so settling twice returns the first record and counts once.
+	 * reservation's id, so settling twice returns the first record and counts once. Answers with the
+	 * rows it wrote.
 	 */
-	settle(scope: LedgerScope, settlement: Settlement): UsageRecord {
+	settle(scope: LedgerScope, settlement: Settlement): UsageRecord & { meter: LedgerMeter } {
+		const { result, meter } = this.writes.measure(() => this.settleOnce(scope, settlement));
+		return { ...result, meter };
+	}
+
+	private settleOnce(scope: LedgerScope, settlement: Settlement): UsageRecord {
 		return this.storage.transactionSync(() => {
 			this.claim(scope);
 			const sql = this.storage.sql;

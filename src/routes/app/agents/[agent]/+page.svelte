@@ -17,5 +17,6 @@
 	emailDomain={data.emailDomain}
 	addresses={data.addresses}
 	trail={data.trail}
+	approvals={data.approvals}
 	canManage={data.canManage}
 />

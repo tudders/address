@@ -63,6 +63,7 @@ export async function viewerOf(
 	return resolved.viewer;
 }
 
-export async function openFor(places: Places, viewer: Viewer, slug: string): Promise<OpenedPlace> {
-	return unwrap(await places.open(viewer, slug));
+/** `ref` is the `[place]` path segment: a place id, or a label in the viewer's organisation. */
+export async function openFor(places: Places, viewer: Viewer, ref: string): Promise<OpenedPlace> {
+	return unwrap(await places.open(viewer, ref));
 }

@@ -18,11 +18,13 @@
 		Receipt as ReceiptIcon
 	} from '@lucide/svelte';
 	import type { AgentProfile } from '../domain/agent';
+	import type { ApprovalView } from '../domain/approval';
 	import type { InboxEntry } from '../domain/item';
 	import type { IssuedAddress } from '../domain/mail-address';
 	import type { Message } from '../domain/message';
 	import type { Receipt } from '../domain/receipt';
 	import AgentAddresses from './agent-addresses.svelte';
+	import AgentApprovals from './agent-approvals.svelte';
 	import AgentChat from './agent-chat.svelte';
 	import AgentInbox from './agent-inbox.svelte';
 
@@ -36,6 +38,7 @@
 		emailDomain,
 		addresses,
 		trail,
+		approvals,
 		canManage = true
 	}: {
 		/** Who the agent is, from its home; read before the page renders (it is the ownership check). */
@@ -53,9 +56,23 @@
 		/** The newest page of the mail addresses the agent has issued. */
 		addresses: Promise<readonly IssuedAddress[]>;
 		trail: Promise<readonly Receipt[]>;
-		/** Whether this member may manage the agent's addresses and webhook (an admin, stage 5). */
+		/** Actions waiting for an admin (stage 6). Every member sees them; only an admin decides. */
+		approvals: Promise<readonly ApprovalView[]>;
+		/**
+		 * Whether this member may manage the agent's addresses and webhook (an admin, stage 5), and
+		 * grant or revoke its waiting actions (stage 6).
+		 */
 		canManage?: boolean;
 	} = $props();
+
+	/** The place a receipt's target names (`place:<id>` or a path under it), to link the trail to it. */
+	function placeIdOf(target: string): string | null {
+		return (
+			/^place:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/.exec(
+				target
+			)?.[1] ?? null
+		);
+	}
 </script>
 
 <div class="space-y-8">
@@ -70,9 +87,9 @@
 			<div class="rounded-lg bg-primary/10 p-2 text-primary">
 				<Bot class="size-6" aria-hidden="true" />
 			</div>
-			<div>
+			<div class="min-w-0">
 				<h1 class="text-3xl font-semibold tracking-tight">{agent.name}</h1>
-				<code class="text-sm text-muted-foreground" data-testid="agent-address"
+				<code class="text-sm break-all text-muted-foreground" data-testid="agent-address"
 					>{agent.address}</code
 				>
 			</div>
@@ -177,6 +194,16 @@
 		<h2 id="trail-heading" class="flex items-center gap-2 text-lg font-semibold">
 			<ReceiptIcon class="size-5" aria-hidden="true" /> Trail
 		</h2>
+		{#await approvals}
+			<div
+				class="h-12 animate-pulse rounded-lg border bg-muted/40"
+				aria-label="Loading approvals"
+			></div>
+		{:then waiting}
+			<AgentApprovals approvals={waiting} canDecide={canManage} />
+		{:catch}
+			<p role="alert" class="text-sm text-destructive">The approvals could not be read.</p>
+		{/await}
 		{#await trail}
 			<div
 				class="h-24 animate-pulse rounded-lg border bg-muted/40"
@@ -185,18 +212,29 @@
 		{:then receipts}
 			<ol class="divide-y rounded-lg border" aria-label="Receipts">
 				{#each receipts as receipt (receipt.id)}
-					<li class="grid gap-1 p-4 text-sm" data-testid="receipt">
+					<li class="grid min-w-0 grid-cols-1 gap-1 p-4 text-sm" data-testid="receipt">
 						<div class="flex flex-wrap items-baseline gap-x-3">
 							<span class="font-medium" data-testid="receipt-verb">{receipt.verb}</span>
-							<code data-testid="receipt-target">{receipt.target}</code>
+							{#if placeIdOf(receipt.target)}
+								<a
+									class="underline-offset-4 hover:underline"
+									href={resolve('/app/places/[place]', { place: placeIdOf(receipt.target)! })}
+									><code class="break-all" data-testid="receipt-target">{receipt.target}</code></a
+								>
+							{:else}
+								<code class="break-all" data-testid="receipt-target">{receipt.target}</code>
+							{/if}
 							<span class="text-xs text-muted-foreground"
 								>{receipt.occurredAt.toLocaleString()}</span
 							>
 						</div>
 						<div class="flex flex-wrap gap-x-4 text-xs text-muted-foreground">
-							<span>actor <code>{receipt.actor}</code></span>
+							<span class="break-all">actor <code>{receipt.actor}</code></span>
 							<span>result {receipt.result}</span>
 							<span data-testid="receipt-witness">witness {receipt.witness}</span>
+							{#if receipt.actionId}
+								<span data-testid="receipt-action">action <code>{receipt.actionId}</code></span>
+							{/if}
 							<span>cause {receipt.causeId ?? 'none'}</span>
 							<span>depth {receipt.depth}</span>
 						</div>

@@ -125,6 +125,33 @@ export class InvalidArrivalError extends AgentsError {
 	}
 }
 
+/**
+ * A birth `clientId` already used by this member for a different name or purpose. A retry carries
+ * the same body; anything else is a new agent and needs a new id.
+ */
+export class BirthConflictError extends AgentsError {
+	constructor() {
+		super(
+			'That clientId was already used to birth an agent with a different name or purpose. Send a new clientId.',
+			'conflict'
+		);
+	}
+}
+
+/** No such approval in this agent's home. */
+export class ApprovalNotFoundError extends AgentsError {
+	constructor() {
+		super('This agent has no approval with that id.', 'not_found');
+	}
+}
+
+/** The approval was already resolved the other way. The first decision stands. */
+export class ApprovalConflictError extends AgentsError {
+	constructor() {
+		super('This approval was already decided the other way.', 'conflict');
+	}
+}
+
 /** The HTTP status for each refusal, so every surface answers the same way. */
 export function statusOf(error: AgentsError): number {
 	if (
@@ -141,11 +168,17 @@ export function statusOf(error: AgentsError): number {
 	if (
 		error instanceof AgentNotFoundError ||
 		error instanceof ItemNotFoundError ||
-		error instanceof AddressNotFoundError
+		error instanceof AddressNotFoundError ||
+		error instanceof ApprovalNotFoundError
 	)
 		return 404;
 	if (error instanceof AgentLimitError) return 403;
-	if (error instanceof ClientIdConflictError) return 409;
+	if (
+		error instanceof ClientIdConflictError ||
+		error instanceof BirthConflictError ||
+		error instanceof ApprovalConflictError
+	)
+		return 409;
 	if (error instanceof HomeUnavailableError) return 503;
 	return 500;
 }

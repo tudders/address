@@ -42,6 +42,11 @@ export interface ReceiptDraft {
 	readonly result: ReceiptResult;
 	/** Hash of the content the operation produced or read, so a later reader can detect change. */
 	readonly contentHash: string;
+	/**
+	 * The action this receipt records or resolves (agents stage 6). The same id is on the place's
+	 * receipt, so it is the join between an instruction and what it did elsewhere. Absent otherwise.
+	 */
+	readonly actionId?: string;
 }
 
 export interface Receipt extends ReceiptDraft {

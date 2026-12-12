@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const find = vi.fn();
 vi.mock('$lib/modules/agents/server', () => ({ createAgents: () => ({ find }) }));
 
-const { resolveActor } = await import('./actor');
+const { agentActor, resolveActor } = await import('./actor');
 
 const env = {} as Env;
 
@@ -62,5 +62,16 @@ describe('resolving who acts', () => {
 			ok: false,
 			status: 401
 		});
+	});
+});
+
+describe('an agent acting on its own turn', () => {
+	it('is the agent, in the organisation its home reports, with no directory read', () => {
+		find.mockReset();
+		expect(agentActor('org-a', 'agent-1')).toEqual({
+			organizationId: 'org-a',
+			actor: 'agent:agent-1'
+		});
+		expect(find).not.toHaveBeenCalled();
 	});
 });

@@ -6,6 +6,6 @@ import type { RequestHandler } from './$types';
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
 		const { places } = placesOf(platform);
-		const place = await openFor(places, await viewerOf(envOf(platform), locals), params.slug);
+		const place = await openFor(places, await viewerOf(envOf(platform), locals), params.place);
 		return json(await place.describe(url.origin));
 	});

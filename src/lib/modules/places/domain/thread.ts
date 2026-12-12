@@ -57,14 +57,25 @@ function parseBody(raw: string): string {
 	return body;
 }
 
-export function parseThreadDraft(input: { title: string; body: string }): ThreadDraft {
-	const title = input.title.trim();
+/** A thread title from a body: its first non-blank line, cut to the title limit. */
+export function titleFrom(body: string): string {
+	const line = body.split(/\r?\n/).find((text) => text.trim()) ?? '';
+	return line.trim().slice(0, placeRules.threadTitleMax).trim();
+}
+
+/**
+ * A missing title (`null` or absent) is taken from the body's first line, as for an agent's post;
+ * a title given but blank is refused, as a person's form would be.
+ */
+export function parseThreadDraft(input: { title?: string | null; body: string }): ThreadDraft {
+	const body = parseBody(input.body);
+	const title = input.title == null ? titleFrom(body) : input.title.trim();
 	if (!title) throw new InvalidPostError('A thread needs a title.');
 	if (title.length > placeRules.threadTitleMax)
 		throw new InvalidPostError(
 			`A thread title is at most ${placeRules.threadTitleMax} characters.`
 		);
-	return { title, body: parseBody(input.body) };
+	return { title, body };
 }
 
 export function parsePostDraft(input: { body: string; replyTo?: string | null }): PostDraft {

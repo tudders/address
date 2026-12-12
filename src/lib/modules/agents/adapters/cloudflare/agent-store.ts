@@ -1,10 +1,39 @@
 import { decodeCursor, pageFrom, type Page } from '$lib/shared/keyset-cursor';
 import {
 	addressOf,
+	constitutionOf,
 	type AgentProfile,
 	type HomeOwner,
 	type Jurisdiction
 } from '../../domain/agent';
+import {
+	actionReasonText,
+	actionSummary,
+	canonicalInput,
+	placeIdOf,
+	placeKeyOf,
+	receiptOf,
+	type Action,
+	type ActionInput,
+	type ActionOutcome,
+	type ActionReason,
+	type ActionResult,
+	type ActionStatus,
+	type ForumVisibility,
+	type PlaceKey,
+	type RecordedTool
+} from '../../domain/action';
+import {
+	approvalReasonText,
+	approvalTarget,
+	statusAfter,
+	type Approval,
+	type ApprovalDecision,
+	type ApprovalReason,
+	type ApprovalStatus,
+	type ApprovalView,
+	type Resolved
+} from '../../domain/approval';
 import { monotonicIds } from '../../domain/ids';
 import { addressTarget, type IssuedAddress, type MailPolicy } from '../../domain/mail-address';
 import {
@@ -27,7 +56,16 @@ import {
 	type MessageStatus,
 	type TurnOutcome
 } from '../../domain/message';
+import { gateFor, type Gate } from '../../domain/policy';
+import { turnInstructions, type ResolvedProposal } from '../../domain/proposal';
 import { chainReceipt, type Receipt, type ReceiptDraft } from '../../domain/receipt';
+import {
+	isTainted,
+	turnRules,
+	type HomeMeter,
+	type TurnContext,
+	type TurnPart
+} from '../../domain/turn';
 import type {
 	AddressIssue,
 	Arrived,
@@ -40,6 +78,7 @@ import type {
 	Posted
 } from '../../ports/agent-homes';
 import type { ListingProjection } from '../../ports/agent-directory';
+import type { ActionContext, Completed, Proposed, Settled } from '../../ports/turn-homes';
 import type { Turn } from '../../ports/turns';
 import {
 	decodeArrival,
@@ -163,6 +202,48 @@ const migrations: readonly (readonly string[])[] = [
 		`ALTER TABLE profile ADD COLUMN organization_id TEXT`,
 		`ALTER TABLE profile ADD COLUMN born_by TEXT`,
 		`ALTER TABLE profile ADD COLUMN jurisdiction TEXT`
+	],
+	// 7. One accountable action (stage 6): the action a turn proposed, recorded before it is
+	// dispatched, and the approval that holds one (ADR 0005 rule 5b). Receipts carry the action id,
+	// and the agent's own words become `self`.
+	[
+		`CREATE TABLE action (
+			id TEXT PRIMARY KEY,
+			message_id TEXT NOT NULL REFERENCES item (id),
+			cause_receipt_id TEXT NOT NULL REFERENCES receipt (id),
+			initiator TEXT NOT NULL,
+			tool TEXT NOT NULL,
+			destination TEXT,
+			visibility TEXT,
+			input TEXT NOT NULL,
+			input_hash TEXT NOT NULL,
+			tainted INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			reason TEXT,
+			result TEXT,
+			receipt_id TEXT REFERENCES receipt (id),
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		// One action per turn: the count bound, and what makes `propose` idempotent.
+		`CREATE UNIQUE INDEX action_message_idx ON action (message_id)`,
+		// "Has this agent acted on this place?" for rule 5b's known destinations.
+		`CREATE INDEX action_destination_idx ON action (destination) WHERE status = 'completed'`,
+		`CREATE TABLE approval (
+			id TEXT PRIMARY KEY,
+			action_id TEXT NOT NULL UNIQUE REFERENCES action (id),
+			reason TEXT NOT NULL,
+			status TEXT NOT NULL,
+			requested_at INTEGER NOT NULL,
+			resolved_by TEXT,
+			resolved_at INTEGER,
+			receipt_id TEXT REFERENCES receipt (id)
+		)`,
+		`CREATE INDEX approval_pending_idx ON approval (requested_at, id) WHERE status = 'pending'`,
+		`ALTER TABLE receipt ADD COLUMN action_id TEXT`,
+		// The agent's own words are `self`, not `content` (ADR 0005, amended).
+		`UPDATE item SET trust = 'self'
+		 WHERE channel = 'chat' AND author = (SELECT 'agent:' || agent_id FROM profile)`
 	]
 ];
 
@@ -173,16 +254,28 @@ export const schemaVersion = migrations.length;
 
 type SqlValue = string | number | null;
 
-/** The slice of Durable Object storage the store uses. Node's SQLite stands in for it in tests. */
+/**
+ * The slice of Durable Object storage the store uses. Node's SQLite stands in for it in tests.
+ * `rowsWritten` and `databaseSize` are what the platform bills and what the meters report; a stand-in
+ * may leave them out.
+ */
 export interface AgentStorage {
 	readonly sql: {
 		exec<T extends Record<string, SqlStorageValue>>(
 			query: string,
 			...bindings: SqlValue[]
-		): { toArray(): T[] };
+		): { toArray(): T[]; readonly rowsWritten?: number };
+		readonly databaseSize?: number;
 	};
 	transactionSync<T>(closure: () => T): T;
 }
+
+type Sql = {
+	exec<T extends Record<string, SqlStorageValue>>(
+		query: string,
+		...bindings: SqlValue[]
+	): { toArray(): T[] };
+};
 
 type ProfileRow = {
 	agent_id: string;
@@ -210,12 +303,43 @@ type ReceiptRow = {
 	depth: number;
 	witness: string;
 	signature: string | null;
+	action_id: string | null;
+};
+
+type ActionRow = {
+	id: string;
+	message_id: string;
+	cause_receipt_id: string;
+	initiator: string;
+	tool: string;
+	destination: string | null;
+	visibility: string | null;
+	input: string;
+	input_hash: string;
+	tainted: number;
+	status: string;
+	reason: string | null;
+	result: string | null;
+	receipt_id: string | null;
+	created_at: number;
+	updated_at: number;
+};
+
+type ApprovalRow = {
+	id: string;
+	action_id: string;
+	reason: string;
+	status: string;
+	requested_at: number;
+	resolved_by: string | null;
+	resolved_at: number | null;
+	receipt_id: string | null;
 };
 
 type OutboxRow = { id: string; kind: string; payload: string };
 
 const receiptColumns = `id, actor, verb, target, target_version, result, content_hash, occurred_at,
-	cause_id, root_cause_id, depth, witness, signature`;
+	cause_id, root_cause_id, depth, witness, signature, action_id`;
 
 /** The secret's row name, and the receipt target that records each rotation. */
 const hookSecretName = 'hook';
@@ -226,13 +350,22 @@ const hookSecretName = 'hook';
  */
 export type OutboxItem =
 	| { readonly id: string; readonly kind: 'listing'; readonly projection: ListingProjection }
-	| { readonly id: string; readonly kind: 'turn'; readonly messageId: string };
+	/** `rows`: what posting the message wrote, so the turn message can carry it to the meters. */
+	| {
+			readonly id: string;
+			readonly kind: 'turn';
+			readonly messageId: string;
+			readonly rows: number;
+	  }
+	/** A granted action, to hand to the consumer. `rows`: what the grant wrote. */
+	| {
+			readonly id: string;
+			readonly kind: 'action';
+			readonly actionId: string;
+			readonly rows: number;
+	  };
 
-/** The owner's message after settling, and the agent's reply if the outcome was an answer. */
-export interface Settled {
-	readonly message: Message;
-	readonly reply: Message | null;
-}
+export type { Settled };
 
 /** What goes into the item table on top of the draft: who made the row, where, and when. */
 interface ItemInsert {
@@ -272,9 +405,56 @@ function toReceipt(row: ReceiptRow): Receipt {
 		rootCauseId: row.root_cause_id,
 		depth: row.depth,
 		witness: row.witness as Receipt['witness'],
-		signature: row.signature
+		signature: row.signature,
+		...(row.action_id ? { actionId: row.action_id } : {})
 	};
 }
+
+function json<T>(text: string | null): T | null {
+	return text ? (JSON.parse(text) as T) : null;
+}
+
+function toAction(row: ActionRow): Action {
+	return {
+		id: row.id,
+		messageId: row.message_id,
+		initiator: row.initiator as Action['initiator'],
+		tool: row.tool as RecordedTool,
+		destination: row.destination as PlaceKey | null,
+		visibility: row.visibility as ForumVisibility | null,
+		input: JSON.parse(row.input) as ActionInput,
+		inputHash: row.input_hash,
+		tainted: row.tainted === 1,
+		status: row.status as ActionStatus,
+		reason: row.reason as ActionReason | null,
+		result: json<ActionResult>(row.result),
+		receiptId: row.receipt_id,
+		createdAt: new Date(row.created_at),
+		updatedAt: new Date(row.updated_at)
+	};
+}
+
+function toApproval(row: ApprovalRow): Approval {
+	return {
+		id: row.id,
+		actionId: row.action_id,
+		reason: row.reason as ApprovalReason,
+		status: row.status as ApprovalStatus,
+		requestedAt: new Date(row.requested_at),
+		resolvedBy: row.resolved_by as Approval['resolvedBy'],
+		resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at),
+		receiptId: row.receipt_id
+	};
+}
+
+/** The text of an inbox item as a turn reads it: subject first, and never more than a turn holds. */
+function partText(row: Pick<ItemRow, 'subject' | 'body'>): string {
+	const text = row.subject ? `Subject: ${row.subject}\n\n${row.body}` : row.body;
+	return text.length > partMax ? `${text.slice(0, partMax - 1)}…` : text;
+}
+
+/** Characters of one item a turn reads. A long email is cut; the inbox keeps all of it. */
+const partMax = 8000;
 
 type AddressRow = {
 	id: string;
@@ -335,19 +515,17 @@ function ownershipOf(owner: HomeOwner): string {
 	});
 }
 
-/** The hashed content of a profile version: what the agent is, not when or by whom. */
-function constitutionOf(
-	profile: Pick<AgentProfile, 'name' | 'purpose'> & { discoverable?: boolean }
-) {
-	return JSON.stringify({
-		name: profile.name,
-		purpose: profile.purpose,
-		...(profile.discoverable === undefined ? {} : { discoverable: profile.discoverable })
-	});
-}
-
-/** A chat item's draft: the conversation is one locale, and a chat message has no subject or files. */
-function chatDraft(author: string, trust: Trust, body: string, contentHash: string): ItemDraft {
+/**
+ * A chat item's draft: the conversation is one locale, and a chat message has no subject or files.
+ * `tainted` marks a reply written by a tainted turn, so a later turn that reads it is tainted too.
+ */
+function chatDraft(
+	author: string,
+	trust: Trust,
+	body: string,
+	contentHash: string,
+	tainted = false
+): ItemDraft {
 	return {
 		channel: 'chat',
 		locale: chatLocale,
@@ -358,24 +536,56 @@ function chatDraft(author: string, trust: Trust, body: string, contentHash: stri
 		contentHash,
 		externalId: null,
 		attachments: [],
-		meta: null,
+		meta: tainted ? { tainted: true } : null,
 		edges: []
 	};
 }
 
+const settledActions: readonly ActionStatus[] = ['completed', 'refused', 'failed'];
+
 export class AgentStore {
+	/** Every statement goes through here, so the rows it wrote are counted for the meters. */
+	private readonly sql: Sql;
+	private written = 0;
+
 	constructor(
 		private readonly storage: AgentStorage,
 		// Time-ordered and monotonic, so receipts written in the same millisecond still read in order.
-		private readonly newId: () => string = monotonicIds()
-	) {}
+		private readonly newId: () => string = monotonicIds(),
+		// Every place id is a UUID. Allocated here for a forum an action creates.
+		private readonly newPlaceId: () => string = () => crypto.randomUUID()
+	) {
+		const exec = <T extends Record<string, SqlStorageValue>>(
+			query: string,
+			...bindings: SqlValue[]
+		) => {
+			const cursor = storage.sql.exec<T>(query, ...bindings);
+			const rows = cursor.toArray();
+			this.written += cursor.rowsWritten ?? 0;
+			return { toArray: () => rows };
+		};
+		this.sql = { exec };
+	}
+
+	/** Rows written through this store since it was made. A call's meter is the difference. */
+	get rowsWritten(): number {
+		return this.written;
+	}
+
+	/** What the home wrote since `from` (a `rowsWritten` reading), and its size now. */
+	meterSince(from: number): HomeMeter {
+		return {
+			rowsWritten: this.written - from,
+			databaseSize: this.storage.sql.databaseSize ?? 0
+		};
+	}
 
 	/**
 	 * Brings the schema up to date. Safe to run on every construction. `through` stops early, so a
 	 * test can build a home as an older release left it.
 	 */
 	migrate(through = migrations.length): void {
-		const sql = this.storage.sql;
+		const sql = this.sql;
 		sql.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)');
 		const current = this.metaValue('schema_version');
 
@@ -389,14 +599,13 @@ export class AgentStore {
 
 	private metaValue(key: string): number {
 		return (
-			this.storage.sql
-				.exec<{ value: number }>(`SELECT value FROM meta WHERE key = ?`, key)
-				.toArray()[0]?.value ?? 0
+			this.sql.exec<{ value: number }>(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0]
+				?.value ?? 0
 		);
 	}
 
 	private setMeta(key: string, value: number): void {
-		this.storage.sql.exec(
+		this.sql.exec(
 			`INSERT INTO meta (key, value) VALUES (?, ?)
 			 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
 			key,
@@ -411,7 +620,7 @@ export class AgentStore {
 	 */
 	isBorn(): boolean {
 		return (
-			this.storage.sql
+			this.sql
 				.exec<{ name: string }>(
 					`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'profile') LIMIT 1`
 				)
@@ -464,7 +673,7 @@ export class AgentStore {
 		);
 		this.storage.transactionSync(() => {
 			this.insertReceipt(receipt);
-			this.storage.sql.exec(
+			this.sql.exec(
 				`UPDATE profile SET organization_id = ?, born_by = ?, jurisdiction = ?`,
 				owner.organizationId,
 				owner.bornBy,
@@ -475,14 +684,14 @@ export class AgentStore {
 	}
 
 	private profileRow(): ProfileRow | undefined {
-		return this.storage.sql.exec<ProfileRow>('SELECT * FROM profile LIMIT 1').toArray()[0];
+		return this.sql.exec<ProfileRow>('SELECT * FROM profile LIMIT 1').toArray()[0];
 	}
 
 	private insertReceipt(receipt: Receipt): void {
-		this.storage.sql.exec(
+		this.sql.exec(
 			`INSERT INTO receipt (id, actor, verb, target, target_version, result, content_hash,
-			 occurred_at, cause_id, root_cause_id, depth, witness, signature)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 occurred_at, cause_id, root_cause_id, depth, witness, signature, action_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			receipt.id,
 			receipt.actor,
 			receipt.verb,
@@ -495,14 +704,15 @@ export class AgentStore {
 			receipt.rootCauseId,
 			receipt.depth,
 			receipt.witness,
-			receipt.signature
+			receipt.signature,
+			receipt.actionId ?? null
 		);
 	}
 
 	async birth(birth: HomeBirth): Promise<Receipt> {
 		// Birth is the one write that may create the schema (`wake` never does for an unborn home).
 		this.migrate();
-		const sql = this.storage.sql;
+		const sql = this.sql;
 		const existing = this.profileRow();
 		if (existing) {
 			if (existing.agent_id !== birth.agentId) {
@@ -580,7 +790,7 @@ export class AgentStore {
 	/** Writes the address and its receipt. Must run inside the caller's transaction. */
 	private insertAddress(issue: AddressIssue, receipt: Receipt): void {
 		this.insertReceipt(receipt);
-		this.storage.sql.exec(
+		this.sql.exec(
 			`INSERT INTO mail_address (id, local_part, given_to, label, accept, sender, until, issued_at,
 			 revoked_at, receipt_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
 			issue.id,
@@ -596,9 +806,7 @@ export class AgentStore {
 	}
 
 	private addressRow(id: string): AddressRow | undefined {
-		return this.storage.sql
-			.exec<AddressRow>(`SELECT * FROM mail_address WHERE id = ?`, id)
-			.toArray()[0];
+		return this.sql.exec<AddressRow>(`SELECT * FROM mail_address WHERE id = ?`, id).toArray()[0];
 	}
 
 	/** Records an issued address with its `grant` receipt. A repeat of the same id returns the first. */
@@ -626,7 +834,7 @@ export class AgentStore {
 	addresses(cursor: string | null, limit: number): Page<IssuedAddress> {
 		const after = decodeCursor(cursor);
 		const rows = after
-			? this.storage.sql
+			? this.sql
 					.exec<AddressRow>(
 						`SELECT * FROM mail_address WHERE issued_at < ? OR (issued_at = ? AND id < ?)
 						 ORDER BY issued_at DESC, id DESC LIMIT ?`,
@@ -636,7 +844,7 @@ export class AgentStore {
 						limit + 1
 					)
 					.toArray()
-			: this.storage.sql
+			: this.sql
 					.exec<AddressRow>(
 						'SELECT * FROM mail_address ORDER BY issued_at DESC, id DESC LIMIT ?',
 						limit + 1
@@ -676,11 +884,7 @@ export class AgentStore {
 		);
 		this.storage.transactionSync(() => {
 			this.insertReceipt(receipt);
-			this.storage.sql.exec(
-				`UPDATE mail_address SET revoked_at = ? WHERE id = ?`,
-				change.at.getTime(),
-				id
-			);
+			this.sql.exec(`UPDATE mail_address SET revoked_at = ? WHERE id = ?`, change.at.getTime(), id);
 		});
 		return { address: toAddress(this.addressRow(id)!), receipt };
 	}
@@ -724,7 +928,7 @@ export class AgentStore {
 			version: after.version
 		};
 
-		const sql = this.storage.sql;
+		const sql = this.sql;
 		this.storage.transactionSync(() => {
 			sql.exec(
 				`UPDATE profile SET name = ?, purpose = ?, discoverable = ?, version = ?, updated_at = ?`,
@@ -749,7 +953,7 @@ export class AgentStore {
 	trail(cursor: string | null, limit: number): Page<Receipt> {
 		const after = decodeCursor(cursor);
 		const rows = after
-			? this.storage.sql
+			? this.sql
 					.exec<ReceiptRow>(
 						`SELECT * FROM receipt WHERE occurred_at < ? OR (occurred_at = ? AND id < ?)
 						 ORDER BY occurred_at DESC, id DESC LIMIT ?`,
@@ -759,7 +963,7 @@ export class AgentStore {
 						limit + 1
 					)
 					.toArray()
-			: this.storage.sql
+			: this.sql
 					.exec<ReceiptRow>(
 						'SELECT * FROM receipt ORDER BY occurred_at DESC, id DESC LIMIT ?',
 						limit + 1
@@ -773,7 +977,7 @@ export class AgentStore {
 
 	/** Oldest first. A home has at most a handful pending, but the read is bounded all the same. */
 	pending(limit = 50): OutboxItem[] {
-		return this.storage.sql
+		return this.sql
 			.exec<OutboxRow>(
 				'SELECT id, kind, payload FROM outbox ORDER BY created_at, id LIMIT ?',
 				limit
@@ -790,17 +994,22 @@ export class AgentStore {
 					];
 				}
 				if (row.kind === 'turn') {
-					const { messageId } = JSON.parse(row.payload) as { messageId: string };
-					return [{ id: row.id, kind: 'turn', messageId }];
+					const { messageId, rows } = JSON.parse(row.payload) as {
+						messageId: string;
+						rows?: number;
+					};
+					return [{ id: row.id, kind: 'turn', messageId, rows: rows ?? 0 }];
+				}
+				if (row.kind === 'action') {
+					const { actionId, rows } = JSON.parse(row.payload) as { actionId: string; rows?: number };
+					return [{ id: row.id, kind: 'action', actionId, rows: rows ?? 0 }];
 				}
 				return [];
 			});
 	}
 
 	private itemRow(id: string): ItemRow | undefined {
-		return this.storage.sql
-			.exec<ItemRow>(`SELECT ${itemColumns} FROM item WHERE id = ?`, id)
-			.toArray()[0];
+		return this.sql.exec<ItemRow>(`SELECT ${itemColumns} FROM item WHERE id = ?`, id).toArray()[0];
 	}
 
 	/** A chat item by id. Anything else in the inbox is not a message. */
@@ -810,7 +1019,7 @@ export class AgentStore {
 	}
 
 	private receiptRow(id: string): ReceiptRow | undefined {
-		return this.storage.sql
+		return this.sql
 			.exec<ReceiptRow>(`SELECT ${receiptColumns} FROM receipt WHERE id = ?`, id)
 			.toArray()[0];
 	}
@@ -818,7 +1027,7 @@ export class AgentStore {
 	/** The next position in the chat change feed. One read of the end of the partial `seq` index. */
 	private nextSeq(): number {
 		return (
-			this.storage.sql
+			this.sql
 				.exec<{
 					next: number;
 				}>(`SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM item WHERE channel = 'chat'`)
@@ -854,7 +1063,7 @@ export class AgentStore {
 			reason: null,
 			receipt_id: insert.receiptId
 		};
-		const sql = this.storage.sql;
+		const sql = this.sql;
 		const [{ n }] = sql
 			.exec<{ n: number }>(
 				`INSERT INTO item (id, channel, locale, author, trust, subject, body, content_hash,
@@ -927,11 +1136,12 @@ export class AgentStore {
 		if (!profile) return null;
 
 		const contentHash = await sha256(post.draft.body);
-		const sql = this.storage.sql;
+		const sql = this.sql;
 
 		// Everything from the retry check to the last insert is synchronous inside one transaction,
 		// so two deliveries of the same retry cannot both pass the check.
 		return this.storage.transactionSync(() => {
+			const start = this.written;
 			const existing = this.byExternalId(post.draft.clientId, post.author);
 			if (existing) {
 				if (existing.channel !== 'chat' || existing.content_hash !== contentHash) return 'conflict';
@@ -966,7 +1176,8 @@ export class AgentStore {
 			sql.exec(
 				`INSERT INTO outbox (id, kind, payload, created_at) VALUES (?, 'turn', ?, ?)`,
 				this.newId(),
-				JSON.stringify({ messageId: id }),
+				// The rows this post wrote, the outbox row included, for the turn's meter.
+				JSON.stringify({ messageId: id, rows: this.written - start + 1 }),
 				post.at.getTime()
 			);
 			return { message: toMessage(row, profile.agent_id), receipt };
@@ -974,7 +1185,7 @@ export class AgentStore {
 	}
 
 	private byExternalId(externalId: string, author: string): ItemRow | undefined {
-		return this.storage.sql
+		return this.sql
 			.exec<ItemRow>(
 				`SELECT ${itemColumns} FROM item WHERE external_id = ? AND author = ?`,
 				externalId,
@@ -987,7 +1198,7 @@ export class AgentStore {
 	messages(after: string | null, limit: number): Page<Message> {
 		const profile = this.profileRow();
 		if (!profile) return { items: [], next: null };
-		const rows = this.storage.sql
+		const rows = this.sql
 			.exec<ItemRow>(
 				`SELECT ${itemColumns} FROM item WHERE channel = 'chat' AND seq > ? ORDER BY seq LIMIT ?`,
 				decodeSeq(after),
@@ -1002,7 +1213,7 @@ export class AgentStore {
 	 * What `Turns` needs to answer a message. Null when there is nothing left to answer: the message
 	 * is gone, already settled, or the agent's own.
 	 */
-	turnFor(messageId: string): Turn | null {
+	turnFor(messageId: string, homeRows = 0): Turn | null {
 		const profile = this.profileRow();
 		const row = this.messageRow(messageId);
 		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
@@ -1015,14 +1226,15 @@ export class AgentStore {
 			messageId: row.id,
 			author: row.author,
 			body: row.body,
-			receivedAt: new Date(row.received_at)
+			receivedAt: new Date(row.received_at),
+			homeRows
 		};
 	}
 
 	/** `delivered → thinking`, with a new place in the feed. Any other status is left alone. */
 	markThinking(messageId: string): void {
 		this.storage.transactionSync(() => {
-			this.storage.sql.exec(
+			this.sql.exec(
 				`UPDATE item SET status = 'thinking', seq = ?
 				 WHERE id = ? AND channel = 'chat' AND status = 'delivered'`,
 				this.nextSeq(),
@@ -1039,6 +1251,7 @@ export class AgentStore {
 	 * then the answer. Settling a settled message changes nothing. Null when there is no such message.
 	 */
 	async settle(messageId: string, outcome: TurnOutcome, at: Date): Promise<Settled | null> {
+		const from = this.written;
 		const profile = this.profileRow();
 		if (!profile || !this.messageRow(messageId)) return null;
 
@@ -1047,29 +1260,19 @@ export class AgentStore {
 		const contentHash = await sha256(
 			outcome.kind === 'answered' ? outcome.body : `${outcome.kind}:${outcome.reason}`
 		);
-		const sql = this.storage.sql;
 
 		return this.storage.transactionSync(() => {
 			// Read again inside the transaction: another settle may have run during the hash.
 			const current = this.messageRow(messageId);
 			if (!current) return null;
 			if (isSettled(current.status as MessageStatus)) {
-				return { message: toMessage(current, agentId), reply: null };
+				return { message: toMessage(current, agentId), reply: null, meter: this.meterSince(from) };
 			}
-			const cause = this.receiptRow(current.receipt_id);
-			if (!cause) throw new Error('A stored message has lost its receipt.');
-			const causeReceipt = toReceipt(cause);
+			const causeReceipt = this.receiptOf(current.receipt_id);
 
 			const status: MessageStatus = outcome.kind;
 			const reason = outcome.kind === 'answered' ? null : outcome.reason;
-			const seq = this.nextSeq();
-			sql.exec(
-				'UPDATE item SET status = ?, reason = ?, seq = ? WHERE id = ?',
-				status,
-				reason,
-				seq,
-				messageId
-			);
+			const seq = this.markSettled(current, status, reason);
 			const message = toMessage({ ...current, status, reason, seq }, agentId);
 
 			if (outcome.kind !== 'answered') {
@@ -1086,35 +1289,696 @@ export class AgentStore {
 						{ id: this.newId(), occurredAt: at, cause: causeReceipt }
 					)
 				);
-				return { message, reply: null };
+				return { message, reply: null, meter: this.meterSince(from) };
 			}
 
-			const replyId = this.newId();
+			// The home decides whether the turn was tainted, from what it gave the turn to read.
+			const tainted = isTainted(this.turnParts(current, profile));
+			const reply = this.insertReply(agentId, messageId, outcome.body, contentHash, {
+				cause: causeReceipt,
+				at,
+				seq: seq + 1,
+				tainted
+			});
+			return { message, reply, meter: this.meterSince(from) };
+		});
+	}
+
+	/** A receipt that must exist, by id: a stored item or action always has its receipt. */
+	private receiptOf(id: string): Receipt {
+		const row = this.receiptRow(id);
+		if (!row) throw new Error('A stored record has lost its receipt.');
+		return toReceipt(row);
+	}
+
+	/**
+	 * Moves a message to a settled status with a new place in the feed. Returns that place. Must run
+	 * inside the caller's transaction.
+	 */
+	private markSettled(current: ItemRow, status: MessageStatus, reason: string | null): number {
+		const seq = this.nextSeq();
+		this.sql.exec(
+			'UPDATE item SET status = ?, reason = ?, seq = ? WHERE id = ?',
+			status,
+			reason,
+			seq,
+			current.id
+		);
+		return seq;
+	}
+
+	/**
+	 * Writes the agent's reply to a message, with its `post` receipt caused by `cause`. The agent's own
+	 * words are `self` (ADR 0005, amended): never an instruction to itself, never content to wrap. A
+	 * reply from a tainted turn is marked, so a later turn that reads it is tainted too. Must run
+	 * inside the caller's transaction.
+	 */
+	private insertReply(
+		agentId: string,
+		messageId: string,
+		body: string,
+		contentHash: string,
+		stamp: { cause: Receipt; at: Date; seq: number; tainted: boolean }
+	): Message {
+		const replyId = this.newId();
+		const receipt = chainReceipt(
+			{
+				actor: addressOf(agentId),
+				verb: 'post',
+				target: messageTarget(agentId, replyId),
+				targetVersion: 1,
+				result: 'ok',
+				contentHash
+			},
+			{ id: this.newId(), occurredAt: stamp.at, cause: stamp.cause }
+		);
+		this.insertReceipt(receipt);
+		const reply = this.insertItem({
+			id: replyId,
+			draft: chatDraft(addressOf(agentId), 'self', body, contentHash, stamp.tainted),
+			externalId: null,
+			receivedAt: stamp.at.getTime(),
+			causeId: messageId,
+			seq: stamp.seq,
+			status: 'delivered',
+			receiptId: receipt.id
+		});
+		return toMessage(reply, agentId);
+	}
+
+	/**
+	 * What a turn reads, oldest first (plan decision 9): the agent's constitution, the chat messages
+	 * before this one (members' as `instruction`, the agent's own as `self`), the newest inbox items
+	 * that arrived since the previous chat message, each with its stored trust, and the message.
+	 */
+	private turnParts(message: ItemRow, profile: ProfileRow): TurnPart[] {
+		const agent = addressOf(profile.agent_id);
+		const history = this.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE channel = 'chat' AND n < ? ORDER BY n DESC LIMIT ?`,
+				message.n,
+				turnRules.history - 1
+			)
+			.toArray();
+		const previous = history[0]?.n ?? 0;
+		const arrived = this.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE n > ? AND n < ? AND channel <> 'chat'
+				 ORDER BY n DESC LIMIT ?`,
+				previous,
+				message.n,
+				turnRules.inboxItems
+			)
+			.toArray();
+		const read = [...history, ...arrived, message].sort((a, b) => a.n - b.n);
+
+		const partOf = (row: ItemRow): TurnPart => {
+			if (row.author === agent || row.trust === 'self') {
+				const meta = row.meta ? (JSON.parse(row.meta) as { tainted?: boolean }) : null;
+				return { trust: 'self', text: partText(row), tainted: meta?.tainted === true };
+			}
+			if (row.trust === 'instruction')
+				return { trust: 'instruction', role: 'user', text: partText(row) };
+			return { trust: 'content', source: `${row.channel} from ${row.author}`, text: partText(row) };
+		};
+		return [
+			{
+				trust: 'instruction',
+				role: 'system',
+				text: turnInstructions({ name: profile.name, purpose: profile.purpose })
+			},
+			...read.map(partOf)
+		];
+	}
+
+	private actionRow(id: string): ActionRow | undefined {
+		return this.sql.exec<ActionRow>(`SELECT * FROM action WHERE id = ?`, id).toArray()[0];
+	}
+
+	private actionFor(messageId: string): ActionRow | undefined {
+		return this.sql
+			.exec<ActionRow>(`SELECT * FROM action WHERE message_id = ?`, messageId)
+			.toArray()[0];
+	}
+
+	private approvalRow(id: string): ApprovalRow | undefined {
+		return this.sql.exec<ApprovalRow>(`SELECT * FROM approval WHERE id = ?`, id).toArray()[0];
+	}
+
+	private approvalFor(actionId: string): ApprovalRow | undefined {
+		return this.sql
+			.exec<ApprovalRow>(`SELECT * FROM approval WHERE action_id = ?`, actionId)
+			.toArray()[0];
+	}
+
+	/** Whether this agent has completed an action on the place: rule 5b's known destination. */
+	private knownDestination(destination: string): boolean {
+		return (
+			this.sql
+				.exec(
+					`SELECT 1 AS known FROM action WHERE destination = ? AND status = 'completed' LIMIT 1`,
+					destination
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/** Who the agent is, as a turn needs it. Null for a home with no owner recorded yet. */
+	private turnAgent(profile: ProfileRow): TurnContext['agent'] | null {
+		if (!profile.organization_id) return null;
+		return {
+			id: profile.agent_id,
+			name: profile.name,
+			purpose: profile.purpose,
+			organizationId: profile.organization_id,
+			jurisdiction: profile.jurisdiction
+		};
+	}
+
+	/**
+	 * What the consumer needs to answer a message: who the agent is, what the turn reads, whether it
+	 * is tainted, and the action already proposed for it, if any (resume it; don't think again).
+	 * Reads only. Null when there is nothing to answer: the message is unknown, settled, or the
+	 * agent's own, or the home has no owner yet.
+	 */
+	turnContext(messageId: string): TurnContext | null {
+		const profile = this.profileRow();
+		const row = this.messageRow(messageId);
+		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
+		if (row.author === addressOf(profile.agent_id)) return null;
+		const agent = this.turnAgent(profile);
+		if (!agent) return null;
+		const parts = this.turnParts(row, profile);
+		const action = this.actionFor(messageId);
+		return {
+			agent,
+			message: {
+				id: row.id,
+				author: row.author as `user:${string}`,
+				receiptId: row.receipt_id,
+				trust: row.trust as Trust
+			},
+			parts,
+			tainted: isTainted(parts),
+			action: action ? toAction(action) : null,
+			meter: this.meterSince(this.written)
+		};
+	}
+
+	/** A granted action, for the consumer to run: the action, its approval, and the agent. */
+	actionContext(actionId: string): ActionContext | null {
+		const profile = this.profileRow();
+		const row = this.actionRow(actionId);
+		if (!profile || !row) return null;
+		const agent = this.turnAgent(profile);
+		if (!agent) return null;
+		const approval = this.approvalFor(actionId);
+		return { action: toAction(row), approval: approval ? toApproval(approval) : null, agent };
+	}
+
+	/** The gate an action already recorded passed, read back from its status and approval. */
+	private gateOf(action: ActionRow, approval: ApprovalRow | undefined): Gate {
+		if (approval) return { decision: 'approval', reason: approval.reason as ApprovalReason };
+		if (action.status === 'refused' && action.receipt_id) {
+			const reason = action.reason;
+			if (
+				reason === 'content_root' ||
+				reason === 'too_many' ||
+				reason === 'unknown_tool' ||
+				reason === 'no_place'
+			) {
+				return { decision: 'refused', reason };
+			}
+		}
+		return { decision: 'run' };
+	}
+
+	/**
+	 * Records the action a turn proposed, before anything is dispatched (ADR 0005 rule 5b). In one
+	 * transaction: the root must be an instruction, the turn may propose one action, and the tool must
+	 * be one the agent has. Then a public forum, or a tainted turn's new destination, waits on an
+	 * approval, and anything else is `ready` for the consumer to run.
+	 *
+	 * - `ready`: nothing else is written; the consumer dispatches it and calls `complete`.
+	 * - `awaiting_approval`: an approval is written, and the message settles with a reply saying an
+	 *   admin must approve it.
+	 * - `refused`: a completion receipt with result `refused`, and the message settles refused.
+	 *
+	 * `tainted` is the consumer's word, ORed with the home's own reading of what the turn read, so a
+	 * wrong `false` can never remove taint. Unique per message: a second call answers with the action
+	 * already recorded. Null when the message is unknown or the agent's own, or settled with no action.
+	 */
+	async propose(
+		messageId: string,
+		proposals: readonly ResolvedProposal[],
+		tainted: boolean,
+		at: Date
+	): Promise<Proposed | null> {
+		const from = this.written;
+		const profile = this.profileRow();
+		const row = this.messageRow(messageId);
+		if (!profile || !row || row.author === addressOf(profile.agent_id)) return null;
+		const agentId = profile.agent_id;
+
+		const recorded = () => {
+			const existing = this.actionFor(messageId);
+			if (!existing) return null;
+			const approval = this.approvalFor(existing.id);
+			return {
+				action: toAction(existing),
+				gate: this.gateOf(existing, approval),
+				approval: approval ? toApproval(approval) : null,
+				reply: null,
+				meter: this.meterSince(from)
+			};
+		};
+		const already = recorded();
+		if (already) return already;
+		if (isSettled(row.status as MessageStatus)) return null;
+
+		const first = proposals[0];
+		if (!first) throw new Error('A proposal needs at least one action.');
+		const { input, destination, visibility } = this.inputOf(first);
+		const inputHash = await sha256(canonicalInput(input));
+		const summary = actionSummary({ input, destination });
+
+		// Every reply this call might write, hashed before the transaction (hashing is async).
+		const waiting = (reason: ApprovalReason) =>
+			`${profile.name} needs an admin to approve this first: ${summary} (${approvalReasonText(reason)}).`;
+		const waitingHashes = {
+			public: await sha256(waiting('public')),
+			new_destination: await sha256(waiting('new_destination'))
+		};
+
+		return this.storage.transactionSync(() => {
+			const raced = recorded();
+			if (raced) return raced;
+			const current = this.messageRow(messageId);
+			if (!current || isSettled(current.status as MessageStatus)) return null;
+
+			const taint = tainted || isTainted(this.turnParts(current, profile));
+			const gate = gateFor({
+				root: current.trust as Trust,
+				count: proposals.length,
+				tool: first.tool,
+				visibility,
+				tainted: taint,
+				placeFound: first.tool !== 'post' || destination !== null,
+				knownDestination: destination !== null && this.knownDestination(destination)
+			});
+			const status: ActionStatus =
+				gate.decision === 'run'
+					? 'ready'
+					: gate.decision === 'approval'
+						? 'awaiting_approval'
+						: 'refused';
+			const id = this.newId();
+			const time = at.getTime();
+			const cause = this.receiptOf(current.receipt_id);
+			this.sql.exec(
+				`INSERT INTO action (id, message_id, cause_receipt_id, initiator, tool, destination,
+				 visibility, input, input_hash, tainted, status, reason, result, receipt_id, created_at,
+				 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+				id,
+				messageId,
+				cause.id,
+				current.author,
+				input.tool,
+				destination,
+				visibility,
+				canonicalInput(input),
+				inputHash,
+				taint ? 1 : 0,
+				status,
+				gate.decision === 'refused' ? gate.reason : null,
+				time,
+				time
+			);
+
+			let approval: Approval | null = null;
+			let reply: Message | null = null;
+			if (gate.decision === 'approval') {
+				const approvalId = this.newId();
+				this.sql.exec(
+					`INSERT INTO approval (id, action_id, reason, status, requested_at)
+					 VALUES (?, ?, ?, 'pending', ?)`,
+					approvalId,
+					id,
+					gate.reason,
+					time
+				);
+				approval = toApproval(this.approvalRow(approvalId)!);
+				const seq = this.markSettled(current, 'answered', null);
+				reply = this.insertReply(
+					agentId,
+					messageId,
+					waiting(gate.reason),
+					waitingHashes[gate.reason],
+					{
+						cause,
+						at,
+						seq: seq + 1,
+						tainted: taint
+					}
+				);
+			} else if (gate.decision === 'refused') {
+				const action = toAction(this.actionRow(id)!);
+				const receipt = chainReceipt(
+					{
+						actor: addressOf(agentId),
+						...receiptOf(action, null, agentId),
+						targetVersion: 1,
+						result: 'refused',
+						contentHash: inputHash,
+						actionId: id
+					},
+					{ id: this.newId(), occurredAt: at, cause }
+				);
+				this.insertReceipt(receipt);
+				this.sql.exec(`UPDATE action SET receipt_id = ? WHERE id = ?`, receipt.id, id);
+				this.markSettled(current, 'refused', actionReasonText(gate.reason, profile.name));
+			}
+			return {
+				action: toAction(this.actionRow(id)!),
+				gate,
+				approval,
+				reply,
+				meter: this.meterSince(from)
+			};
+		});
+	}
+
+	/** The canonical input and destination of a proposal. A forum's place id is allocated here. */
+	private inputOf(proposal: ResolvedProposal): {
+		input: ActionInput;
+		destination: PlaceKey | null;
+		visibility: ForumVisibility | null;
+	} {
+		if (proposal.tool === 'create_forum') {
+			const visibility = proposal.visibility ?? 'organisation';
+			return {
+				input: { tool: 'create_forum', title: proposal.title, visibility },
+				destination: placeKeyOf(this.newPlaceId()),
+				visibility
+			};
+		}
+		if (proposal.tool === 'post') {
+			const placeId = proposal.place ? placeIdOf(proposal.place) : null;
+			return {
+				input: {
+					tool: 'post',
+					placeId,
+					threadId: proposal.thread ?? null,
+					title: proposal.title ?? null,
+					body: proposal.body
+				},
+				destination: placeId ? placeKeyOf(placeId) : null,
+				visibility: null
+			};
+		}
+		return { input: { tool: 'unknown' }, destination: null, visibility: null };
+	}
+
+	/**
+	 * Records what became of a dispatched action, once: its result, a completion receipt carrying the
+	 * action id (caused by the instruction's receipt, or by the grant), and the agent's reply, in one
+	 * transaction. A forum the place reused becomes the action's destination, so the agent knows it.
+	 * The message settles if it has not: answered on success, else refused or failed with the reason.
+	 * Idempotent: an action that already ended answers with what it recorded. Null when there is no
+	 * such action, or it still waits for an admin.
+	 */
+	async complete(
+		actionId: string,
+		outcome: ActionOutcome,
+		say: string,
+		at: Date
+	): Promise<Completed | null> {
+		const from = this.written;
+		const profile = this.profileRow();
+		const row = this.actionRow(actionId);
+		if (!profile || !row) return null;
+		const agentId = profile.agent_id;
+
+		const ended = (action: ActionRow) => {
+			if (!action.receipt_id) return null;
+			const receipt = this.receiptOf(action.receipt_id);
+			const replyRow = this.sql
+				.exec<ItemRow>(
+					`SELECT i.* FROM item i JOIN receipt r ON r.id = i.receipt_id
+					 WHERE r.cause_id = ? AND i.channel = 'chat' LIMIT 1`,
+					receipt.id
+				)
+				.toArray()[0];
+			return {
+				action: toAction(action),
+				receipt,
+				reply: replyRow ? toMessage(replyRow, agentId) : null,
+				meter: this.meterSince(from)
+			};
+		};
+		if (settledActions.includes(row.status as ActionStatus)) return ended(row);
+		if (row.status !== 'ready') return null;
+
+		const text =
+			say.trim() || (outcome.ok ? 'Done.' : actionReasonText(outcome.reason, profile.name));
+		const replyHash = await sha256(text);
+
+		return this.storage.transactionSync(() => {
+			const current = this.actionRow(actionId);
+			if (!current) return null;
+			if (settledActions.includes(current.status as ActionStatus)) return ended(current);
+			if (current.status !== 'ready') return null;
+			const message = this.messageRow(current.message_id);
+			if (!message) throw new Error('An action has lost its message.');
+
+			const approval = this.approvalFor(actionId);
+			const cause = this.receiptOf(
+				approval?.status === 'granted' && approval.receipt_id
+					? approval.receipt_id
+					: current.cause_receipt_id
+			);
+			const action = toAction(current);
+			const result = outcome.ok ? outcome.result : null;
+			const status: ActionStatus = outcome.ok ? 'completed' : outcome.failed ? 'failed' : 'refused';
 			const receipt = chainReceipt(
 				{
-					actor: agent,
-					verb: 'post',
-					target: messageTarget(agentId, replyId),
+					actor: addressOf(agentId),
+					...receiptOf(action, result, agentId),
 					targetVersion: 1,
-					result: 'ok',
-					contentHash
+					result: outcome.ok ? 'ok' : outcome.failed ? 'failed' : 'refused',
+					contentHash: current.input_hash,
+					actionId
 				},
-				{ id: this.newId(), occurredAt: at, cause: causeReceipt }
+				{ id: this.newId(), occurredAt: at, cause }
 			);
 			this.insertReceipt(receipt);
-			const reply = this.insertItem({
-				id: replyId,
-				// The agent's own words are never an instruction to itself.
-				draft: chatDraft(agent, 'content', outcome.body, contentHash),
-				externalId: null,
-				receivedAt: at.getTime(),
-				causeId: messageId,
-				seq: seq + 1,
-				status: 'delivered',
-				receiptId: receipt.id
+			this.sql.exec(
+				`UPDATE action SET status = ?, reason = ?, result = ?, receipt_id = ?, destination = ?,
+				 updated_at = ? WHERE id = ?`,
+				status,
+				outcome.ok ? null : outcome.reason,
+				result ? JSON.stringify(result) : null,
+				receipt.id,
+				result ? placeKeyOf(result.placeId) : current.destination,
+				at.getTime(),
+				actionId
+			);
+
+			let seq = this.nextSeq();
+			if (!isSettled(message.status as MessageStatus)) {
+				seq = outcome.ok
+					? this.markSettled(message, 'answered', null)
+					: this.markSettled(
+							message,
+							outcome.failed ? 'failed' : 'refused',
+							actionReasonText(outcome.reason, profile.name)
+						);
+				seq += 1;
+			}
+			const reply = this.insertReply(agentId, message.id, text, replyHash, {
+				cause: receipt,
+				at,
+				seq,
+				tainted: current.tainted === 1
 			});
-			return { message, reply: toMessage(reply, agentId) };
+			return {
+				action: toAction(this.actionRow(actionId)!),
+				receipt,
+				reply,
+				meter: this.meterSince(from)
+			};
 		});
+	}
+
+	/**
+	 * An admin's decision on a pending approval, once. A grant writes a `grant` receipt (caused by the
+	 * instruction), makes the action `ready`, and queues it for the consumer. A revoke writes a
+	 * `revoke` receipt and refuses the action. Neither calls a model. The same decision again answers
+	 * with the first; the other decision is `conflict`. Null when there is no such approval.
+	 */
+	resolveApproval(
+		approvalId: string,
+		change: { decision: ApprovalDecision; actor: `user:${string}`; at: Date }
+	): Resolved | 'conflict' | null {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const agentId = profile.agent_id;
+
+		return this.storage.transactionSync(() => {
+			const start = this.written;
+			const row = this.approvalRow(approvalId);
+			if (!row) return null;
+			const action = this.actionRow(row.action_id);
+			if (!action) throw new Error('An approval has lost its action.');
+			const status = statusAfter(change.decision);
+			if (row.status !== 'pending') {
+				return row.status === status
+					? { approval: toApproval(row), action: toAction(action), fresh: false }
+					: 'conflict';
+			}
+
+			const time = change.at.getTime();
+			const receipt = chainReceipt(
+				{
+					actor: change.actor,
+					verb: change.decision,
+					target: approvalTarget(agentId, approvalId),
+					targetVersion: 1,
+					result: 'ok',
+					contentHash: action.input_hash,
+					actionId: action.id
+				},
+				{ id: this.newId(), occurredAt: change.at, cause: this.receiptOf(action.cause_receipt_id) }
+			);
+			this.insertReceipt(receipt);
+			this.sql.exec(
+				`UPDATE approval SET status = ?, resolved_by = ?, resolved_at = ?, receipt_id = ?
+				 WHERE id = ?`,
+				status,
+				change.actor,
+				time,
+				receipt.id,
+				approvalId
+			);
+			if (change.decision === 'grant') {
+				this.sql.exec(
+					`UPDATE action SET status = 'ready', updated_at = ? WHERE id = ?`,
+					time,
+					action.id
+				);
+				this.sql.exec(
+					`INSERT INTO outbox (id, kind, payload, created_at) VALUES (?, 'action', ?, ?)`,
+					this.newId(),
+					JSON.stringify({ actionId: action.id, rows: this.written - start + 1 }),
+					time
+				);
+			} else {
+				this.sql.exec(
+					`UPDATE action SET status = 'refused', reason = 'approval_revoked', receipt_id = ?,
+					 updated_at = ? WHERE id = ?`,
+					receipt.id,
+					time,
+					action.id
+				);
+			}
+			return {
+				approval: toApproval(this.approvalRow(approvalId)!),
+				action: toAction(this.actionRow(action.id)!),
+				fresh: true
+			};
+		});
+	}
+
+	/**
+	 * Approvals newest first, one page at a time, optionally of one status. A pending page reads the
+	 * partial pending index; the others are few (one per approval ever asked for).
+	 */
+	approvals(
+		status: ApprovalStatus | null,
+		cursor: string | null,
+		limit: number
+	): Page<ApprovalView> {
+		const after = decodeCursor(cursor);
+		const where: string[] = [];
+		const bindings: SqlValue[] = [];
+		if (status) {
+			where.push('p.status = ?');
+			bindings.push(status);
+		}
+		if (after) {
+			where.push('(p.requested_at < ? OR (p.requested_at = ? AND p.id < ?))');
+			bindings.push(after.at.getTime(), after.at.getTime(), after.id);
+		}
+		const rows = this.sql
+			.exec<
+				ApprovalRow & {
+					a_tool: string;
+					a_destination: string | null;
+					a_initiator: string;
+					a_input: string;
+					a_tainted: number;
+				}
+			>(
+				`SELECT p.*, a.tool AS a_tool, a.destination AS a_destination,
+				 a.initiator AS a_initiator, a.input AS a_input, a.tainted AS a_tainted
+				 FROM approval p JOIN action a ON a.id = p.action_id
+				 ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+				 ORDER BY p.requested_at DESC, p.id DESC LIMIT ?`,
+				...bindings,
+				limit + 1
+			)
+			.toArray();
+		const views = rows.map((row): ApprovalView => {
+			const input = JSON.parse(row.a_input) as ActionInput;
+			return {
+				id: row.id,
+				status: row.status as ApprovalStatus,
+				reason: row.reason as ApprovalReason,
+				tainted: row.a_tainted === 1,
+				action: {
+					id: row.action_id,
+					tool: row.a_tool as RecordedTool,
+					summary: actionSummary({ input, destination: row.a_destination as PlaceKey | null }),
+					destination: row.a_destination,
+					initiator: row.a_initiator
+				},
+				requestedAt: new Date(row.requested_at),
+				resolvedBy: row.resolved_by,
+				resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at)
+			};
+		});
+		return pageFrom(views, limit, (view) => ({ at: view.requestedAt, id: view.id }));
+	}
+
+	/**
+	 * What the birth recorded: the profile, the birth receipt, and the owner's address. For a birth
+	 * that threw after the home committed, so the caller can tell success from failure. Null when the
+	 * home was never born.
+	 */
+	birthRecord(): { profile: AgentProfile; receipt: Receipt; ownerAddress: IssuedAddress } | null {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const receipt = this.sql
+			.exec<ReceiptRow>(
+				`SELECT ${receiptColumns} FROM receipt WHERE verb = 'create' AND target = ?
+				 ORDER BY occurred_at, id LIMIT 1`,
+				addressOf(profile.agent_id)
+			)
+			.toArray()[0];
+		if (!receipt) return null;
+		const address = this.sql
+			.exec<AddressRow>(
+				`SELECT m.* FROM mail_address m JOIN receipt r ON r.id = m.receipt_id
+				 WHERE r.cause_id = ? ORDER BY m.issued_at, m.id LIMIT 1`,
+				receipt.id
+			)
+			.toArray()[0];
+		if (!address) return null;
+		return {
+			profile: toProfile(profile),
+			receipt: toReceipt(receipt),
+			ownerAddress: toAddress(address)
+		};
 	}
 
 	/**
@@ -1224,7 +2088,7 @@ export class AgentStore {
 		const filter = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
 		const rows = match
-			? this.storage.sql
+			? this.sql
 					.exec<EntryRow>(
 						`SELECT ${entryColumns},
 							snippet(item_fts, -1, ?, ?, '…', 16) AS snippet
@@ -1236,7 +2100,7 @@ export class AgentStore {
 						query.limit + 1
 					)
 					.toArray()
-			: this.storage.sql
+			: this.sql
 					.exec<EntryRow>(
 						`SELECT ${entryColumns} FROM item i ${filter} ORDER BY i.n DESC LIMIT ?`,
 						...bindings,
@@ -1253,7 +2117,7 @@ export class AgentStore {
 
 	private entries(where: string, ...bindings: SqlValue[]): InboxEntry[] {
 		const agentId = this.profileRow()?.agent_id ?? '';
-		return this.storage.sql
+		return this.sql
 			.exec<EntryRow>(`SELECT ${entryColumns} FROM item i ${where}`, ...bindings)
 			.toArray()
 			.map((row) => toEntry(row, agentId));
@@ -1264,7 +2128,7 @@ export class AgentStore {
 		const profile = this.profileRow();
 		const row = this.itemRow(id);
 		if (!profile || !row) return null;
-		const sql = this.storage.sql;
+		const sql = this.sql;
 		const key = itemKey(row.id);
 		const limit = inboxRules.relatedMax;
 
@@ -1355,7 +2219,7 @@ export class AgentStore {
 	}
 
 	hookSecret(): HookSecret | null {
-		const row = this.storage.sql
+		const row = this.sql
 			.exec<{
 				value: string;
 				created_at: number;
@@ -1387,7 +2251,7 @@ export class AgentStore {
 			{ id: this.newId(), occurredAt: change.at, cause: null }
 		);
 		this.storage.transactionSync(() => {
-			this.storage.sql.exec(
+			this.sql.exec(
 				`INSERT INTO secret (name, value, created_at) VALUES (?, ?, ?)
 				 ON CONFLICT (name) DO UPDATE SET value = excluded.value, created_at = excluded.created_at`,
 				hookSecretName,
@@ -1403,7 +2267,7 @@ export class AgentStore {
 	uninterpreted(limit = 50): (Item & { n: number })[] {
 		const profile = this.profileRow();
 		if (!profile) return [];
-		return this.storage.sql
+		return this.sql
 			.exec<ItemRow>(
 				`SELECT ${itemColumns} FROM item WHERE n > ? ORDER BY n LIMIT ?`,
 				this.metaValue('interpreted_through'),
@@ -1421,7 +2285,7 @@ export class AgentStore {
 	}
 
 	delivered(id: string): void {
-		this.storage.sql.exec('DELETE FROM outbox WHERE id = ?', id);
+		this.sql.exec('DELETE FROM outbox WHERE id = ?', id);
 	}
 }
 

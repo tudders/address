@@ -25,8 +25,9 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 
 	return {
 		async register(listing) {
-			// A retried birth inserts the same id again; that is the same agent, not a conflict.
-			await db
+			// A retried birth inserts the same id again; that is the same agent, not a conflict. A
+			// second birth with one member's key loses to the first on the unique birth-key index.
+			const result = await db
 				.insert(table)
 				.values({
 					id: listing.agentId,
@@ -36,10 +37,22 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 					purpose: listing.purpose,
 					profileVersion: 1,
 					jurisdiction: listing.jurisdiction,
+					birthKey: listing.birthKey ?? null,
 					createdAt: listing.bornAt,
 					updatedAt: listing.bornAt
 				})
-				.onConflictDoNothing();
+				.onConflictDoNothing()
+				.run();
+			return result.meta.changes > 0 ? 'registered' : 'exists';
+		},
+
+		async findByBirthKey(userId, birthKey) {
+			const row = await db
+				.select()
+				.from(table)
+				.where(and(eq(table.bornByUserId, userId), eq(table.birthKey, birthKey)))
+				.get();
+			return row ? toListing(row) : null;
 		},
 
 		async release(agentId) {
