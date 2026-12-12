@@ -1,3 +1,4 @@
+import type { KeyCatalogue } from '../ports/key-catalogue';
 import type { ModelCatalogue } from '../ports/model-catalogue';
 import type { ModelGateway } from '../ports/model-gateway';
 import type { PromptScreen } from '../ports/prompt-screen';
@@ -8,6 +9,13 @@ import type { UsageRollup } from '../ports/usage-rollup';
 export interface ThinkingDependencies {
 	readonly catalogue: ModelCatalogue;
 	readonly gateway: ModelGateway;
+	/** The organisation's keys an agent can think on. Read on the settings page, never per thought. */
+	readonly keys: KeyCatalogue;
+	/**
+	 * Outside production, an agent with no key rehearses: the gateway's fake answers. Production is
+	 * false, and an agent with no key is refused `no_key`.
+	 */
+	readonly rehearsal: boolean;
 	readonly ledger: UsageLedger;
 	readonly settings: SettingsStore;
 	readonly rollup: UsageRollup;

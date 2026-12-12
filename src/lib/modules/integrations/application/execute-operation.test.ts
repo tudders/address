@@ -64,6 +64,12 @@ function fakeVault(store: Record<string, Record<string, string>>): CredentialVau
 			if (!credentials) throw new Error(`No credentials for ref: ${credentialRef}`);
 			return credentials;
 		},
+		async seal() {
+			throw new Error('Not sealed in this test.');
+		},
+		async open() {
+			throw new Error('Not sealed in this test.');
+		},
 		async delete(credentialRef) {
 			delete store[credentialRef];
 		}

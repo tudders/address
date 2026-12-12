@@ -274,3 +274,15 @@ describe('keyset pagination', () => {
 		expect(store.thread('missing', null, 10)).toBeNull();
 	});
 });
+
+describe('a place nobody opened', () => {
+	it('is not born until it is opened, and asking writes nothing', () => {
+		const storage = memoryStorage();
+		const fresh = new PlaceStore(storage);
+		expect(fresh.isBorn()).toBe(false);
+		expect(storage.sql.exec(`SELECT name FROM sqlite_master`).toArray()).toEqual([]);
+
+		fresh.migrate();
+		expect(fresh.isBorn()).toBe(true);
+	});
+});

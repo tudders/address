@@ -29,6 +29,8 @@ export const GET: RequestHandler = ({ locals, params, platform }) =>
 interface SettingsBody {
 	dailyBudgetMicroUsd: number;
 	routes: TaskRoute[];
+	/** The key the agent thinks on: a connection id, null for none, absent to keep it. */
+	connectionId?: string | null;
 }
 
 // Shape only. Which models exist, how many a route may try, and the budget's range are the domain's
@@ -52,7 +54,8 @@ const settingsBody = createValidator<SettingsBody>({
 				required: ['task', 'models'],
 				additionalProperties: false
 			}
-		}
+		},
+		connectionId: { type: ['string', 'null'], maxLength: 200 }
 	},
 	required: ['dailyBudgetMicroUsd', 'routes'],
 	additionalProperties: false,
@@ -76,7 +79,8 @@ export const PUT: RequestHandler = ({ request, locals, params, platform }) =>
 		await member.thinking.changeSettings({
 			scope,
 			actor: `user:${member.userId}`,
-			settings: { dailyBudgetMicroUsd: body.dailyBudgetMicroUsd, routes: body.routes }
+			settings: { dailyBudgetMicroUsd: body.dailyBudgetMicroUsd, routes: body.routes },
+			...(body.connectionId === undefined ? {} : { connectionId: body.connectionId })
 		});
 		const view = await member.thinking.viewSettings(scope);
 		return json(settingsView(view, true));

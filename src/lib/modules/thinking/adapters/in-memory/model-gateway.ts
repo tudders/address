@@ -20,8 +20,11 @@ export type Scripted = (request: ModelRequest) =>
 export interface FakeGatewayOptions {
 	/** The host whose catalogue models it stands in for. */
 	readonly host: string;
-	/** Whether an organisation has a key. Defaults to every organisation having one. */
-	readonly connected?: (organizationId: string) => boolean;
+	/**
+	 * Whether a request's key works. Defaults to any request working, keyed or not (a test
+	 * rehearsing without a key). Return false to answer `no_key`.
+	 */
+	readonly connected?: (request: ModelRequest) => boolean;
 	/** Decides each answer. Defaults to a short acknowledgement of the last message. */
 	readonly script?: Scripted;
 }
@@ -48,12 +51,9 @@ export function createFakeGateway(options: FakeGatewayOptions): FakeGateway {
 	return {
 		host: options.host,
 		requests,
-		async connected(organizationId) {
-			return options.connected ? options.connected(organizationId) : true;
-		},
 		async complete(request): Promise<ModelAnswer | ModelFailure> {
 			requests.push(request);
-			if (options.connected && !options.connected(request.organizationId)) {
+			if (options.connected && !options.connected(request)) {
 				return { ok: false, kind: 'no_key', message: 'No key.', retryable: false };
 			}
 			const outcome = script(request);

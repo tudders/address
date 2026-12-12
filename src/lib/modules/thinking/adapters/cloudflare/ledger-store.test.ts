@@ -31,13 +31,24 @@ const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
 
 const scope: LedgerScope = { organizationId: 'org-1', agent: { id: 'agent-1', name: 'Scout' } };
 
+/** The ledger's current settings version, so a request is never stale unless a test makes it so. */
+function versionNow(): number {
+	try {
+		return store.settings(scope).version;
+	} catch {
+		return 0;
+	}
+}
+
 function request(overrides: Partial<ReservationRequest> = {}): ReservationRequest {
 	return {
 		...scope,
 		task: 'reply',
 		causeId: 'message-1',
 		chain: [fast, cheap],
-		keyConnected: true,
+		// Routes as if keyed. These tests are about budgets; the key has its own below.
+		rehearsal: true,
+		settingsVersion: versionNow(),
 		cap: 20_000,
 		inputTokens: 2_000,
 		maxOutputTokens: 1_000,
@@ -111,11 +122,92 @@ describe('settings', () => {
 		expect(saved).toEqual({
 			...settings,
 			dailyBudgetMicroUsd: 3_000_000,
+			key: null,
 			version: 2,
 			updatedAt: at(1),
 			updatedBy: 'user:bob'
 		});
 		expect(store.settings(scope)).toEqual(saved);
+	});
+});
+
+describe("the agent's key", () => {
+	const personal = { connectionId: 'conn-1', label: 'Personal', sealed: 'sealed-1' };
+	const budget = { routes: [], dailyBudgetMicroUsd: 20_000 };
+
+	it('is chosen with the settings, shown without its seal, and handed to a reservation', () => {
+		const saved = store.saveSettings(scope, {
+			settings: budget,
+			key: personal,
+			actor: 'user:alice',
+			at: t0
+		});
+		expect(saved.key).toEqual({ connectionId: 'conn-1', label: 'Personal' });
+		expect(JSON.stringify(store.settings(scope))).not.toContain('sealed-1');
+
+		const reservation = store.reserve(request({ rehearsal: false }));
+		expect(reservation).toMatchObject({ ok: true, key: personal });
+	});
+
+	it('is kept by a save that does not mention it, and removed by one that says null', () => {
+		store.saveSettings(scope, { settings: budget, key: personal, actor: 'user:alice', at: t0 });
+		store.saveSettings(scope, { settings: budget, actor: 'user:alice', at: at(1) });
+		expect(store.settings(scope).key?.connectionId).toBe('conn-1');
+
+		store.saveSettings(scope, { settings: budget, key: null, actor: 'user:alice', at: at(2) });
+		expect(store.settings(scope).key).toBeNull();
+		expect(store.reserve(request({ rehearsal: false }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'no_key' }
+		});
+	});
+
+	it('takes a reconnected seal, and drops a revoked one, only when it is that connection', () => {
+		store.saveSettings(scope, { settings: budget, key: personal, actor: 'user:alice', at: t0 });
+		const before = store.settings(scope).version;
+
+		expect(store.rekey(scope, 'conn-other', null, at(1))).toBe(false);
+		expect(store.settings(scope).version).toBe(before);
+
+		const rotated = { ...personal, sealed: 'sealed-2' };
+		expect(store.rekey(scope, 'conn-1', rotated, at(2))).toBe(true);
+		expect(store.reserve(request({ rehearsal: false }))).toMatchObject({ key: rotated });
+
+		expect(store.rekey(scope, 'conn-1', null, at(3))).toBe(true);
+		expect(store.settings(scope)).toMatchObject({ key: null, updatedBy: 'platform:integrations' });
+	});
+
+	it('changes the settings version, so a thought routed with the old key goes stale', () => {
+		store.saveSettings(scope, { settings: budget, key: personal, actor: 'user:alice', at: t0 });
+		const routedAt = store.settings(scope).version;
+		store.rekey(scope, 'conn-1', null, at(1));
+		expect(store.reserve(request({ settingsVersion: routedAt, rehearsal: false }))).toEqual({
+			ok: false,
+			stale: true
+		});
+	});
+});
+
+describe('a reservation against settings that changed since they were read', () => {
+	it('is stale: nothing is held, nothing recorded, and the budget saved since applies', () => {
+		const readAt = store.settings(scope).version;
+		store.saveSettings(scope, {
+			settings: { routes: [], dailyBudgetMicroUsd: 0 },
+			actor: 'user:alice',
+			at: t0
+		});
+
+		expect(store.reserve(request({ settingsVersion: readAt, cap: 20_000 }))).toEqual({
+			ok: false,
+			stale: true
+		});
+		expect(store.recent(scope, 10)).toEqual([]);
+
+		// Read again: the zero budget refuses.
+		expect(store.reserve(request({ cap: 0 }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'budget_used' }
+		});
 	});
 });
 
@@ -146,7 +238,7 @@ describe('reserving', () => {
 	});
 
 	it('records a refusal as usage at no cost, with its reason', () => {
-		store.reserve(request({ keyConnected: false }));
+		store.reserve(request({ rehearsal: false }));
 		const [refused] = store.recent(scope, 10);
 		expect(refused).toMatchObject({
 			outcome: 'refused',
@@ -273,9 +365,9 @@ describe('reporting to the rollup', () => {
 	});
 
 	it('keeps a day pending when it changed again while its report was in flight', () => {
-		store.reserve(request({ keyConnected: false }));
+		store.reserve(request({ rehearsal: false }));
 		const [inFlight] = store.reports(at(1));
-		store.reserve(request({ keyConnected: false }));
+		store.reserve(request({ rehearsal: false }));
 		store.reported(inFlight.day, inFlight.seq);
 
 		const [next] = store.reports(at(2));

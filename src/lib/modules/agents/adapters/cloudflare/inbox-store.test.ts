@@ -120,6 +120,14 @@ describe('an arrival', () => {
 		);
 	});
 
+	it('answers what a message already made before its body is read, and nothing for a new one', () => {
+		const draft = email();
+		expect(store.arrivedAs(draft.externalId!, draft.author)).toBeNull();
+		const first = arrived(draft);
+		expect(store.arrivedAs(draft.externalId!, draft.author)).toEqual({ ...first, duplicate: true });
+		expect(store.arrivedAs(draft.externalId!, 'person:someone-else@example.com')).toBeNull();
+	});
+
 	it('dedupes by content hash when the sender gives no id', () => {
 		arrived(email({ externalId: null, contentHash: 'sha256:same' }));
 		const again = arrived(email({ externalId: null, contentHash: 'sha256:same' }), 2);

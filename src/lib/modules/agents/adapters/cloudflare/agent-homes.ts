@@ -100,11 +100,11 @@ export function createAgentHomes(
 			owned(key, async (stub) => await stub.issueAddress(key.organizationId, issue)),
 		addresses: (key, cursor, limit) =>
 			owned(key, async (stub) => await stub.addresses(key.organizationId, cursor, limit)),
-		async admission(agentId, addressId) {
+		async admission(agentId, addressId, seen) {
 			const stub = home(agentId);
-			let admitted = await stub.admission(addressId);
+			let admitted = await stub.admission(addressId, seen);
 			if (admitted === 'unowned' && (await adopt(agentId, stub))) {
-				admitted = await stub.admission(addressId);
+				admitted = await stub.admission(addressId, seen);
 			}
 			return admitted === 'unowned' ? null : admitted;
 		},

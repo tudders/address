@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 
 import { getDb } from '$lib/platform/database/client';
 import * as schema from './schema';
-import type { CredentialVault } from '../../ports/credential-vault';
+import type { CredentialVault, SealedCredential } from '../../ports/credential-vault';
 
 // Tenant credentials at rest: AES-256-GCM ciphertext in D1, decrypted with a Worker secret that
 // never leaves this adapter. Nothing else in the app can read this table into plaintext, and the
@@ -38,6 +38,38 @@ export function createCredentialVault(
 		return (keyPromise ??= importKey(config.key));
 	}
 
+	async function seal(credentialRef: string): Promise<SealedCredential> {
+		const row = await db
+			.select()
+			.from(schema.integrationCredential)
+			.where(eq(schema.integrationCredential.credentialRef, credentialRef))
+			.get();
+		// Callers turn any throw from here into a fixed authentication failure, so nothing about the
+		// stored material or the key reaches a caller.
+		if (!row) throw new Error('No credentials stored for that ref.');
+		return {
+			ciphertext: row.ciphertext,
+			nonce: row.nonce,
+			algorithm: row.algorithm,
+			keyVersion: row.keyVersion
+		};
+	}
+
+	async function open(sealed: SealedCredential): Promise<Readonly<Record<string, string>>> {
+		if (sealed.algorithm !== ALGORITHM) throw new Error('Unsupported credential algorithm.');
+		if (sealed.keyVersion !== keyVersion) {
+			throw new Error('Credential was written with a different key version.');
+		}
+		const plaintext = await crypto.subtle.decrypt(
+			{ name: ALGORITHM, iv: fromBase64(sealed.nonce) },
+			await cryptoKey(),
+			fromBase64(sealed.ciphertext)
+		);
+		const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+		if (!isCredentialRecord(parsed)) throw new Error('Stored credential has an unexpected shape.');
+		return parsed;
+	}
+
 	return {
 		async store(credentialRef, credentials) {
 			const nonce = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(NONCE_BYTES)));
@@ -58,29 +90,11 @@ export function createCredentialVault(
 		},
 
 		async resolve(credentialRef) {
-			const row = await db
-				.select()
-				.from(schema.integrationCredential)
-				.where(eq(schema.integrationCredential.credentialRef, credentialRef))
-				.get();
-			// Callers turn any throw from here into a fixed authentication failure, so nothing about
-			// the stored material or the key reaches a caller.
-			if (!row) throw new Error('No credentials stored for that ref.');
-			if (row.algorithm !== ALGORITHM) throw new Error('Unsupported credential algorithm.');
-			if (row.keyVersion !== keyVersion) {
-				throw new Error('Credential was written with a different key version.');
-			}
-
-			const plaintext = await crypto.subtle.decrypt(
-				{ name: ALGORITHM, iv: fromBase64(row.nonce) },
-				await cryptoKey(),
-				fromBase64(row.ciphertext)
-			);
-			const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
-			if (!isCredentialRecord(parsed))
-				throw new Error('Stored credential has an unexpected shape.');
-			return parsed;
+			return open(await seal(credentialRef));
 		},
+
+		seal,
+		open,
 
 		async delete(credentialRef) {
 			await db

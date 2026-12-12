@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 import type { LedgerScope } from '../../domain/agent';
+import type { AgentKey } from '../../domain/routing';
 import type { SettingsChange } from '../../ports/settings-store';
 import type { ReservationRequest, Settlement } from '../../ports/usage-ledger';
 import { durableObject } from '$lib/platform/cloudflare/durable-objects';
@@ -70,6 +71,12 @@ export class ThinkingLedger extends DurableObject<Env> {
 		const usage = this.written().settle(scope, settlement);
 		await this.reportSoon();
 		return usage;
+	}
+
+	/** A never-written ledger has no key to change, and stays unwritten. */
+	async rekey(scope: LedgerScope, connectionId: string, key: AgentKey | null) {
+		if (!this.born) return false;
+		return this.store.rekey(scope, connectionId, key, new Date());
 	}
 
 	async totals(scope: LedgerScope, fromDay: string, toDay: string) {

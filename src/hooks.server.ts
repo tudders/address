@@ -13,8 +13,32 @@ import {
 } from '$lib/platform/database/session';
 import type { Handle } from '@sveltejs/kit';
 
+/**
+ * Machine ingress: inbound mail (handed over by `worker.js`) and agents' signed webhooks. Neither
+ * carries a browser session, so neither should pay to look for one: no Better Auth session read and
+ * no bookmark cookie on the way out (agents stage 5).
+ */
+const isMachineIngress = (pathname: string) => pathname.startsWith('/hooks/');
+
 export const handle: Handle = async ({ event, resolve }) => {
 	if (building || !event.platform) return resolve(event);
+
+	if (isMachineIngress(event.url.pathname)) {
+		// The same per-request env substitution as below, with no read position to carry.
+		const session = openDatabaseSession(rawDatabase(event.platform));
+		(event.platform as { env: Env }).env = withDatabaseSession(event.platform.env, session);
+		const env = event.platform.env;
+		let auth: ReturnType<typeof createAuth> | undefined;
+		// Built only if a route asks, which none of these do.
+		Object.defineProperty(event.locals, 'auth', {
+			get: () => (auth ??= createAuth(env, event.request)),
+			configurable: true
+		});
+		event.locals.session = null;
+		event.locals.user = null;
+		event.locals.organisationRole = createCallerRoleResolver(() => Promise.resolve(null));
+		return resolve(event);
+	}
 
 	// Opened before anything reads, because everything downstream reads through `env.DB` and this is
 	// the only place that still holds the raw binding. Substituting here is what moves the entire

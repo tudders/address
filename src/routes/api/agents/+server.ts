@@ -1,4 +1,11 @@
-import { addressView, listingView, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
+import {
+	requireAgentPermission,
+	addressView,
+	listingView,
+	ownerOf,
+	respond,
+	unwrap
+} from '$lib/composition/agents-api';
 import {
 	envOf,
 	pageOf,
@@ -42,6 +49,7 @@ const birthBody = createValidator<{ name: string; purpose: string }>({
 export const POST: RequestHandler = ({ request, locals, platform }) =>
 	respond(async () => {
 		const owner = ownerOf(platform, locals);
+		await requireAgentPermission(locals, 'create');
 		const body = await readBody(request, birthBody);
 		const born = unwrap(
 			await owner.agents.birth({

@@ -108,3 +108,18 @@ describe('the rollup', () => {
 		);
 	});
 });
+
+describe('a rollup nobody reported to', () => {
+	it('is not born, wakes to nothing, and asking writes nothing', () => {
+		const fresh = memoryStorage();
+		const rollup = new RollupStore(fresh);
+		expect(rollup.wake()).toBe(false);
+		expect(fresh.db.prepare(`SELECT name FROM sqlite_master`).all()).toEqual([]);
+		expect(RollupStore.empty()).toEqual({ agents: [], totals: [] });
+	});
+
+	it('is born by its first migration, and wakes after', () => {
+		expect(store.isBorn()).toBe(true);
+		expect(store.wake()).toBe(true);
+	});
+});

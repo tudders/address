@@ -25,6 +25,8 @@ import {
 	type UsageView
 } from './application/usage-report';
 import type { LedgerScope } from './domain/agent';
+import type { AgentKey } from './domain/routing';
+import type { KeyCatalogue } from './ports/key-catalogue';
 import type { PromptScreen } from './ports/prompt-screen';
 
 export {
@@ -44,15 +46,19 @@ export type {
 	UsageView
 } from './application/usage-report';
 export type { OpenRouterConnections } from './adapters/openrouter/model-gateway';
+export type { AgentKey, KeyChoice } from './domain/routing';
+export type { KeyCatalogue, KeyOption } from './ports/key-catalogue';
 export type { PromptScreen } from './ports/prompt-screen';
 export { usageRules } from './application/usage-report';
 
 export interface ThinkingWiring {
-	/** The organisation's OpenRouter connections, supplied by composition from `integrations`. */
+	/** Runs a sealed OpenRouter connection, supplied by composition from `integrations`. */
 	readonly connections: OpenRouterConnections;
+	/** The organisation's keys, and sealing one for an agent; from `integrations`. */
+	readonly keys: KeyCatalogue;
 	/**
-	 * Outside production: an organisation with no key gets rehearsal answers (no model called) so
-	 * the whole flow can be run and seen. Never set in production.
+	 * Outside production: an agent with no key gets rehearsal answers (no model called) so the whole
+	 * flow can be run and seen. Never set in production.
 	 */
 	readonly rehearseWithoutKey: boolean;
 }
@@ -75,11 +81,11 @@ function screenFor(env: Env): PromptScreen {
 export function createThinking(env: Env, wiring: ThinkingWiring) {
 	const { ledger, settings, rollup } = createLedgers(env.THINKING_LEDGER, env.THINKING_ROLLUP);
 	const real = createOpenRouterGateway(wiring.connections);
-	const rehearsal = wiring.rehearseWithoutKey ? withRehearsal(real) : null;
-
 	const deps: ThinkingDependencies = {
 		catalogue: createOpenRouterCatalogue(),
-		gateway: rehearsal ?? real,
+		gateway: wiring.rehearseWithoutKey ? withRehearsal(real) : real,
+		keys: wiring.keys,
+		rehearsal: wiring.rehearseWithoutKey,
 		ledger,
 		settings,
 		rollup,
@@ -92,14 +98,27 @@ export function createThinking(env: Env, wiring: ThinkingWiring) {
 		/** Screen, route, reserve, call, record. Returns the reply or the reason there is none. */
 		think: (input: ThinkInput): Promise<Thought> => think(deps, input),
 		viewSettings: async (scope: LedgerScope): Promise<SettingsView & { rehearsal: boolean }> => {
-			const [view, rehearsing] = await Promise.all([
-				viewSettings(deps, scope),
-				rehearsal ? rehearsal.rehearsing(scope.organizationId) : false
-			]);
-			// While rehearsing, "connected" means the rehearsal stands in; say which it is.
-			return { ...view, keyConnected: view.keyConnected && !rehearsing, rehearsal: rehearsing };
+			const view = await viewSettings(deps, scope);
+			// Without a key of its own, an agent rehearses outside production; say which it is.
+			return { ...view, rehearsal: deps.rehearsal && !view.keyConnected };
 		},
 		changeSettings: (input: ChangeSettingsInput) => changeSettings(deps, input),
+		/**
+		 * A connection changed: `key` is its new seal, or null when it was revoked. Every agent named
+		 * here whose key is that connection takes the change; the rest change nothing. Returns how
+		 * many changed. Throws when a ledger could not be reached, so the caller can report it and
+		 * the owner can repeat the change.
+		 */
+		rekey: async (
+			scopes: readonly LedgerScope[],
+			connectionId: string,
+			key: AgentKey | null
+		): Promise<number> => {
+			const changed = await Promise.all(
+				scopes.map((scope) => deps.ledger.rekey(scope, connectionId, key))
+			);
+			return changed.filter(Boolean).length;
+		},
 		/** One agent's usage, from its own ledger. */
 		viewUsage: (scope: LedgerScope, days: number = usageRules.defaultDays): Promise<UsageView> =>
 			viewUsage(deps, scope, days),

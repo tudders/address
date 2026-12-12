@@ -61,6 +61,8 @@ function createDeps(...rows: readonly IntegrationConnection[]) {
 		credentials: {
 			store: vi.fn(),
 			resolve: vi.fn(),
+			seal: vi.fn(),
+			open: vi.fn(),
 			delete: vi.fn()
 		},
 		loadProvider: vi.fn()

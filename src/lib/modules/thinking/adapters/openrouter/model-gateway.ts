@@ -7,10 +7,11 @@ import type {
 	ModelGateway
 } from '../../ports/model-gateway';
 
-// Runs a model on the organisation's own OpenRouter key. The key never comes here: the owner
-// connected OpenRouter under Integrations, and the call runs through that connection's
-// `chat.converse` operation, where the credential is resolved just-in-time inside the integrations
-// executor. This adapter only knows the connection id and translates the operation's result.
+// Runs a model on the agent's own OpenRouter key. The plaintext key never comes here: the agent's
+// ledger handed over its key sealed, and the call runs that sealed connection's `chat.converse`
+// operation, where the credential is opened just-in-time inside the integrations executor. Nothing
+// is looked up, so a model call reads no D1 (agents stage 5). This adapter only passes the seal and
+// translates the operation's result.
 //
 // `chat.converse` turns on OpenRouter's usage accounting, so an answer carries what OpenRouter
 // charged; that becomes the recorded cost. When it is missing, `think` prices the tokens from the
@@ -18,12 +19,11 @@ import type {
 
 /** What this adapter needs from the integrations module, supplied in composition. */
 export interface OpenRouterConnections {
-	/** The id of the organisation's active OpenRouter connection, or null if it has none. */
-	find(organizationId: string): Promise<string | null>;
-	/** Runs `chat.converse` through the connection. Never throws: failures come back as results. */
+	/** Runs `chat.converse` through the sealed connection. Never throws: failures come back as results. */
 	converse(input: {
 		organizationId: string;
-		connectionId: string;
+		/** The agent's key as its ledger holds it. */
+		sealed: string;
 		model: string;
 		messages: readonly ThinkingMessage[];
 		maxTokens: number;
@@ -66,39 +66,22 @@ const failureKinds: Readonly<Record<string, GatewayFailureKind>> = {
 const perToken = (microPerMillion: number) => microPerMillion / 1e12;
 
 export function createOpenRouterGateway(connections: OpenRouterConnections): ModelGateway {
-	// One lookup per organisation per gateway: `connected` and `complete` in the same request share it.
-	const found = new Map<string, Promise<string | null>>();
-	const connectionOf = (organizationId: string) => {
-		let lookup = found.get(organizationId);
-		if (!lookup) {
-			lookup = connections.find(organizationId);
-			found.set(organizationId, lookup);
-			lookup.catch(() => found.delete(organizationId));
-		}
-		return lookup;
-	};
-
 	return {
 		host: 'openrouter',
 
-		async connected(organizationId) {
-			return (await connectionOf(organizationId)) !== null;
-		},
-
 		async complete(request): Promise<ModelAnswer | ModelFailure> {
-			const connectionId = await connectionOf(request.organizationId);
-			if (!connectionId) {
+			if (!request.key) {
 				return {
 					ok: false,
 					kind: 'no_key',
-					message: 'No OpenRouter key is connected.',
+					message: 'This agent has no OpenRouter key chosen.',
 					retryable: false
 				};
 			}
 
 			const result = await connections.converse({
 				organizationId: request.organizationId,
-				connectionId,
+				sealed: request.key.sealed,
 				model: request.model.id,
 				messages: request.messages,
 				maxTokens: request.maxOutputTokens,

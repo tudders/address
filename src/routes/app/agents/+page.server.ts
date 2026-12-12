@@ -1,3 +1,4 @@
+import { adminOnly, mayChangeAgents } from '$lib/composition/agents-api';
 import { createAgents } from '$lib/modules/agents/server';
 import { agentRules } from '$lib/modules/agents/client';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
@@ -19,6 +20,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 	// Unawaited: the list is a section and streams behind its own skeleton (ADR 0003). It is the
 	// newest page. The full list is paged through `/api/agents`.
 	return {
+		// Birthing spends the organisation's cap, so only an admin is offered it (agents stage 5).
+		canBirth: await mayChangeAgents(locals, 'create'),
 		agents: createAgents(platform.env)
 			.list(organisationOf(locals))
 			.then((page) => page.items)
@@ -48,6 +51,9 @@ export const actions: Actions = {
 
 		const parsed = birthForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
+		if (!(await mayChangeAgents(locals, 'create'))) {
+			return fail(403, { message: adminOnly, failed: true });
+		}
 
 		const { name, purpose } = parsed.value;
 		// Named fields only, trusted values last: nothing the form sends can name the owner.

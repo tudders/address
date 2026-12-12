@@ -11,4 +11,5 @@
 	agents={data.agents}
 	message={form?.message}
 	messageFailed={Boolean(form?.failed)}
+	canBirth={data.canBirth}
 />

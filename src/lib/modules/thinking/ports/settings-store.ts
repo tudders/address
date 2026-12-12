@@ -1,11 +1,13 @@
 import type { LedgerScope } from '../domain/agent';
-import type { StoredSettings, ThinkingSettings } from '../domain/routing';
+import type { AgentKey, StoredSettings, ThinkingSettings } from '../domain/routing';
 
 // "Something must keep each agent's routing overrides and budget." Read on every thought, so it must
 // be cheap to read; written rarely, by an owner.
 
 export interface SettingsChange {
 	readonly settings: ThinkingSettings;
+	/** The agent's new key, sealed; null removes it; absent keeps the one it has. */
+	readonly key?: AgentKey | null;
 	readonly actor: string;
 	readonly at: Date;
 }

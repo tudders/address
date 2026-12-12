@@ -1,4 +1,5 @@
 import { resolve } from '$app/paths';
+import { adminOnly, mayChangeAgents } from '$lib/composition/agents-api';
 import {
 	AgentNotFoundError,
 	agentEmailDomain,
@@ -32,13 +33,19 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	// (ADR 0003). The trail is the newest page; older receipts are paged through the API. The chat
 	// starts from the first page of the conversation and catches up through the API; the inbox starts
 	// from its newest page and searches through the API. The webhook secret is never in the page.
+	// Any member may talk to the agent and read it; its webhook and addresses are an admin's to
+	// manage (agents stage 5), so a member's page neither offers those controls nor reads the hook.
 	const emailDomain = agentEmailDomain(platform.env);
+	const canManage = await mayChangeAgents(locals, 'manage');
 	return {
 		agent: { agentId: profile.agentId, address: profile.address, name: profile.name },
+		canManage,
 		profile: Promise.resolve(profile),
 		messages: home.messages(),
 		inbox: home.inbox({ limit: 25 }),
-		hook: home.hookSecret().then((hook) => (hook ? { createdAt: hook.createdAt } : null)),
+		hook: canManage
+			? home.hookSecret().then((hook) => (hook ? { createdAt: hook.createdAt } : null))
+			: Promise.resolve(null),
 		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.agentId }), url.origin).href,
 		emailDomain,
 		addresses: home.addresses().then((page) => page.items),
@@ -116,6 +123,7 @@ export const actions: Actions = {
 		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
 		const organizationId = locals.session?.activeOrganizationId;
 		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
 
 		const rotated = await createAgents(platform.env).rotateHook({
 			agentId: params.agent,
@@ -132,6 +140,7 @@ export const actions: Actions = {
 		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
 		const organizationId = locals.session?.activeOrganizationId;
 		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
 
 		const parsed = issueForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message });
@@ -152,6 +161,7 @@ export const actions: Actions = {
 		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
 		const organizationId = locals.session?.activeOrganizationId;
 		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
 
 		const parsed = revokeForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message });

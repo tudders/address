@@ -1,6 +1,6 @@
 import type { LedgerScope } from '../../domain/agent';
 import { dayOf } from '../../domain/budget';
-import { defaultSettings, route, type StoredSettings } from '../../domain/routing';
+import { defaultSettings, route, type AgentKey, type StoredSettings } from '../../domain/routing';
 import type { AgentBudget, DailyTotal, UsageRecord } from '../../domain/usage';
 import type { SettingsStore } from '../../ports/settings-store';
 import type { Reservation, UsageLedger } from '../../ports/usage-ledger';
@@ -41,7 +41,21 @@ export function createInMemoryLedger(
 	newId: () => string = () => crypto.randomUUID()
 ): InMemoryLedger {
 	const owners = new Map<string, LedgerScope>();
-	const settings = new Map<string, { stored: StoredSettings; at: Date }>();
+	const settings = new Map<string, { stored: StoredSettings; sealed: string | null; at: Date }>();
+	const keyOf = (agentId: string): AgentKey | null => {
+		const kept = settings.get(agentId);
+		return kept?.stored.key && kept.sealed ? { ...kept.stored.key, sealed: kept.sealed } : null;
+	};
+	function save(agentId: string, stored: Omit<StoredSettings, 'version'>, key: AgentKey | null) {
+		const previous = settings.get(agentId)?.stored ?? defaultSettings;
+		const next: StoredSettings = {
+			...stored,
+			key: key ? { connectionId: key.connectionId, label: key.label } : null,
+			version: previous.version + 1
+		};
+		settings.set(agentId, { stored: next, sealed: key?.sealed ?? null, at: next.updatedAt! });
+		return next;
+	}
 	const held = new Map<string, Held>();
 	const records: UsageRecord[] = [];
 	// Which agent each record belongs to, and the day it is charged to (its reservation's day).
@@ -123,22 +137,44 @@ export function createInMemoryLedger(
 		},
 		async write(scope, change) {
 			claim(scope);
-			const previous = settings.get(scope.agent.id)?.stored ?? defaultSettings;
-			const stored: StoredSettings = {
-				...change.settings,
-				version: previous.version + 1,
-				updatedAt: change.at,
-				updatedBy: change.actor
-			};
-			settings.set(scope.agent.id, { stored, at: change.at });
+			const key = change.key === undefined ? keyOf(scope.agent.id) : change.key;
+			const stored = save(
+				scope.agent.id,
+				{
+					routes: change.settings.routes,
+					dailyBudgetMicroUsd: change.settings.dailyBudgetMicroUsd,
+					key: null,
+					updatedAt: change.at,
+					updatedBy: change.actor
+				},
+				key
+			);
 			touched.set(scope.agent.id, change.at);
 			return stored;
 		},
+		async rekey(scope, connectionId, key) {
+			const kept = settings.get(scope.agent.id);
+			if (!kept || kept.stored.key?.connectionId !== connectionId) return false;
+			claim(scope);
+			save(
+				scope.agent.id,
+				{ ...kept.stored, updatedAt: new Date(), updatedBy: 'platform:integrations' },
+				key
+			);
+			return true;
+		},
 		async reserve(request): Promise<Reservation> {
 			claim(request);
+			const current = settings.get(request.agent.id)?.stored ?? defaultSettings;
+			if (current.version !== request.settingsVersion) return { ok: false, stale: true };
+			const key = keyOf(request.agent.id);
 			const at = request.at.getTime();
 			const day = dayOf(request.at);
-			const decision = route({ ...request, spent: spent(request.agent.id, day, at) });
+			const decision = route({
+				...request,
+				keyConnected: key !== null || request.rehearsal,
+				spent: spent(request.agent.id, day, at)
+			});
 			touched.set(request.agent.id, request.at);
 			if (!decision.ok) {
 				push(
@@ -182,7 +218,8 @@ export function createInMemoryLedger(
 				id,
 				model: decision.model,
 				estimate: decision.estimate,
-				fallbacks: decision.fallbacks
+				fallbacks: decision.fallbacks,
+				key
 			};
 		},
 		async settle(scope, settlement) {

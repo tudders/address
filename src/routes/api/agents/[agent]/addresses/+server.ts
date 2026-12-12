@@ -1,4 +1,11 @@
-import { addressView, openOwned, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
+import {
+	requireAgentPermission,
+	addressView,
+	openOwned,
+	ownerOf,
+	respond,
+	unwrap
+} from '$lib/composition/agents-api';
 import {
 	envOf,
 	pageOf,
@@ -56,6 +63,7 @@ const issueBody = createValidator<{
 export const POST: RequestHandler = ({ params, request, locals, platform }) =>
 	respond(async () => {
 		const owner = ownerOf(platform, locals);
+		await requireAgentPermission(locals, 'manage');
 		const body = await readBody(request, issueBody);
 		const issued = unwrap(
 			await owner.agents.issueAddress({

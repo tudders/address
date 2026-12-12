@@ -7,6 +7,11 @@ export interface AgentRef {
 	readonly id: string;
 	/** The agent's name as it was when it last thought. Not unique; for people reading usage. */
 	readonly name: string;
+	/**
+	 * Where the agent's home lives, so its ledger is created beside it. Null (no jurisdiction) for
+	 * every agent today; see agents stage 4.
+	 */
+	readonly jurisdiction?: 'eu' | 'fedramp' | null;
 }
 
 /** Who a ledger call is for: the agent, and the organisation that owns it and pays. */

@@ -2,6 +2,7 @@ import type { LedgerScope } from '../domain/agent';
 import type { ModelProfile, TokenUsage } from '../domain/model';
 import type { MicroUsd } from '../domain/money';
 import type { Refusal } from '../domain/refusal';
+import type { AgentKey } from '../domain/routing';
 import type { TaskKind } from '../domain/task';
 import type { CostSource, DailyTotal, UsageRecord } from '../domain/usage';
 
@@ -14,7 +15,16 @@ export interface ReservationRequest extends LedgerScope {
 	readonly task: TaskKind;
 	readonly causeId: string | null;
 	readonly chain: readonly ModelProfile[];
-	readonly keyConnected: boolean;
+	/**
+	 * The settings version the chain and cap were read at. The ledger grants nothing against
+	 * settings older than its own: a budget or key saved since then applies to this call too.
+	 */
+	readonly settingsVersion: number;
+	/**
+	 * Outside production, an agent with no key rehearses (a fake model answers). Then the ledger
+	 * routes as if a key were there; it still returns `key: null`.
+	 */
+	readonly rehearsal: boolean;
 	/** The agent's daily cap, from its settings. */
 	readonly cap: MicroUsd;
 	readonly inputTokens: number;
@@ -29,9 +39,13 @@ export type Reservation =
 			readonly model: ModelProfile;
 			readonly estimate: MicroUsd;
 			readonly fallbacks: readonly ModelProfile[];
+			/** The agent's sealed key, for the gateway. Null only while rehearsing. */
+			readonly key: AgentKey | null;
 	  }
 	/** Refused. The refusal is already recorded as usage at no cost. */
-	| { readonly ok: false; readonly refusal: Refusal };
+	| { readonly ok: false; readonly stale?: false; readonly refusal: Refusal }
+	/** The settings changed since they were read. Nothing was held or recorded; read and route again. */
+	| { readonly ok: false; readonly stale: true };
 
 export interface Settlement {
 	readonly reservationId: string;
@@ -52,4 +66,10 @@ export interface UsageLedger {
 	totals(scope: LedgerScope, fromDay: string, toDay: string): Promise<readonly DailyTotal[]>;
 	/** The agent's most recent usage records, newest first. */
 	recent(scope: LedgerScope, limit: number): Promise<readonly UsageRecord[]>;
+	/**
+	 * A connection was reconnected (`key` is its new seal) or revoked (`key` is null). A ledger whose
+	 * key is that connection takes the change and raises its settings version; any other ledger, and
+	 * one never written, changes nothing. True when this ledger changed.
+	 */
+	rekey(scope: LedgerScope, connectionId: string, key: AgentKey | null): Promise<boolean>;
 }

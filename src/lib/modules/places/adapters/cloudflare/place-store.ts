@@ -270,9 +270,23 @@ function paginate<Row, Item>(
 export class PlaceStore {
 	constructor(private readonly storage: PlaceStorage) {}
 
-	/** Creates the schema. Safe to run on every construction. */
+	/** Creates the schema. Safe to run again. */
 	migrate(): void {
 		for (const statement of schema) this.storage.sql.exec(statement);
+	}
+
+	/**
+	 * Whether this place was ever opened. Reads only the schema, so asking writes nothing: a name
+	 * nobody opened stores nothing (`scale.md` rule 11).
+	 */
+	isBorn(): boolean {
+		return (
+			this.storage.sql
+				.exec<{ name: string }>(
+					`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'place' LIMIT 1`
+				)
+				.toArray().length > 0
+		);
 	}
 
 	async open(opening: PlaceOpening): Promise<PlaceReceipt> {

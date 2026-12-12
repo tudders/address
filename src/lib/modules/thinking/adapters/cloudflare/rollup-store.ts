@@ -94,6 +94,29 @@ export class RollupStore {
 		migrate(this.storage, migrations);
 	}
 
+	/** Whether any ledger ever reported here. Reads only the schema (`scale.md` rule 11). */
+	isBorn(): boolean {
+		return (
+			this.storage.sql
+				.exec<{ name: string }>(
+					`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta' LIMIT 1`
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/** Brings a rollup that exists up to date and says whether it exists. Never creates one. */
+	wake(): boolean {
+		if (!this.isBorn()) return false;
+		this.migrate();
+		return true;
+	}
+
+	/** What a rollup nobody reported to answers: nothing, with nothing stored. */
+	static empty(): RollupSnapshot {
+		return { agents: [], totals: [] };
+	}
+
 	/** A rollup belongs to one organisation, fixed by its first report. */
 	private claim(organizationId: string): void {
 		const sql = this.storage.sql;

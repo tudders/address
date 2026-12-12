@@ -23,8 +23,28 @@ export interface ThinkingSettings {
 	readonly dailyBudgetMicroUsd: MicroUsd;
 }
 
+/**
+ * The key an agent thinks on, as its owner sees it: one of the organisation's model connections,
+ * chosen for this agent (stage 5). Each agent chooses its own, as it chooses its models.
+ */
+export interface KeyChoice {
+	readonly connectionId: string;
+	/** What the owner called the connection, for showing it. */
+	readonly label: string;
+}
+
+/**
+ * The key as the agent's ledger holds it: the choice and the sealed connection. `sealed` is opaque
+ * here. It is still encrypted, and only the model gateway, in the Worker, can open it for one call.
+ */
+export interface AgentKey extends KeyChoice {
+	readonly sealed: string;
+}
+
 export interface StoredSettings extends ThinkingSettings {
-	/** Zero until the owner first saves. */
+	/** The key this agent thinks on, or null until its owner chooses one. */
+	readonly key: KeyChoice | null;
+	/** Zero until the owner first saves. Every change, including the key, raises it. */
 	readonly version: number;
 	readonly updatedAt: Date | null;
 	readonly updatedBy: string | null;
@@ -37,6 +57,7 @@ export type RoutingPolicy = Readonly<Record<string, readonly ModelId[]>>;
 export const defaultSettings: StoredSettings = {
 	routes: [],
 	dailyBudgetMicroUsd: defaultDailyBudget,
+	key: null,
 	version: 0,
 	updatedAt: null,
 	updatedBy: null

@@ -33,6 +33,12 @@ import type { ListAvailableOperationsInput } from './application/list-available-
 
 export { executeOperation, type ExecuteOperationInput } from './application/execute-operation';
 export {
+	executeSealed,
+	sealConnection,
+	type SealConnectionInput,
+	type SealedDependencies
+} from './application/sealed-connection';
+export {
 	listAvailableOperations,
 	type AvailableOperation,
 	type ListAvailableOperationsInput
@@ -94,7 +100,7 @@ export type {
 	IntegrationConnection,
 	IntegrationConnectionStatus
 } from './ports/connection-repository';
-export type { CredentialVault } from './ports/credential-vault';
+export type { CredentialVault, SealedCredential } from './ports/credential-vault';
 export type {
 	ExecutionRecorder,
 	ExecutionRecord,

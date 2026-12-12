@@ -72,7 +72,14 @@
 		}
 	}
 
+	// The server renders times in UTC; the reader's own clock takes over once the page is theirs
+	// (ADR 0002: no locale- or zone-dependent text in server HTML).
+	let mounted = $state(false);
+	const timeOf = (at: Date) =>
+		mounted ? at.toLocaleTimeString() : `${at.toISOString().slice(11, 16)} UTC`;
+
 	onMount(() => {
+		mounted = true;
 		if (seed.next) void catchUp();
 	});
 
@@ -125,9 +132,7 @@
 				</p>
 				<span class="text-xs text-muted-foreground">
 					<code>{message.author}</code> ·
-					<time datetime={message.createdAt.toISOString()}
-						>{message.createdAt.toLocaleTimeString()}</time
-					>
+					<time datetime={message.createdAt.toISOString()}>{timeOf(message.createdAt)}</time>
 					{#if mine}
 						· <span data-testid="chat-status">{message.status}</span>
 					{/if}

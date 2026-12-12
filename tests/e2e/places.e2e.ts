@@ -148,3 +148,11 @@ test('a form cannot name the owner: extra fields are refused, never applied', as
 		type: 'redirect'
 	});
 });
+
+test('a place nobody opened is not found, and stays that way', async ({ page }) => {
+	await signInFresh(page);
+	const slug = unique('never-opened');
+	expect((await page.request.get(`/api/places/${slug}`)).status()).toBe(404);
+	// Asking twice changes nothing: the first ask created nothing to find.
+	expect((await page.request.get(`/api/places/${slug}`)).status()).toBe(404);
+});

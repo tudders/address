@@ -1123,6 +1123,24 @@ export class AgentStore {
 	 * second delivery returns the first with `duplicate: true` and writes nothing. No model is called
 	 * and nothing is queued; the interpret seam finds new items by their arrival number.
 	 */
+	/**
+	 * The arrival this author already delivered under this id, if any: what `arrive` would return as
+	 * a duplicate. Lets mail stop before reading its body or storing its bytes (stage 5).
+	 */
+	arrivedAs(externalId: string, author: string): Arrived | null {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const existing = this.byExternalId(externalId, author);
+		if (!existing) return null;
+		const receipt = this.receiptRow(existing.receipt_id);
+		if (!receipt) throw new Error('A stored item has lost its receipt.');
+		return {
+			item: toItem(existing, profile.agent_id),
+			receipt: toReceipt(receipt),
+			duplicate: true
+		};
+	}
+
 	arrive(arrival: HomeArrival): Arrived | null {
 		const profile = this.profileRow();
 		if (!profile) return null;

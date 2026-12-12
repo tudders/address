@@ -4,6 +4,7 @@ import {
 	decodeWords,
 	localPartAt,
 	isSenderAuthenticated,
+	parseEmailHead,
 	parseAddressList,
 	parseEmail,
 	threadRootOf
@@ -148,6 +149,36 @@ describe('whether the sender is vouched for', () => {
 			])
 		);
 		expect(isSenderAuthenticated(misaligned)).toBe(false);
+	});
+
+	it('counts only a verdict Cloudflare wrote, by its authserv-id', () => {
+		const other = parseEmail(
+			raw([
+				'Authentication-Results: mail.attacker.test; dmarc=pass header.from=example.com',
+				'From: owner@example.com',
+				'',
+				'x'
+			])
+		);
+		expect(isSenderAuthenticated(other)).toBe(false);
+	});
+
+	it('is refused when the message names more than one sender', () => {
+		const pass = 'Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=example.com';
+		for (const from of [
+			['From: owner@example.com', 'From: attacker@evil.test'],
+			['From: owner@example.com, attacker@evil.test']
+		]) {
+			const email = parseEmail(raw([pass, ...from, '', 'x']));
+			expect(email.fromCount).toBe(2);
+			expect(isSenderAuthenticated(email)).toBe(false);
+		}
+	});
+
+	it('reads the same from the headers alone, without decoding the body', () => {
+		const head = parseEmailHead(plain);
+		expect(isSenderAuthenticated(head)).toBe(true);
+		expect(head).not.toHaveProperty('attachments');
 	});
 
 	it('is refused with no verdict at all', () => {

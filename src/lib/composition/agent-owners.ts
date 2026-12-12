@@ -6,13 +6,14 @@ import { createMemberAddresses, createMembershipReader } from '$lib/modules/auth
 import type { OwnerContacts } from '$lib/modules/agents/server';
 
 /**
- * The owners' verified addresses are the email addresses of the members of the agent's
- * organisation — the same people who can chat with it. Every sign-in here proves the address (an
- * emailed one-time code, or Google's verified email), so a member's address is a verified one.
- * Read from `auth`'s KV record, rewritten on every membership change, so inbound mail reads no
- * database (agents stage 4). Asked only for mail that already passed DMARC.
+ * The owners' verified addresses are the verified email addresses of the members of the agent's
+ * organisation — the same people who can chat with it. Asked one address at a time, from `auth`'s
+ * KV key for that address, so inbound mail reads no database once an address has been asked about
+ * (agents stage 5). Asked only for mail the receiving server vouched for.
  */
 export function organisationOwners(env: Pick<Env, 'AUTH_KV' | 'DB'>): OwnerContacts {
 	const addresses = createMemberAddresses(env.AUTH_KV, createMembershipReader(env.DB));
-	return { verifiedEmails: (organizationId) => addresses.addressesOf(organizationId) };
+	return {
+		isOwnerAddress: (organizationId, email) => addresses.isMember(organizationId, email)
+	};
 }

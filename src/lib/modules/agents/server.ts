@@ -79,7 +79,7 @@ export type { OwnerContacts } from './ports/arrivals';
 export type { TranscriptSegment } from './ports/voice';
 
 /** Nobody may instruct by email unless told who the owners are: without this, all mail is content. */
-const noOwners: OwnerContacts = { verifiedEmails: async () => [] };
+const noOwners: OwnerContacts = { isOwnerAddress: async () => false };
 
 /** The configured agent mail domain, or null when email is switched off. */
 export function agentEmailDomain(env: Env): string | null {

@@ -9,6 +9,7 @@ import {
 	type IssuedAddress
 } from '$lib/modules/agents/server';
 import type { AgentListing } from '$lib/modules/agents/client';
+import { roleHasPermission } from '$lib/modules/auth/server';
 
 import { apiError, ApiRefusal, envOf, respondWith } from './json-api';
 
@@ -39,6 +40,31 @@ export function ownerOf(platform: App.Platform | undefined, locals: App.Locals):
 		throw new ApiRefusal(403, 'no_organisation', 'Choose an organisation before managing agents.');
 	}
 	return { agents: createAgents(env), organizationId, userId: locals.user.id };
+}
+
+/**
+ * What changing an agent takes (agents stage 5). Any member may talk to an agent and read it;
+ * birthing (`create`), amending (`update`), and its secret and addresses (`manage`) take an admin.
+ */
+export type AgentAction = 'create' | 'update' | 'manage';
+
+export const adminOnly = 'Only an organisation admin can do that.';
+
+/**
+ * Whether the signed-in member may do `action` to the organisation's agents. The role is the
+ * session's cached one, else one indexed membership row, and is asked only by these actions.
+ */
+export async function mayChangeAgents(locals: App.Locals, action: AgentAction): Promise<boolean> {
+	const role = await locals.organisationRole();
+	return Boolean(role && roleHasPermission(role, { agent: [action] }));
+}
+
+/** Refuses with 403 `forbidden` unless the member may do `action`. */
+export async function requireAgentPermission(
+	locals: App.Locals,
+	action: AgentAction
+): Promise<void> {
+	if (!(await mayChangeAgents(locals, action))) throw new ApiRefusal(403, 'forbidden', adminOnly);
 }
 
 /**

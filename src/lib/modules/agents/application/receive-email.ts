@@ -2,6 +2,7 @@ import {
 	isSenderAuthenticated,
 	localPartAt,
 	parseEmail,
+	parseEmailHead,
 	threadRootOf,
 	type EmailAddress
 } from '../domain/email';
@@ -78,22 +79,31 @@ export async function receiveEmail(
 		};
 	}
 
-	const email = parseEmail(input.raw);
-	const sender = email.from?.email ?? normaliseEmail(input.from) ?? input.from;
-	// The home says whether the address still takes mail from this sender, and who owns it. No
-	// directory read: a home that was never born answers null, like an address it never issued.
-	const admission = await deps.homes.admission(route.agentId, route.addressId);
+	// The headers first: they say who it is from, whether the receiving server vouched for that, and
+	// which message it is. A refused or repeated message goes no further: its body is never decoded
+	// and nothing of it is stored (agents stage 5).
+	const head = parseEmailHead(input.raw);
+	const sender = head.from?.email ?? normaliseEmail(input.from) ?? input.from;
+	const authenticated = isSenderAuthenticated(head);
+	const contentHash = await contentHashOf(input.raw);
+	// The home says whether the address still takes mail from this sender, who owns it, and whether
+	// this message already arrived. One call; no directory read: a home that was never born answers
+	// null, like an address it never issued.
+	const admission = await deps.homes.admission(route.agentId, route.addressId, {
+		author: personKey(sender),
+		externalId: head.messageId ?? contentHash
+	});
 	if (!admission) return unknown;
 	const issued = admission.address;
-	const admitted = admits(issued, sender, deps.now());
+	const admitted = admits(issued, sender, deps.now(), authenticated);
 	if (!admitted.ok) {
 		return { ok: false, reason: admitted.reason, message: refusals[admitted.reason] };
 	}
+	if (admission.earlier) return { ok: true, value: admission.earlier };
 	const agentId = route.agentId;
-	const authenticated = isSenderAuthenticated(email);
 
-	const contentHash = await contentHashOf(input.raw);
-	const [rawKey, attachments, ownerAddresses] = await Promise.all([
+	const email = parseEmail(input.raw);
+	const [rawKey, attachments, isOwner] = await Promise.all([
 		deps.attachments.put(agentId, input.raw, 'message/rfc822'),
 		Promise.all(
 			email.attachments.map(async (file): Promise<Attachment> => ({
@@ -103,9 +113,9 @@ export async function receiveEmail(
 				size: file.bytes.byteLength
 			}))
 		),
-		// Only mail whose sender's domain passed DMARC can be an instruction, so only it costs a look
-		// at who the owners are.
-		authenticated ? deps.owners.verifiedEmails(admission.organizationId) : []
+		// Only mail the receiving server vouched for can be an instruction, so only it costs a look
+		// at whether its sender is an owner.
+		authenticated ? deps.owners.isOwnerAddress(admission.organizationId, sender) : false
 	]);
 
 	const ownAddress = (address: EmailAddress) =>
@@ -143,7 +153,7 @@ export async function receiveEmail(
 				kind: 'email',
 				from: sender,
 				authenticated,
-				ownerAddresses
+				ownerAddresses: isOwner ? [sender] : []
 			}),
 			subject: email.subject,
 			body,

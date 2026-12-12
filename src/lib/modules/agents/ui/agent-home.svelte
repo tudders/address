@@ -35,7 +35,8 @@
 		hookUrl,
 		emailDomain,
 		addresses,
-		trail
+		trail,
+		canManage = true
 	}: {
 		/** Who the agent is, from its home; read before the page renders (it is the ownership check). */
 		agent: Pick<AgentProfile, 'agentId' | 'address' | 'name'>;
@@ -52,6 +53,8 @@
 		/** The newest page of the mail addresses the agent has issued. */
 		addresses: Promise<readonly IssuedAddress[]>;
 		trail: Promise<readonly Receipt[]>;
+		/** Whether this member may manage the agent's addresses and webhook (an admin, stage 5). */
+		canManage?: boolean;
 	} = $props();
 </script>
 
@@ -161,6 +164,7 @@
 						{emailDomain}
 						addresses={issued}
 						hook={current}
+						{canManage}
 					/>
 				{:catch}
 					<p role="alert" class="text-sm text-destructive">The addresses could not be read.</p>

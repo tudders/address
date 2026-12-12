@@ -18,7 +18,13 @@
 
 	/** What the page needs of the settings view; the server's `SettingsView` satisfies it. */
 	interface SettingsSection {
-		readonly settings: { readonly version: number; readonly dailyBudgetMicroUsd: number };
+		readonly settings: {
+			readonly version: number;
+			readonly dailyBudgetMicroUsd: number;
+			readonly key: { readonly connectionId: string; readonly label: string } | null;
+		};
+		/** The organisation's keys this agent can think on. */
+		readonly keys: readonly { readonly connectionId: string; readonly label: string }[];
 		readonly routes: readonly {
 			readonly task: TaskKind;
 			readonly label: string;
@@ -54,6 +60,11 @@
 	const nameOf = (models: readonly ModelProfile[], id: ModelId) =>
 		models.find((model) => model.id === id)?.name ?? id;
 
+	// With no key chosen yet and exactly one to choose, offer that one.
+	const suggested = (current: SettingsSection) =>
+		current.settings.key?.connectionId ??
+		(current.keys.length === 1 ? current.keys[0].connectionId : '');
+
 	// Keep the chosen values after a save: the page re-renders from the stored settings anyway.
 	const keepValues: SubmitFunction =
 		() =>
@@ -85,28 +96,58 @@
 					<div class="space-y-1">
 						<CardTitle class="text-base">Model key</CardTitle>
 						<CardDescription>
-							Agents think on your own key, so you pay your model host directly. Nothing is spent
-							without it.
+							Each agent thinks on a key you choose for it, so you pay your model host directly.
+							Nothing is spent without one.
 						</CardDescription>
 					</div>
 				</div>
 			</CardHeader>
 			<CardContent>
 				<p data-testid="key-status" class="text-sm">
-					{#if current.keyConnected}
-						<span class="font-medium">Connected.</span> Calls run on your OpenRouter key.
+					{#if current.settings.key}
+						<span class="font-medium">{current.settings.key.label}.</span> Calls run on this OpenRouter
+						key.
 					{:else if current.rehearsal}
-						<span class="font-medium">Rehearsal.</span> No key is connected, so answers are simulated
-						and no model is called. Costs shown are what the same tokens would cost.
+						<span class="font-medium">Rehearsal.</span> No key chosen, so answers are simulated and no
+						model is called. Costs shown are what the same tokens would cost.
 					{:else}
-						<span class="font-medium">No key connected.</span> Agents can't think until you connect OpenRouter.
+						<span class="font-medium">No key chosen.</span> This agent can't think until you choose one.
 					{/if}
-					{#if !current.keyConnected}
+					{#if current.keys.length === 0}
 						<a href={resolve('/app/integrations')} class="ml-1 underline underline-offset-4">
 							Connect a key
 						</a>
 					{/if}
 				</p>
+				{#if canChange && current.keys.length > 0}
+					{#key current.settings.version}
+						<SubmitForm
+							action="?/chooseKey"
+							submit={keepValues}
+							class="mt-4 flex flex-wrap items-end gap-3"
+						>
+							<div class="grid gap-1.5">
+								<Label for="agent-key">Key for this agent</Label>
+								<select
+									id="agent-key"
+									name="connectionId"
+									class="h-9 min-w-56 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs"
+								>
+									<option value="" selected={suggested(current) === ''}>No key</option>
+									{#each current.keys as key (key.connectionId)}
+										<option
+											value={key.connectionId}
+											selected={suggested(current) === key.connectionId}
+										>
+											{key.label}
+										</option>
+									{/each}
+								</select>
+							</div>
+							<SubmitButton variant="outline">Use this key</SubmitButton>
+						</SubmitForm>
+					{/key}
+				{/if}
 			</CardContent>
 		</Card>
 

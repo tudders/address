@@ -1,9 +1,11 @@
 import type { ModelId, ModelProfile, ThinkingMessage, TokenUsage } from '../domain/model';
 import type { MicroUsd } from '../domain/money';
+import type { AgentKey } from '../domain/routing';
 import type { TaskKind } from '../domain/task';
 
-// "Something must be able to run a model on the owner's key." The gateway knows how to reach a host
-// and whose key to use; it knows nothing about budgets or routing.
+// "Something must be able to run a model on the agent's key." The gateway knows how to reach a host
+// and how to open the sealed key the ledger handed over; it knows nothing about budgets or routing,
+// and it reads nothing to find a key (stage 5: a model call reads no D1).
 
 export interface ModelRequest {
 	readonly organizationId: string;
@@ -14,6 +16,8 @@ export interface ModelRequest {
 		readonly causeId: string | null;
 	};
 	readonly model: ModelProfile;
+	/** The agent's sealed key, from its reservation. Null only while rehearsing without one. */
+	readonly key: AgentKey | null;
 	readonly messages: readonly ThinkingMessage[];
 	readonly maxOutputTokens: number;
 	/** Correlates the host call with the usage record, e.g. in the host's own logs. */
@@ -56,7 +60,5 @@ export interface ModelFailure {
 export interface ModelGateway {
 	/** The host whose models this gateway runs, matching `ModelProfile.host`. */
 	readonly host: string;
-	/** Whether the organisation has a key this gateway can use. A cheap read; no model is called. */
-	connected(organizationId: string): Promise<boolean>;
 	complete(request: ModelRequest): Promise<ModelAnswer | ModelFailure>;
 }

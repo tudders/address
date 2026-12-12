@@ -109,6 +109,22 @@ export function createMembershipReader(d1: D1Database | D1DatabaseSession): Memb
 			}));
 		},
 
+		async isVerifiedMember(organisationId: string, email: string): Promise<boolean> {
+			const rows = await db
+				.select({ id: base_auth_member.id })
+				.from(base_auth_user)
+				.innerJoin(base_auth_member, eq(base_auth_member.userId, base_auth_user.id))
+				.where(
+					and(
+						eq(base_auth_user.email, email.trim().toLowerCase()),
+						eq(base_auth_user.emailVerified, true),
+						eq(base_auth_member.organizationId, organisationId)
+					)
+				)
+				.limit(1);
+			return rows.length > 0;
+		},
+
 		async roleOf(organisationId: string, userId: string): Promise<OrganisationRole | null> {
 			const rows = await db
 				.select({ role: base_auth_member.role })

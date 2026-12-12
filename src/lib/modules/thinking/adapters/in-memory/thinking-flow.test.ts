@@ -75,7 +75,16 @@ function deps(
 } {
 	return {
 		catalogue,
-		gateway: createFakeGateway({ host: 'test', connected: () => connected, script }),
+		gateway: createFakeGateway({ host: 'test', script }),
+		keys: {
+			list: async () => [{ connectionId: 'conn-1', label: 'Personal' }],
+			seal: async (_organizationId, connectionId) =>
+				connectionId === 'conn-1'
+					? { connectionId, label: 'Personal', sealed: `sealed:${connectionId}` }
+					: null
+		},
+		// "Connected" in these tests means routing as if keyed: the fake gateway answers either way.
+		rehearsal: connected,
 		ledger,
 		settings: ledger,
 		rollup: ledger.rollup,
@@ -364,13 +373,95 @@ describe('untrusted content', () => {
 	});
 });
 
+describe('a budget or key saved while a thought is under way', () => {
+	it('applies to that thought: a zero budget saved before it reserves means no model call', async () => {
+		const world = deps();
+		let saved = false;
+		const settings = {
+			...ledger,
+			read: async (scope: LedgerScope) => {
+				const read = await ledger.read(scope);
+				// The owner saves a zero budget between this read and the reservation.
+				if (!saved) {
+					saved = true;
+					await ledger.write(scope, {
+						settings: { routes: [], dailyBudgetMicroUsd: 0 },
+						actor: 'user:alice',
+						at: now
+					});
+				}
+				return read;
+			}
+		};
+		const thought = await think({ ...world, settings }, ask('Find me an allotment forum'));
+		expect(thought).toMatchObject({ ok: false, refusal: { code: 'budget_used' } });
+		expect(world.gateway.requests).toHaveLength(0);
+	});
+});
+
+describe("an agent's key", () => {
+	it('is sealed once when its owner chooses it, and handed to the gateway with no lookup', async () => {
+		const world = { ...deps(), rehearsal: false };
+		const stored = await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { routes: [], dailyBudgetMicroUsd: 1_000_000 },
+			connectionId: 'conn-1'
+		});
+		expect(stored.key).toEqual({ connectionId: 'conn-1', label: 'Personal' });
+
+		const thought = await think(world, ask('Hello'));
+		expect(thought.ok).toBe(true);
+		expect(world.gateway.requests[0].key).toEqual({
+			connectionId: 'conn-1',
+			label: 'Personal',
+			sealed: 'sealed:conn-1'
+		});
+	});
+
+	it('cannot be one the organisation does not have', async () => {
+		await expect(
+			changeSettings(deps(), {
+				scope: scout,
+				actor: 'user:alice',
+				settings: { routes: [], dailyBudgetMicroUsd: 1_000_000 },
+				connectionId: 'conn-gone'
+			})
+		).rejects.toBeInstanceOf(InvalidSettingsError);
+	});
+
+	it('is refused no_key in production when the agent has none', async () => {
+		const world = { ...deps(), rehearsal: false };
+		const thought = await think(world, ask('Hello'));
+		expect(thought).toMatchObject({ ok: false, refusal: { code: 'no_key' } });
+		expect(world.gateway.requests).toHaveLength(0);
+	});
+
+	it('is dropped when its connection is revoked, and the agent is refused after', async () => {
+		const world = { ...deps(), rehearsal: false };
+		const settings = { routes: [], dailyBudgetMicroUsd: 1_000_000 };
+		await changeSettings(world, {
+			scope: scout,
+			actor: 'user:a',
+			settings,
+			connectionId: 'conn-1'
+		});
+		await changeSettings(world, { scope: atlas, actor: 'user:a', settings });
+
+		expect(await ledger.rekey(scout, 'conn-1', null)).toBe(true);
+		expect(await ledger.rekey(atlas, 'conn-1', null)).toBe(false);
+		expect(await think(world, ask('Hello'))).toMatchObject({ refusal: { code: 'no_key' } });
+	});
+});
+
 describe('settings', () => {
 	it('shows every task with the models the agent will actually use, from the defaults', async () => {
 		const world = deps();
 		const view = await viewSettings(world, scout);
 		expect(view).toMatchObject({
 			agent: 'a-scout',
-			keyConnected: true,
+			keyConnected: false,
+			keys: [{ connectionId: 'conn-1', label: 'Personal' }],
 			settings: { version: 0, dailyBudgetMicroUsd: 1_000_000 }
 		});
 		expect(view.routes.find((r) => r.task === 'reply')).toMatchObject({

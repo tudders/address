@@ -1,4 +1,10 @@
-import { openOwned, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
+import {
+	openOwned,
+	ownerOf,
+	requireAgentPermission,
+	respond,
+	unwrap
+} from '$lib/composition/agents-api';
 import { readBody } from '$lib/composition/json-api';
 import { createValidator } from '$lib/shared/validation';
 import { resolve } from '$app/paths';
@@ -14,7 +20,9 @@ function hookUrl(url: URL, agentId: string): string {
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = openOwned(ownerOf(platform, locals), params.agent);
+		const owner = ownerOf(platform, locals);
+		await requireAgentPermission(locals, 'manage');
+		const home = openOwned(owner, params.agent);
 		const hook = await home.hookSecret();
 		return json({
 			url: hookUrl(url, home.agentId),
@@ -35,6 +43,7 @@ const rotateBody = createValidator<Record<string, never>>({
 export const POST: RequestHandler = ({ params, request, url, locals, platform }) =>
 	respond(async () => {
 		const owner = ownerOf(platform, locals);
+		await requireAgentPermission(locals, 'manage');
 		await readBody(request, rotateBody);
 		const rotated = unwrap(
 			await owner.agents.rotateHook({

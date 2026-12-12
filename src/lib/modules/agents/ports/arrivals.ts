@@ -19,9 +19,10 @@ export interface HookVerifier {
 /** Who owns an agent, as far as instructing it goes. */
 export interface OwnerContacts {
 	/**
-	 * The verified email addresses of the agent's owners: the members of its organisation. Mail from
-	 * any other address is content, never instructions. Asked only for mail whose sender's domain
-	 * already passed DMARC, so spam never costs a lookup.
+	 * Whether `email` is the verified address of one of the agent's owners: a member of its
+	 * organisation. Mail from any other address is content, never instructions. Asked only for mail
+	 * the receiving server vouched for, so spam never costs a lookup; one address at a time, so it
+	 * never reads a roster (agents stage 5).
 	 */
-	verifiedEmails(organizationId: string): Promise<readonly string[]>;
+	isOwnerAddress(organizationId: string, email: string): Promise<boolean>;
 }

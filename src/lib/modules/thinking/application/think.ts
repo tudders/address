@@ -73,6 +73,11 @@ function stopsTheChain(failure: ModelFailure): Refusal['code'] | null {
 
 const unscreened = (model: string): Screening => ({ verdict: 'unknown', model });
 
+export const thinkRules = {
+	/** How many times a thought re-reads settings that changed under it before refusing. */
+	settingsRereads: 2
+} as const;
+
 async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promise<ScreenedPart[]> {
 	const chosen = input.messages
 		.map((part, index) => ({ part, index }))
@@ -117,22 +122,20 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		screening
 	});
 
-	let settings;
+	// The settings and the chain routed from them. Read again when the ledger says they changed
+	// since: a budget lowered or a key changed between reading and reserving must apply.
+	const readSettings = async () => {
+		const settings = await deps.settings.read(scope);
+		const chain = chainFor(deps.catalogue.recommended(), settings, input.task)
+			.map((id) => deps.catalogue.find(id))
+			.filter((model): model is ModelProfile => model?.host === deps.gateway.host);
+		return { settings, chain };
+	};
+	let routed;
 	try {
-		settings = await deps.settings.read(scope);
+		routed = await readSettings();
 	} catch {
 		return refuse('ledger_unavailable');
-	}
-
-	const chain = chainFor(deps.catalogue.recommended(), settings, input.task)
-		.map((id) => deps.catalogue.find(id))
-		.filter((model): model is ModelProfile => model?.host === deps.gateway.host);
-
-	let keyConnected: boolean;
-	try {
-		keyConnected = await deps.gateway.connected(input.organizationId);
-	} catch {
-		return refuse('models_failed');
 	}
 
 	screening = await screenParts(deps, input);
@@ -146,8 +149,9 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	const maxOutputTokens = profileOf(input.task).maxOutputTokens;
 	const causeId = input.causeId ?? null;
 
-	let candidates: readonly ModelProfile[] = chain;
+	let candidates: readonly ModelProfile[] = routed.chain;
 	let attempts = 0;
+	let rereads = 0;
 	for (;;) {
 		let reservation;
 		try {
@@ -156,14 +160,27 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 				task: input.task,
 				causeId,
 				chain: candidates,
-				keyConnected,
-				cap: settings.dailyBudgetMicroUsd,
+				settingsVersion: routed.settings.version,
+				rehearsal: deps.rehearsal,
+				cap: routed.settings.dailyBudgetMicroUsd,
 				inputTokens,
 				maxOutputTokens,
 				at: deps.now()
 			});
 		} catch {
 			return refuse('ledger_unavailable', attempts);
+		}
+		if (!reservation.ok && reservation.stale) {
+			// Two saves landing between a read and a reserve, twice over, is an owner editing in a
+			// loop; refusing then is safer than chasing them.
+			if (++rereads > thinkRules.settingsRereads) return refuse('ledger_unavailable', attempts);
+			try {
+				routed = await readSettings();
+			} catch {
+				return refuse('ledger_unavailable', attempts);
+			}
+			candidates = routed.chain;
+			continue;
 		}
 		if (!reservation.ok) return { ok: false, refusal: reservation.refusal, attempts, screening };
 
@@ -174,6 +191,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			organizationId: input.organizationId,
 			trace: { agent: input.agent.id, task: input.task, causeId },
 			model,
+			key: reservation.key,
 			messages,
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),
 			requestId: reservation.id,

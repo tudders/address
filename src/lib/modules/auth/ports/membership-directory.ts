@@ -37,6 +37,11 @@ export interface MembershipReader {
 	listPendingInvitations(organisationId: string): Promise<readonly OrganisationInvitation[]>;
 	/** The role a user holds in an organisation, or null when they are not a member of it. */
 	roleOf(organisationId: string, userId: string): Promise<OrganisationRole | null>;
+	/**
+	 * Whether `email` (lower-cased) is the verified address of a member of the organisation. One
+	 * user row by its unique email, one member row by user. For agent mail (agents stage 5).
+	 */
+	isVerifiedMember(organisationId: string, email: string): Promise<boolean>;
 }
 
 /**

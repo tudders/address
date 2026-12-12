@@ -253,8 +253,13 @@ export function previewOf(body: string): string {
  */
 export function mentionsIn(text: string): string[] {
 	const found = new Set<string>();
-	for (const match of text.matchAll(/\b(agent|place):([a-z][a-z0-9-]{1,63})\b/g)) {
-		found.add(`${match[1]}:${match[2]}`);
+	// An agent is its id (ADR 0007): 26 base32 characters, starting with a digit, so it needs its
+	// own pattern. A place is still a slug until it gets an id of its own.
+	for (const match of text.matchAll(/\bagent:([0-9a-hjkmnp-tv-z]{26})\b/g)) {
+		found.add(`agent:${match[1]}`);
+	}
+	for (const match of text.matchAll(/\bplace:([a-z][a-z0-9-]{1,63})\b/g)) {
+		found.add(`place:${match[1]}`);
 	}
 	for (const match of text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)) {
 		const email = normaliseEmail(match[0]);

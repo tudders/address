@@ -1,3 +1,4 @@
+import { rekeyAgents } from '$lib/composition/thinking';
 import { callbackUrl, createIntegrations } from '$lib/modules/integrations/server';
 import { integrationManifests } from '$lib/modules/integrations/client';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
@@ -15,6 +16,22 @@ function organisationOf(locals: App.Locals): string {
 	const organizationId = locals.session?.activeOrganizationId;
 	if (!organizationId) error(500, 'No active organisation for this session.');
 	return organizationId;
+}
+
+/** Tells the organisation's agents a key changed. False when one could not be reached. */
+async function tellAgents(
+	env: Env,
+	organizationId: string,
+	connectionId: string,
+	change: 'reconnected' | 'revoked'
+): Promise<boolean> {
+	try {
+		await rekeyAgents(env, organizationId, connectionId, change);
+		return true;
+	} catch (cause) {
+		console.error('integrations: could not tell agents about a key change', cause);
+		return false;
+	}
 }
 
 export const load: PageServerLoad = async ({ locals, platform, url }) => {
@@ -139,13 +156,22 @@ export const actions: Actions = {
 		const parsed = connectionForm.parse(form);
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
 
+		const organizationId = organisationOf(locals);
 		const result = await createIntegrations(platform.env).reconnect({
-			organizationId: organisationOf(locals),
+			organizationId,
 			connectionId: parsed.value.connectionId,
 			credentials: credentialsFrom(form)
 		});
 		if (!result.ok) return fail(400, { message: result.error.message, failed: true });
 
+		// Agents thinking on this key hold it sealed; give them the new one.
+		const told = await tellAgents(platform.env, organizationId, result.value.id, 'reconnected');
+		if (!told) {
+			return fail(502, {
+				message: `Reconnected ${result.value.displayName}, but some agents still hold the old key. Reconnect again to finish.`,
+				failed: true
+			});
+		}
 		return { message: `Reconnected ${result.value.displayName}.` };
 	},
 
@@ -176,12 +202,21 @@ export const actions: Actions = {
 		const parsed = connectionForm.parse(formDataToObject(await request.formData()));
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
 
+		const organizationId = organisationOf(locals);
 		const result = await createIntegrations(platform.env).revoke({
-			organizationId: organisationOf(locals),
+			organizationId,
 			connectionId: parsed.value.connectionId
 		});
 		if (!result.ok) return fail(400, { message: result.error.message, failed: true });
 
+		// Agents thinking on this key hold it sealed; until each drops it, it could still be spent.
+		const told = await tellAgents(platform.env, organizationId, result.value.id, 'revoked');
+		if (!told) {
+			return fail(502, {
+				message: `Revoked ${result.value.displayName}, but some agents could not be told and may still use it. Revoke again to finish.`,
+				failed: true
+			});
+		}
 		return { message: `Revoked ${result.value.displayName}.` };
 	}
 };

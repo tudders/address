@@ -16,17 +16,27 @@ export interface EmailAttachment {
 	readonly bytes: Uint8Array;
 }
 
-export interface ParsedEmail {
+/** What the headers alone say: enough to decide whether to read the rest (agents stage 5). */
+export interface EmailHead {
 	/** Every header, unfolded and decoded, in order. */
 	readonly headers: readonly (readonly [name: string, value: string])[];
 	readonly messageId: string | null;
 	readonly inReplyTo: string | null;
 	readonly references: readonly string[];
+	/** The first address in the first `From` header. */
 	readonly from: EmailAddress | null;
+	/**
+	 * How many addresses every `From` header names, together. Anything but one makes the sender
+	 * ambiguous: such mail is never treated as vouched for, whichever address a reader picks.
+	 */
+	readonly fromCount: number;
 	readonly to: readonly EmailAddress[];
 	readonly cc: readonly EmailAddress[];
 	readonly subject: string | null;
 	readonly date: Date | null;
+}
+
+export interface ParsedEmail extends EmailHead {
 	/** The text/plain body, or the text of the HTML body when there is no plain one. */
 	readonly text: string;
 	readonly attachments: readonly EmailAttachment[];
@@ -261,18 +271,16 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function parseEmail(raw: Uint8Array): ParsedEmail {
-	const { head, body } = splitHead(binaryString(raw));
-	const rawHeaders = parseHeaderBlock(head);
-	const collected: Collected = { plain: [], html: [], attachments: [] };
-	collectPart(rawHeaders, body, collected, 0);
-
+function headOf(rawHeaders: [string, string][]): EmailHead {
 	// Header values are read as bytes; an unencoded UTF-8 subject is decoded as UTF-8 here.
 	const headers = rawHeaders.map(
 		([name, value]) => [name, decodeWords(decodeCharset(bytesOf(value), 'utf-8'))] as const
 	);
 	const date = header(headers, 'date');
 	const parsedDate = date ? new Date(date) : null;
+	const fromCount = headers
+		.filter(([name]) => name === 'from')
+		.reduce((count, [, value]) => count + parseAddressList(value).length, 0);
 
 	return {
 		headers,
@@ -280,10 +288,27 @@ export function parseEmail(raw: Uint8Array): ParsedEmail {
 		inReplyTo: messageIds(header(headers, 'in-reply-to'))[0] ?? null,
 		references: messageIds(header(headers, 'references')),
 		from: parseAddressList(header(headers, 'from'))[0] ?? null,
+		fromCount,
 		to: parseAddressList(header(headers, 'to')),
 		cc: parseAddressList(header(headers, 'cc')),
 		subject: header(headers, 'subject'),
-		date: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null,
+		date: parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : null
+	};
+}
+
+/** The headers only: no body is decoded and no attachment is read. */
+export function parseEmailHead(raw: Uint8Array): EmailHead {
+	return headOf(parseHeaderBlock(splitHead(binaryString(raw)).head));
+}
+
+export function parseEmail(raw: Uint8Array): ParsedEmail {
+	const { head, body } = splitHead(binaryString(raw));
+	const rawHeaders = parseHeaderBlock(head);
+	const collected: Collected = { plain: [], html: [], attachments: [] };
+	collectPart(rawHeaders, body, collected, 0);
+
+	return {
+		...headOf(rawHeaders),
 		text: (collected.plain.length > 0 ? collected.plain : collected.html)
 			.join('\n\n')
 			.replace(/\r\n/g, '\n')
@@ -302,14 +327,25 @@ export function threadRootOf(email: ParsedEmail): string | null {
 }
 
 /**
- * Whether the receiving server vouched for the From address. Only the topmost
- * `Authentication-Results` header counts: the receiving server prepends its own, and any below it
- * came with the message and may be forged. It must say `dmarc=pass`, aligned to the From domain
- * when it names one.
+ * The authserv-id Cloudflare Email Routing puts on its own `Authentication-Results`. A header naming
+ * any other server was not written by the server that received this mail.
  */
-export function isSenderAuthenticated(email: ParsedEmail): boolean {
+export const cloudflareAuthServId = 'mx.cloudflare.net';
+
+/**
+ * Whether the receiving server vouched for the From address. Only the topmost
+ * `Authentication-Results` header counts, and only when Cloudflare wrote it (its authserv-id): the
+ * receiving server prepends its own, and any below it, or naming another server, came with the
+ * message and may be forged. It must say `dmarc=pass`, aligned to the From domain when it names one.
+ * A message with no single sender (two `From` headers, or two addresses in one) is never vouched
+ * for, whichever address a reader would pick.
+ */
+export function isSenderAuthenticated(email: EmailHead): boolean {
+	if (email.fromCount !== 1 || !email.from) return false;
 	const results = email.headers.find(([name]) => name === 'authentication-results')?.[1];
-	if (!results || !email.from) return false;
+	if (!results) return false;
+	const servId = results.split(';')[0].trim().split(/\s+/)[0].toLowerCase();
+	if (servId !== cloudflareAuthServId) return false;
 	const dmarc = /\bdmarc=pass\b[^;]*/i.exec(results);
 	if (!dmarc) return false;
 	const aligned = /header\.from=([^\s;]+)/i.exec(dmarc[0]);

@@ -112,7 +112,9 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 	const body = await settings.json();
 	expect(body).toMatchObject({
 		agent: agentId,
-		settings: { version: 0, dailyBudgetMicroUsd: 1_000_000, routes: [] },
+		// No key chosen for this agent (stage 5), and none connected to choose from: it rehearses.
+		settings: { version: 0, dailyBudgetMicroUsd: 1_000_000, routes: [], key: null },
+		keys: [],
 		keyConnected: false,
 		rehearsal: true,
 		canChange: true,

@@ -57,7 +57,49 @@ const settingsForm = createValidator<Record<string, string>>({
 	errorMessage: 'Choose a model for each task and a daily budget in dollars, like 2 or 0.50.'
 });
 
+const keyForm = createValidator<{ connectionId?: string }>({
+	type: 'object',
+	properties: { connectionId: { type: 'string', maxLength: 200 } },
+	additionalProperties: false,
+	errorMessage: 'Choose a key, or no key.'
+});
+
 export const actions: Actions = {
+	/** Which of the organisation's keys this agent thinks on. Sealed once, here (agents stage 5). */
+	async chooseKey({ request, locals, params, platform }) {
+		const user = locals.user;
+		if (!user) redirect(303, '/login');
+		if (!platform) return fail(503, { problem: 'Platform bindings are unavailable.' });
+
+		const parsed = keyForm.parse(formDataToObject(await request.formData()));
+		if (!parsed.ok) return fail(400, { problem: parsed.message });
+		if (!(await canChangeThinking(locals))) {
+			return fail(403, { problem: "Only an organisation admin can choose an agent's key." });
+		}
+		const scope = await agentOf(locals, platform, params.agent);
+		if (!scope) return fail(404, { problem: 'Agent not found.' });
+
+		const thinking = thinkingFor(platform.env);
+		try {
+			const current = await thinking.viewSettings(scope);
+			const saved = await thinking.changeSettings({
+				scope,
+				actor: `user:${user.id}`,
+				settings: current.settings,
+				connectionId: parsed.value.connectionId || null
+			});
+			return {
+				message: saved.key
+					? `${scope.agent.name} now thinks on ${saved.key.label}.`
+					: `${scope.agent.name} has no key now.`
+			};
+		} catch (cause) {
+			if (cause instanceof InvalidSettingsError) return fail(400, { problem: cause.message });
+			if (cause instanceof ThinkingError) return fail(503, { problem: cause.message });
+			throw cause;
+		}
+	},
+
 	async save({ request, locals, params, platform }) {
 		const user = locals.user;
 		if (!user) redirect(303, '/login');

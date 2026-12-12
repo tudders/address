@@ -21,7 +21,8 @@
 		hookUrl,
 		emailDomain,
 		addresses,
-		hook
+		hook,
+		canManage = true
 	}: {
 		agentId: AgentId;
 		hookUrl: string;
@@ -31,6 +32,8 @@
 		addresses: readonly IssuedAddress[];
 		/** Whether a secret exists, and since when. Never the secret itself. */
 		hook: { createdAt: Date } | null;
+		/** Only an admin issues and revokes addresses and handles the webhook secret (stage 5). */
+		canManage?: boolean;
 	} = $props();
 
 	let issued = $state<IssuedAddress[]>(untrack(() => [...addresses]));
@@ -142,7 +145,7 @@
 							<span class="text-xs text-muted-foreground" data-testid="mail-address-revoked"
 								>revoked {address.revokedAt.toLocaleString()}</span
 							>
-						{:else}
+						{:else if canManage}
 							<SubmitForm action="?/revokeAddress" submit={revoke} class="ml-auto">
 								<input type="hidden" name="addressId" value={address.id} />
 								<SubmitButton variant="outline" size="sm">Revoke</SubmitButton>
@@ -169,41 +172,43 @@
 			{/each}
 		</ul>
 
-		<SubmitForm action="?/issueAddress" submit={issue} class="grid gap-2 sm:grid-cols-2">
-			<label class="grid gap-1 text-xs">
-				<span class="text-muted-foreground">Give an address to</span>
-				<Input
-					name="givenTo"
-					required
-					maxlength={mailAddressRules.givenToMax}
-					placeholder="list:gardening-weekly, or a person's name"
-				/>
-			</label>
-			<label class="grid gap-1 text-xs">
-				<span class="text-muted-foreground">Who may write to it</span>
-				<select
-					name="accept"
-					bind:value={accept}
-					class="h-9 rounded-md border bg-background px-3 text-sm"
-				>
-					<option value="anyone">Anyone who has it</option>
-					<option value="sender">Only one sender</option>
-				</select>
-			</label>
-			{#if accept === 'sender'}
+		{#if canManage}
+			<SubmitForm action="?/issueAddress" submit={issue} class="grid gap-2 sm:grid-cols-2">
 				<label class="grid gap-1 text-xs">
-					<span class="text-muted-foreground">That sender's email</span>
-					<Input name="sender" type="email" required placeholder="news@example.com" />
+					<span class="text-muted-foreground">Give an address to</span>
+					<Input
+						name="givenTo"
+						required
+						maxlength={mailAddressRules.givenToMax}
+						placeholder="list:gardening-weekly, or a person's name"
+					/>
 				</label>
-			{/if}
-			<label class="grid gap-1 text-xs">
-				<span class="text-muted-foreground">Until (optional)</span>
-				<Input name="until" type="date" />
-			</label>
-			<div class="sm:col-span-2">
-				<SubmitButton size="sm">Give out an address</SubmitButton>
-			</div>
-		</SubmitForm>
+				<label class="grid gap-1 text-xs">
+					<span class="text-muted-foreground">Who may write to it</span>
+					<select
+						name="accept"
+						bind:value={accept}
+						class="h-9 rounded-md border bg-background px-3 text-sm"
+					>
+						<option value="anyone">Anyone who has it</option>
+						<option value="sender">Only one sender</option>
+					</select>
+				</label>
+				{#if accept === 'sender'}
+					<label class="grid gap-1 text-xs">
+						<span class="text-muted-foreground">That sender's email</span>
+						<Input name="sender" type="email" required placeholder="news@example.com" />
+					</label>
+				{/if}
+				<label class="grid gap-1 text-xs">
+					<span class="text-muted-foreground">Until (optional)</span>
+					<Input name="until" type="date" />
+				</label>
+				<div class="sm:col-span-2">
+					<SubmitButton size="sm">Give out an address</SubmitButton>
+				</div>
+			</SubmitForm>
+		{/if}
 		{#if mailProblem}<p role="alert" class="text-destructive">{mailProblem}</p>{/if}
 	</dd>
 
@@ -220,22 +225,29 @@
 				>{secret}</code
 			>
 		{/if}
-		<div class="flex flex-wrap items-center gap-2">
-			{#if createdAt && !secret}
-				<Button variant="outline" size="sm" loading={revealing} onclick={reveal}>Show secret</Button
-				>
-			{/if}
-			<SubmitForm action="?/rotateHook" submit={rotate}>
-				<SubmitButton variant="outline" size="sm">
-					{createdAt ? 'Rotate secret' : 'Make a secret'}
-				</SubmitButton>
-			</SubmitForm>
-			{#if createdAt}
-				<span class="text-xs text-muted-foreground" data-testid="hook-since"
-					>since {createdAt.toLocaleString()}</span
-				>
-			{/if}
-		</div>
+		{#if canManage}
+			<div class="flex flex-wrap items-center gap-2">
+				{#if createdAt && !secret}
+					<Button variant="outline" size="sm" loading={revealing} onclick={reveal}
+						>Show secret</Button
+					>
+				{/if}
+				<SubmitForm action="?/rotateHook" submit={rotate}>
+					<SubmitButton variant="outline" size="sm">
+						{createdAt ? 'Rotate secret' : 'Make a secret'}
+					</SubmitButton>
+				</SubmitForm>
+				{#if createdAt}
+					<span class="text-xs text-muted-foreground" data-testid="hook-since"
+						>since {createdAt.toLocaleString()}</span
+					>
+				{/if}
+			</div>
+		{:else}
+			<p class="text-xs text-muted-foreground" data-testid="hook-admin-only">
+				An organisation admin manages the secret.
+			</p>
+		{/if}
 		{#if problem}<p role="alert" class="text-destructive">{problem}</p>{/if}
 	</dd>
 </dl>

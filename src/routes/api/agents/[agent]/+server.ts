@@ -1,4 +1,10 @@
-import { openOwned, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
+import {
+	requireAgentPermission,
+	openOwned,
+	ownerOf,
+	respond,
+	unwrap
+} from '$lib/composition/agents-api';
 import { readBody } from '$lib/composition/json-api';
 import { agentRules, type AgentProfile } from '$lib/modules/agents/client';
 import { createValidator } from '$lib/shared/validation';
@@ -45,6 +51,7 @@ const amendBody = createValidator<{ name?: string; purpose?: string; discoverabl
 export const PATCH: RequestHandler = ({ params, request, locals, platform }) =>
 	respond(async () => {
 		const owner = ownerOf(platform, locals);
+		await requireAgentPermission(locals, 'update');
 		const body = await readBody(request, amendBody);
 		const amended = unwrap(
 			await owner.agents.amend({

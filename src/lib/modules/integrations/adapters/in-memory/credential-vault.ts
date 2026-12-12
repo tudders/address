@@ -24,6 +24,22 @@ export function createInMemoryCredentialVault(
 			if (!credentials) throw new Error(`No credentials stored for ref: ${credentialRef}`);
 			return credentials;
 		},
+		// "Sealed" here is plaintext JSON under a made-up algorithm: enough to prove the round trip in
+		// tests, and refused by the real vault.
+		async seal(credentialRef) {
+			const credentials = store.get(credentialRef);
+			if (!credentials) throw new Error(`No credentials stored for ref: ${credentialRef}`);
+			return {
+				ciphertext: JSON.stringify(credentials),
+				nonce: '',
+				algorithm: 'in-memory',
+				keyVersion: 0
+			};
+		},
+		async open(sealed) {
+			if (sealed.algorithm !== 'in-memory') throw new Error('Not sealed by this vault.');
+			return JSON.parse(sealed.ciphertext) as Record<string, string>;
+		},
 		async delete(credentialRef) {
 			store.delete(credentialRef);
 		}

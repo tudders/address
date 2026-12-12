@@ -357,3 +357,78 @@ test('an organisation can birth five agents, and the sixth is refused plainly', 
 	});
 	expect((await (await api.get('/api/agents?limit=10')).json()).items).toHaveLength(5);
 });
+
+/** Signs a known address in on a fresh page, landing in the app. */
+async function signInAs(page: Page, email: string): Promise<void> {
+	await page.getByLabel('Email address').fill(email);
+	await page.getByRole('button', { name: 'Send one-time code' }).click();
+	await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible();
+	await page.getByLabel('One-time code').fill(OTP);
+	await page.getByRole('button', { name: 'Verify and continue' }).click();
+}
+
+test('a member who is not an admin can talk to an agent but not change it', async ({
+	page,
+	browser
+}) => {
+	await signInFresh(page);
+	const api = page.request;
+	const id: string = (
+		await (await api.post('/api/agents', { data: { name: 'Scout', purpose: 'P' } })).json()
+	).agent.id;
+	const ownerAddress: string = (await (await api.get(`/api/agents/${id}/addresses`)).json())
+		.items[0].id;
+
+	// The admin invites Ana as a plain member, and she accepts.
+	const ana = `${unique('ana')}@example.com`;
+	await page.goto('/app/settings/organisation');
+	await page.getByLabel('Email', { exact: true }).fill(ana);
+	await page.getByLabel('Role', { exact: true }).selectOption('user');
+	await page.getByRole('button', { name: 'Send invitation' }).click();
+	const row = page.getByRole('row').filter({ hasText: ana });
+	await expect(row).toBeVisible();
+	const invitationId = await row.locator('input[name="invitationId"]').inputValue();
+
+	const member = await (await browser.newContext()).newPage();
+	await member.goto(`/invitations/${invitationId}`);
+	await signInAs(member, ana);
+	await member.getByRole('button', { name: 'Accept invitation' }).click();
+	await expect(member).toHaveURL(/\/app$/);
+	const as = member.request;
+
+	// Talking and reading: any member.
+	expect((await as.get(`/api/agents/${id}`)).status()).toBe(200);
+	expect((await as.get(`/api/agents/${id}/inbox`)).status()).toBe(200);
+	const sent = await as.post(`/api/agents/${id}/messages`, {
+		data: { body: 'Hello from Ana', clientId: 'ana-1' }
+	});
+	expect(sent.ok()).toBe(true);
+
+	// Changing it, its secret, or its addresses: an admin's.
+	for (const [label, pending] of [
+		['birth', as.post('/api/agents', { data: { name: 'Mine', purpose: 'P' } })],
+		['amend', as.patch(`/api/agents/${id}`, { data: { name: 'Renamed' } })],
+		['hook', as.get(`/api/agents/${id}/hook`)],
+		['rotate', as.post(`/api/agents/${id}/hook`, { data: {} })],
+		['issue', as.post(`/api/agents/${id}/addresses`, { data: { givenTo: 'x' } })],
+		['revoke', as.delete(`/api/agents/${id}/addresses/${ownerAddress}`)]
+	] as const) {
+		const response = await pending;
+		expect(response.status(), label).toBe(403);
+		expect((await response.json()).error, label).toMatchObject({
+			code: 'forbidden',
+			message: 'Only an organisation admin can do that.'
+		});
+	}
+
+	// Her pages offer none of it.
+	await member.goto(`/app/agents/${id}`);
+	await expect(member.getByTestId('hook-admin-only')).toBeVisible();
+	await expect(member.getByRole('button', { name: 'Give out an address' })).toHaveCount(0);
+	await expect(member.getByRole('button', { name: 'Revoke' })).toHaveCount(0);
+	await member.goto('/app/agents');
+	await expect(member.getByRole('button', { name: 'Birth agent' })).toHaveCount(0);
+
+	// The admin still can.
+	expect((await api.patch(`/api/agents/${id}`, { data: { name: 'Scout II' } })).status()).toBe(200);
+});

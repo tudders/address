@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { getDb } from '$lib/platform/database/client';
 import { pageLimit, placeAddressOf, type ActorKey, type PlaceListing } from '../../domain/place';
@@ -115,11 +115,12 @@ export function createPlaceDirectory(d1: D1Database | D1DatabaseSession): PlaceD
 				.where(
 					and(
 						eq(table.visibility, 'public'),
+						// One row-value range, so the seek starts at the cursor on the
+						// (visibility, created_at, id) index. The equivalent OR form is bound by
+						// visibility only and walks the directory from the top for every page
+						// (agents stage 5; 160 ms against 14 ms over 16,000 rows locally).
 						after
-							? or(
-									lt(table.createdAt, after[0]),
-									and(eq(table.createdAt, after[0]), lt(table.id, after[1]))
-								)
+							? sql`(${table.createdAt}, ${table.id}) < (${after[0].getTime()}, ${after[1]})`
 							: undefined
 					)
 				)

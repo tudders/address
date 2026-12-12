@@ -1,4 +1,5 @@
 import { durableObject } from '$lib/platform/cloudflare/durable-objects';
+import type { LedgerScope } from '../../domain/agent';
 import type { SettingsStore } from '../../ports/settings-store';
 import type { UsageLedger } from '../../ports/usage-ledger';
 import type { UsageRollup } from '../../ports/usage-rollup';
@@ -17,20 +18,23 @@ export function createLedgers(
 	settings: SettingsStore;
 	rollup: UsageRollup;
 } {
-	const ledgerOf = (agentId: string) => durableObject(ledgers, agentId);
+	// Beside the agent's home: the same name, in the same jurisdiction (null today).
+	const ledgerOf = (scope: LedgerScope) =>
+		durableObject(ledgers, scope.agent.id, scope.agent.jurisdiction ?? null);
 	const rollupOf = (organizationId: string) => durableObject(rollups, organizationId);
 
 	return {
 		ledger: {
-			reserve: async (request) => await ledgerOf(request.agent.id).reserve(request),
-			settle: async (scope, settlement) => await ledgerOf(scope.agent.id).settle(scope, settlement),
-			totals: async (scope, fromDay, toDay) =>
-				await ledgerOf(scope.agent.id).totals(scope, fromDay, toDay),
-			recent: async (scope, limit) => await ledgerOf(scope.agent.id).recent(scope, limit)
+			reserve: async (request) => await ledgerOf(request).reserve(request),
+			settle: async (scope, settlement) => await ledgerOf(scope).settle(scope, settlement),
+			totals: async (scope, fromDay, toDay) => await ledgerOf(scope).totals(scope, fromDay, toDay),
+			recent: async (scope, limit) => await ledgerOf(scope).recent(scope, limit),
+			rekey: async (scope, connectionId, key) =>
+				await ledgerOf(scope).rekey(scope, connectionId, key)
 		},
 		settings: {
-			read: async (scope) => await ledgerOf(scope.agent.id).settings(scope),
-			write: async (scope, change) => await ledgerOf(scope.agent.id).saveSettings(scope, change)
+			read: async (scope) => await ledgerOf(scope).settings(scope),
+			write: async (scope, change) => await ledgerOf(scope).saveSettings(scope, change)
 		},
 		rollup: {
 			read: async (organizationId, fromDay, toDay) =>

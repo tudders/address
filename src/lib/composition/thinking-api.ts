@@ -55,7 +55,12 @@ export async function scopeOf(
 	agentId: string
 ): Promise<LedgerScope | null> {
 	const listing = await createAgents(env).find(organizationId, agentId);
-	return listing ? { organizationId, agent: { id: listing.agentId, name: listing.name } } : null;
+	return listing
+		? {
+				organizationId,
+				agent: { id: listing.agentId, name: listing.name, jurisdiction: listing.jurisdiction }
+			}
+		: null;
 }
 
 export async function agentScope(member: Member, agentId: string): Promise<LedgerScope> {
@@ -94,8 +99,10 @@ export function settingsView(view: SettingsView & { rehearsal: boolean }, canCha
 			version: view.settings.version,
 			updatedAt: view.settings.updatedAt,
 			dailyBudgetMicroUsd: view.settings.dailyBudgetMicroUsd,
-			routes: view.settings.routes
+			routes: view.settings.routes,
+			key: view.settings.key
 		},
+		keys: view.keys,
 		routes: view.routes,
 		models: view.models.map(modelView),
 		pricedOn: view.pricedOn,

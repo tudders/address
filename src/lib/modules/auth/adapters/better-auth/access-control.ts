@@ -20,7 +20,10 @@ export const statement = {
 	member: ['create', 'update', 'delete'],
 	invitation: ['create', 'cancel'],
 	connection: ['create', 'read', 'update', 'revoke'],
-	billing: ['read', 'manage']
+	billing: ['read', 'manage'],
+	// Agents stage 5. Any member may talk to an agent and read it; only an admin may birth one
+	// (it spends the organisation's cap), change it, or manage its secret and addresses.
+	agent: ['create', 'update', 'manage']
 } as const;
 
 export const accessControl = createAccessControl(statement);
@@ -30,7 +33,8 @@ export const adminRole = accessControl.newRole({
 	member: ['create', 'update', 'delete'],
 	invitation: ['create', 'cancel'],
 	connection: ['create', 'read', 'update', 'revoke'],
-	billing: ['read', 'manage']
+	billing: ['read', 'manage'],
+	agent: ['create', 'update', 'manage']
 });
 
 export const userRole = accessControl.newRole({

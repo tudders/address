@@ -1,13 +1,13 @@
 /**
- * The email addresses of an organisation's members, kept where a hot path can read them without the
- * database: inbound agent mail asks it whether an authenticated sender is one of the agent's owners
- * (agents stage 4). Rewritten whenever membership changes, and filled from the members on a miss.
+ * Whether an address belongs to a member of an organisation, kept where a hot path can ask without
+ * the database: inbound agent mail asks it whether a sender the receiving server vouched for is one
+ * of the agent's owners. One key per address, so the question never moves a roster (agents stage 5).
  */
 export interface MemberAddresses {
-	/** Lower-cased. Every sign-in proves its address, so each one is verified. */
-	addressesOf(organisationId: string): Promise<readonly string[]>;
-	/** Re-reads the organisation's members and rewrites the record. Called on every membership change. */
-	refresh(organisationId: string): Promise<void>;
-	/** Drops the record of an organisation that no longer exists. */
+	/** Whether `email` is a verified member's address. Filled from the database on a miss. */
+	isMember(organisationId: string, email: string): Promise<boolean>;
+	/** Someone joined or left with this address: forget what was kept, so the next ask reads afresh. */
+	changed(organisationId: string, email: string): Promise<void>;
+	/** Drops every address kept for an organisation that no longer exists. */
 	forget(organisationId: string): Promise<void>;
 }

@@ -108,17 +108,22 @@ export function parseIssueRequest(input: {
 	return { givenTo, label, policy, until };
 }
 
-/** Whether mail from `sender` may arrive at `address` at `at`. The home asks this on every arrival. */
+/**
+ * Whether mail from `sender` may arrive at `address` at `at`. Asked on every arrival. An address for
+ * one sender takes only mail the receiving server vouched for (`authenticated`): a `From` header
+ * alone is a claim anyone can write (agents stage 5).
+ */
 export function admits(
 	address: IssuedAddress,
 	sender: string | null,
-	at: Date
+	at: Date,
+	authenticated: boolean
 ): { ok: true } | { ok: false; reason: MailRefusal } {
 	if (address.revokedAt && address.revokedAt <= at) return { ok: false, reason: 'revoked' };
 	if (address.until && address.until <= at) return { ok: false, reason: 'expired' };
 	if (address.policy.accept === 'sender') {
 		const from = sender ? normaliseEmail(sender) : null;
-		if (from !== address.policy.sender) return { ok: false, reason: 'sender' };
+		if (!authenticated || from !== address.policy.sender) return { ok: false, reason: 'sender' };
 	}
 	return { ok: true };
 }

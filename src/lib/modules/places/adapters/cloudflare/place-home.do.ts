@@ -11,40 +11,55 @@ import { PlaceStore } from './place-store';
 // the RPC surface. Methods mirror the `PlaceHomes` port minus the place id, which names the object.
 export class PlaceHome extends DurableObject<Env> {
 	private readonly store: PlaceStore;
+	/** False until the place is opened. An unopened name answers not found and stores nothing. */
+	private born = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.store = new PlaceStore(ctx.storage);
 		ctx.blockConcurrencyWhile(async () => {
-			this.store.migrate();
+			this.born = this.store.isBorn();
+			// The schema is idempotent; a place that exists gets any table added since.
+			if (this.born) this.store.migrate();
 		});
 	}
 
 	async open(opening: PlaceOpening) {
+		if (!this.born) {
+			this.store.migrate();
+			this.born = true;
+		}
 		return this.store.open(opening);
 	}
 
 	async profile() {
-		return this.store.profile();
+		return this.born ? this.store.profile() : null;
 	}
 
 	async threads(cursor: string | null, limit: number) {
-		return this.store.threads(cursor, limit);
+		return this.born ? this.store.threads(cursor, limit) : { items: [], next: null };
 	}
 
 	async thread(threadId: string, cursor: string | null, limit: number) {
-		return this.store.thread(threadId, cursor, limit);
+		return this.born ? this.store.thread(threadId, cursor, limit) : null;
 	}
 
+	// Posting needs an opened place; the store refuses one with no profile, as before.
 	async startThread(start: ThreadStart) {
+		if (!this.born) return this.unopened();
 		return this.store.startThread(start);
 	}
 
 	async reply(reply: Reply) {
+		if (!this.born) return this.unopened();
 		return this.store.reply(reply);
 	}
 
 	async receipts(limit: number) {
-		return this.store.receipts(limit);
+		return this.born ? this.store.receipts(limit) : [];
+	}
+
+	private unopened(): never {
+		throw new Error('This place has not been opened.');
 	}
 }

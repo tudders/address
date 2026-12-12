@@ -84,8 +84,18 @@ describe('canonical keys', () => {
 describe('mentions', () => {
 	it('are the canonical keys and addresses an item names outright', () => {
 		expect(
-			mentionsIn('Ask agent:scout to post in place:allotment-swap, cc Carol@Example.org.')
-		).toEqual(['agent:scout', 'place:allotment-swap', 'person:carol@example.org']);
+			mentionsIn(
+				'Ask agent:01m9dg51rbfpnpkgmptc3wxkxv to post in place:allotment-swap, cc Carol@Example.org.'
+			)
+		).toEqual([
+			'agent:01m9dg51rbfpnpkgmptc3wxkxv',
+			'place:allotment-swap',
+			'person:carol@example.org'
+		]);
+	});
+
+	it('are not an agent named the old way, by a handle', () => {
+		expect(mentionsIn('Ask agent:scout.')).toEqual([]);
 	});
 
 	it('are nothing in plain prose', () => {

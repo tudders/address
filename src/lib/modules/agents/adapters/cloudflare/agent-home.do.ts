@@ -155,14 +155,19 @@ export class AgentHome extends DurableObject<Env> {
 		return this.refusal(organizationId) ?? this.store.addresses(cursor, limit);
 	}
 
-	/** For mail to one of this agent's addresses: the address, and who owns the home. */
-	async admission(addressId: string) {
+	/**
+	 * For mail to one of this agent's addresses: the address, who owns the home, and, when `seen`
+	 * names a message, the arrival it already made. One call decides whether to read the rest.
+	 */
+	async admission(addressId: string, seen?: { author: string; externalId: string }) {
 		if (!this.born) return null;
 		const owner = this.store.owner();
 		if (owner === null) return null;
 		if (owner === 'unowned') return 'unowned' as const;
 		const address = this.store.address(addressId);
-		return address ? { address, organizationId: owner.organizationId } : null;
+		if (!address) return null;
+		const earlier = seen ? this.store.arrivedAs(seen.externalId, seen.author) : null;
+		return { address, organizationId: owner.organizationId, earlier };
 	}
 
 	async revokeAddress(

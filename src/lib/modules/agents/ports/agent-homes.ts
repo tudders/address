@@ -90,6 +90,8 @@ export interface Admission {
 	readonly address: IssuedAddress;
 	/** The home's owner, whose members' addresses may instruct it. */
 	readonly organizationId: string;
+	/** The arrival this message already made, when the caller named it and it did. */
+	readonly earlier: Arrived | null;
 }
 
 /** The agent's webhook signing secret. Only its owner and its home ever see it. */
@@ -172,10 +174,15 @@ export interface AgentHomes {
 	/** Every address the agent has issued, revoked ones included, newest first. */
 	addresses(key: HomeKey, cursor: string | null, limit: number): Promise<Page<IssuedAddress>>;
 	/**
-	 * For mail arriving at an issued address: the address and the home's owner. Null when the home
-	 * issued no address with that id, or was never born.
+	 * For mail arriving at an issued address: the address and the home's owner, and, when `seen`
+	 * names the message, the arrival it already made. Null when the home issued no address with that
+	 * id, or was never born. One call, so a redelivery stops before its body is read or stored.
 	 */
-	admission(agentId: string, addressId: string): Promise<Admission | null>;
+	admission(
+		agentId: string,
+		addressId: string,
+		seen?: { readonly author: string; readonly externalId: string }
+	): Promise<Admission | null>;
 	/**
 	 * Revokes an address at once, with its `revoke` receipt. Throws `AddressNotFoundError` when there
 	 * is no such address. Revoking twice changes nothing and answers with no new receipt.

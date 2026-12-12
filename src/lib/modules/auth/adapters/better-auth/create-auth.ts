@@ -81,9 +81,14 @@ export function createAuth(env: Env, request: Request) {
 			// That record lives in KV so inbound mail never reads the database; every change here
 			// rewrites it (agents stage 4).
 			organizationHooks: {
-				afterAddMember: async ({ organization }) => memberAddresses.refresh(organization.id),
-				afterRemoveMember: async ({ organization }) => memberAddresses.refresh(organization.id),
-				afterAcceptInvitation: async ({ organization }) => memberAddresses.refresh(organization.id),
+				// Agent mail asks, per address, whether a sender is a member (agents stage 5). A change
+				// forgets that person's answer; the next mail reads the truth.
+				afterAddMember: async ({ organization, user }) =>
+					memberAddresses.changed(organization.id, user.email),
+				afterRemoveMember: async ({ organization, user }) =>
+					memberAddresses.changed(organization.id, user.email),
+				afterAcceptInvitation: async ({ organization, user }) =>
+					memberAddresses.changed(organization.id, user.email),
 				afterDeleteOrganization: async ({ organization }) => memberAddresses.forget(organization.id)
 			}
 		}),

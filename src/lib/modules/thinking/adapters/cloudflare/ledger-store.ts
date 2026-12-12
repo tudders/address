@@ -5,6 +5,8 @@ import { isRefusalCode, type Refusal } from '../../domain/refusal';
 import {
 	defaultSettings,
 	route,
+	type AgentKey,
+	type KeyChoice,
 	type StoredSettings,
 	type ThinkingSettings
 } from '../../domain/routing';
@@ -109,8 +111,22 @@ const migrations: readonly (readonly string[])[] = [
 	[
 		// ADR 0007: an agent is its id, and its name is a label. Usage is keyed by id from here on.
 		`ALTER TABLE owner RENAME COLUMN handle TO name`
+	],
+	[
+		// Agents stage 5: each agent thinks on a key of its own, held here sealed, so a model call
+		// reads nothing else. Null until its owner chooses one.
+		`ALTER TABLE settings ADD COLUMN sealed_key TEXT`,
+		// An agent holds a handful of live reservations at once. Scanning them costs less than
+		// keeping two indexes on every reserve and settle (four row writes per model call).
+		`DROP INDEX IF EXISTS reservation_day_agent_idx`,
+		`DROP INDEX IF EXISTS reservation_created_at_idx`
 	]
 ];
+
+/** The settings row's JSON body: the owner's choices, with the key's id and label (not its seal). */
+interface SettingsBody extends ThinkingSettings {
+	readonly key?: KeyChoice | null;
+}
 
 export const schemaVersion = migrations.length;
 
@@ -323,10 +339,11 @@ export class LedgerStore {
 			}>('SELECT body, version, updated_at, updated_by FROM settings WHERE id = 1')
 			.toArray()[0];
 		if (!row) return defaultSettings;
-		const body = JSON.parse(row.body) as ThinkingSettings;
+		const body = JSON.parse(row.body) as SettingsBody;
 		return {
 			routes: body.routes,
 			dailyBudgetMicroUsd: body.dailyBudgetMicroUsd,
+			key: body.key ?? null,
 			version: row.version,
 			updatedAt: new Date(row.updated_at),
 			updatedBy: row.updated_by
@@ -340,24 +357,71 @@ export class LedgerStore {
 		});
 	}
 
+	/** The sealed key, or null when the agent has none. Never leaves through `settings()`. */
+	private sealedKey(): AgentKey | null {
+		const row = this.storage.sql
+			.exec<{
+				body: string;
+				sealed_key: string | null;
+			}>('SELECT body, sealed_key FROM settings WHERE id = 1')
+			.toArray()[0];
+		const choice = row ? ((JSON.parse(row.body) as SettingsBody).key ?? null) : null;
+		return choice && row?.sealed_key ? { ...choice, sealed: row.sealed_key } : null;
+	}
+
 	saveSettings(scope: LedgerScope, change: SettingsChange): StoredSettings {
 		return this.storage.transactionSync(() => {
 			this.claim(scope);
-			const body: ThinkingSettings = {
+			// An absent key keeps the one the agent has; null removes it.
+			const key: AgentKey | null = change.key === undefined ? this.sealedKey() : change.key;
+			const body: SettingsBody = {
 				routes: change.settings.routes,
-				dailyBudgetMicroUsd: change.settings.dailyBudgetMicroUsd
+				dailyBudgetMicroUsd: change.settings.dailyBudgetMicroUsd,
+				key: key ? { connectionId: key.connectionId, label: key.label } : null
 			};
-			this.storage.sql.exec(
-				`INSERT INTO settings (id, body, version, updated_at, updated_by) VALUES (1, ?, 1, ?, ?)
-				 ON CONFLICT (id) DO UPDATE SET body = excluded.body, version = settings.version + 1,
-				 updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-				JSON.stringify(body),
-				change.at.getTime(),
-				change.actor
-			);
+			this.writeSettings(body, key?.sealed ?? null, change.at.getTime(), change.actor);
 			// The overview shows each agent's cap, so a new cap is reported like new spending.
 			this.touch(dayOf(change.at));
 			return this.storedSettings();
+		});
+	}
+
+	private writeSettings(
+		body: SettingsBody,
+		sealed: string | null,
+		at: number,
+		actor: string
+	): void {
+		this.storage.sql.exec(
+			`INSERT INTO settings (id, body, sealed_key, version, updated_at, updated_by)
+			 VALUES (1, ?, ?, 1, ?, ?)
+			 ON CONFLICT (id) DO UPDATE SET body = excluded.body, sealed_key = excluded.sealed_key,
+			 version = settings.version + 1, updated_at = excluded.updated_at,
+			 updated_by = excluded.updated_by`,
+			JSON.stringify(body),
+			sealed,
+			at,
+			actor
+		);
+	}
+
+	/**
+	 * A connection was reconnected (`key` is its new seal) or revoked (null). Changes this ledger
+	 * only when its key is that connection, and raises the settings version so a thought already
+	 * routed with the old key goes stale instead of using it.
+	 */
+	rekey(scope: LedgerScope, connectionId: string, key: AgentKey | null, at: Date): boolean {
+		return this.storage.transactionSync(() => {
+			this.claim(scope);
+			const current = this.storedSettings();
+			if (current.key?.connectionId !== connectionId) return false;
+			const body: SettingsBody = {
+				routes: current.routes,
+				dailyBudgetMicroUsd: current.dailyBudgetMicroUsd,
+				key: key ? { connectionId: key.connectionId, label: key.label } : null
+			};
+			this.writeSettings(body, key?.sealed ?? null, at.getTime(), 'platform:integrations');
+			return true;
 		});
 	}
 
@@ -436,11 +500,17 @@ export class LedgerStore {
 	reserve(request: ReservationRequest): Reservation {
 		return this.storage.transactionSync((): Reservation => {
 			this.claim(request);
+			// The caller routed with the settings it read. If they changed since, a budget lowered or a
+			// key revoked in between must still apply: grant nothing and let it read again.
+			if (this.storedSettings().version !== request.settingsVersion) {
+				return { ok: false, stale: true };
+			}
+			const key = this.sealedKey();
 			const at = request.at.getTime();
 			const day = dayOf(request.at);
 			const decision = route({
 				chain: request.chain,
-				keyConnected: request.keyConnected,
+				keyConnected: key !== null || request.rehearsal,
 				spent: this.spent(day, at),
 				cap: request.cap,
 				inputTokens: request.inputTokens,
@@ -472,7 +542,8 @@ export class LedgerStore {
 				id,
 				model: decision.model,
 				estimate: decision.estimate,
-				fallbacks: decision.fallbacks
+				fallbacks: decision.fallbacks,
+				key
 			};
 		});
 	}

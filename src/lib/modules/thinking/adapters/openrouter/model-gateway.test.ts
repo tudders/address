@@ -6,15 +6,11 @@ import { createOpenRouterGateway, type OpenRouterConnections } from './model-gat
 const catalogue = createOpenRouterCatalogue();
 const haiku = catalogue.find('anthropic/claude-haiku-5.5')!;
 
-function connections(
-	result: Awaited<ReturnType<OpenRouterConnections['converse']>>,
-	connectionId: string | null = 'conn-1'
-) {
-	return {
-		find: vi.fn(async () => connectionId),
-		converse: vi.fn(async () => result)
-	} satisfies OpenRouterConnections;
+function connections(result: Awaited<ReturnType<OpenRouterConnections['converse']>>) {
+	return { converse: vi.fn(async () => result) } satisfies OpenRouterConnections;
 }
+
+const key = { connectionId: 'conn-1', label: 'Personal', sealed: 'sealed-conn-1' };
 
 const request = {
 	organizationId: 'org-1',
@@ -22,11 +18,12 @@ const request = {
 	model: haiku,
 	messages: [{ role: 'user' as const, content: 'hello' }],
 	maxOutputTokens: 1_024,
-	requestId: 'r-1'
+	requestId: 'r-1',
+	key
 };
 
 describe('the OpenRouter gateway', () => {
-	it("runs chat.converse through the organisation's connection and keeps OpenRouter's cost", async () => {
+	it("runs chat.converse on the agent's sealed key and keeps OpenRouter's cost", async () => {
 		const wire = connections({
 			ok: true,
 			value: {
@@ -43,7 +40,6 @@ describe('the OpenRouter gateway', () => {
 		});
 		const gateway = createOpenRouterGateway(wire);
 
-		expect(await gateway.connected('org-1')).toBe(true);
 		const answer = await gateway.complete(request);
 
 		expect(answer).toEqual({
@@ -55,7 +51,7 @@ describe('the OpenRouter gateway', () => {
 		});
 		expect(wire.converse).toHaveBeenCalledWith(
 			expect.objectContaining({
-				connectionId: 'conn-1',
+				sealed: 'sealed-conn-1',
 				model: haiku.id,
 				maxTokens: 1_024,
 				// Labels for the AI Gateway's logs, and the catalogue's price as USD per token.
@@ -63,8 +59,6 @@ describe('the OpenRouter gateway', () => {
 				price: { inputUsdPerToken: 0.000_000_1, outputUsdPerToken: 0.000_000_5 }
 			})
 		);
-		// `connected` and `complete` share one lookup.
-		expect(wire.find).toHaveBeenCalledTimes(1);
 	});
 
 	it('leaves the cost to the catalogue when OpenRouter reports none', async () => {
@@ -81,11 +75,13 @@ describe('the OpenRouter gateway', () => {
 		expect(await gateway.complete(request)).toMatchObject({ ok: true, reportedCostMicroUsd: null });
 	});
 
-	it('says there is no key when the organisation has no OpenRouter connection', async () => {
-		const wire = connections({ ok: true, value: {} }, null);
+	it('says there is no key when the agent has none, and looks nothing up', async () => {
+		const wire = connections({ ok: true, value: {} });
 		const gateway = createOpenRouterGateway(wire);
-		expect(await gateway.connected('org-1')).toBe(false);
-		expect(await gateway.complete(request)).toMatchObject({ ok: false, kind: 'no_key' });
+		expect(await gateway.complete({ ...request, key: null })).toMatchObject({
+			ok: false,
+			kind: 'no_key'
+		});
 		expect(wire.converse).not.toHaveBeenCalled();
 	});
 

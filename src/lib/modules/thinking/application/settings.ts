@@ -4,9 +4,11 @@ import type { ModelId, ModelProfile } from '../domain/model';
 import {
 	chainFor,
 	checkSettings,
+	type AgentKey,
 	type StoredSettings,
 	type ThinkingSettings
 } from '../domain/routing';
+import type { KeyOption } from '../ports/key-catalogue';
 import { taskKinds, tasks, type TaskKind } from '../domain/task';
 import type { ThinkingDependencies } from './dependencies';
 
@@ -28,7 +30,10 @@ export interface SettingsView {
 	/** Every model the owner can choose, with its price. Only the gateway's host's models. */
 	readonly models: readonly ModelProfile[];
 	readonly pricedOn: string;
+	/** Whether the agent has a key of its own to think on. */
 	readonly keyConnected: boolean;
+	/** The keys its owner can choose from: the organisation's active connections for this host. */
+	readonly keys: readonly KeyOption[];
 }
 
 /** An agent's settings as its owner sees them: every task, with what it will actually use. */
@@ -36,12 +41,13 @@ export async function viewSettings(
 	deps: ThinkingDependencies,
 	scope: LedgerScope
 ): Promise<SettingsView> {
-	const [settings, keyConnected] = await Promise.all([
+	const [settings, keys] = await Promise.all([
 		deps.settings.read(scope).catch(() => {
 			throw new LedgerUnavailableError();
 		}),
-		deps.gateway.connected(scope.organizationId).catch(() => false)
+		deps.keys.list(scope.organizationId).catch((): readonly KeyOption[] => [])
 	]);
+	const keyConnected = settings.key !== null;
 	const recommended = deps.catalogue.recommended();
 	const custom = settings.routes.map((route) => route.task).filter((task) => !(task in tasks));
 
@@ -49,6 +55,7 @@ export async function viewSettings(
 		agent: scope.agent.id,
 		settings,
 		keyConnected,
+		keys,
 		pricedOn: deps.catalogue.pricedOn,
 		models: deps.catalogue.list().filter((model) => model.host === deps.gateway.host),
 		routes: [...taskKinds, ...custom].map((task) => {
@@ -70,6 +77,11 @@ export interface ChangeSettingsInput {
 	/** Who changed them, as an actor key (`user:<id>`). */
 	readonly actor: string;
 	readonly settings: ThinkingSettings;
+	/**
+	 * The connection the agent should think on: an id chooses it, null removes the agent's key, and
+	 * absent keeps the one it has.
+	 */
+	readonly connectionId?: string | null;
 }
 
 /** Replaces the agent's overrides. A route equal to the recommendation is stored as none. */
@@ -91,9 +103,18 @@ export async function changeSettings(
 		routes: checked.value.routes.filter((route) => !same(route.models, recommended[route.task]))
 	};
 
+	// Sealed once, here, on an owner's save, so no model call ever has to look the key up.
+	let key: AgentKey | null | undefined;
+	if (input.connectionId === null) key = null;
+	else if (input.connectionId !== undefined) {
+		key = await deps.keys.seal(input.scope.organizationId, input.connectionId);
+		if (!key) throw new InvalidSettingsError('That key is not an active connection here.');
+	}
+
 	try {
 		return await deps.settings.write(input.scope, {
 			settings,
+			...(key === undefined ? {} : { key }),
 			actor: input.actor,
 			at: deps.now()
 		});

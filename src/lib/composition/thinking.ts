@@ -1,80 +1,131 @@
-// Where thinking meets integrations. The brain runs on the owner's own model key (purpose principle
-// 6), and that key is an `integrations` connection; this is the one place the two modules are
-// assembled. The chat turn, the settings page, and `/api/thinking/**` all get thinking from here.
+// Where thinking meets integrations. The brain runs on a key the agent's owner chose for it
+// (purpose principle 6), and that key is an `integrations` connection; this is the one place the two
+// modules are assembled. The chat turn, the settings page, and `/api/thinking/**` all get thinking
+// from here.
 
+import { agentRules } from '$lib/modules/agents/client';
+import { createAgents } from '$lib/modules/agents/server';
 import {
 	createConnectionRepository,
 	createCredentialVault,
 	createProviderLoader,
-	executeOperation,
-	type IntegrationDependencies
+	executeSealed,
+	sealConnection
 } from '$lib/modules/integrations/server';
 import {
 	createThinking,
+	type AgentKey,
+	type KeyCatalogue,
+	type LedgerScope,
 	type OpenRouterConnections,
 	type Thinking
 } from '$lib/modules/thinking/server';
 
+/** The provider whose connections an agent can think on. */
+const provider = 'openrouter';
+
 export function thinkingFor(env: Env): Thinking {
+	const keys = openRouterKeys(env);
 	return createThinking(env, {
-		connections: openRouterConnections(env),
+		connections: keys.connections,
+		keys: keys.catalogue,
 		rehearseWithoutKey: env.APP_ENV !== 'production'
 	});
 }
 
 /**
- * The integrations runtime, composed without an execution recorder on purpose. Every model call is
- * already recorded, with its tokens and cost, in the agent's `ThinkingLedger`; recording it again as
- * a D1 row would put one write per thought on the shared directory database, which is the ceiling
- * the ledger exists to avoid.
+ * The integrations side of an agent's key. Choosing a key reads and seals the connection once; a
+ * model call opens the seal its ledger handed over and reads nothing (agents stage 5). No execution
+ * recorder either: every model call is already recorded, with its tokens and cost, in the agent's
+ * `ThinkingLedger`.
  *
  * The provider loader reads the app's settings from `env`, so the OpenRouter provider routes through
  * Cloudflare AI Gateway when `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, and `AI_GATEWAY_TOKEN` are set.
  */
-function openRouterConnections(env: Env): OpenRouterConnections {
+function openRouterKeys(env: Env): {
+	connections: OpenRouterConnections;
+	catalogue: KeyCatalogue;
+} {
 	const repository = createConnectionRepository(env.DB);
 	const secrets = env as unknown as Record<string, string | undefined>;
 	let vault: ReturnType<typeof createCredentialVault> | undefined;
-
-	const deps: IntegrationDependencies = {
-		connections: repository,
-		// Read lazily, as `createIntegrations` does: finding a connection needs no key, and a missing
-		// key surfaces as an authentication failure on the call itself.
-		get credentials() {
-			if (!env.INTEGRATION_CREDENTIAL_KEY) {
-				throw new Error('INTEGRATION_CREDENTIAL_KEY is not set.');
-			}
-			return (vault ??= createCredentialVault(env.DB, { key: env.INTEGRATION_CREDENTIAL_KEY }));
-		},
-		loadProvider: createProviderLoader((key) => secrets[key])
+	// Read lazily, as `createIntegrations` does: listing keys needs no secret, and a missing one
+	// surfaces as an authentication failure on the call itself.
+	const vaultOf = () => {
+		if (!env.INTEGRATION_CREDENTIAL_KEY) {
+			throw new Error('INTEGRATION_CREDENTIAL_KEY is not set.');
+		}
+		return (vault ??= createCredentialVault(env.DB, { key: env.INTEGRATION_CREDENTIAL_KEY }));
 	};
+	const loadProvider = createProviderLoader((key) => secrets[key]);
 
 	return {
-		async find(organizationId) {
-			const connections = await repository.listByOrganisation(organizationId);
-			const active = connections.find(
-				(connection) => connection.providerId === 'openrouter' && connection.status === 'active'
-			);
-			return active?.id ?? null;
+		catalogue: {
+			async list(organizationId) {
+				const connections = await repository.listByOrganisation(organizationId);
+				return connections
+					.filter((c) => c.providerId === provider && c.status === 'active' && !c.refreshAfter)
+					.map((c) => ({ connectionId: c.id, label: c.displayName }));
+			},
+			async seal(organizationId, connectionId) {
+				const sealed = await sealConnection(
+					{
+						connections: repository,
+						get credentials() {
+							return vaultOf();
+						}
+					},
+					{ organizationId, connectionId }
+				);
+				if (!sealed || sealed.connection.providerId !== provider) return null;
+				return { connectionId, label: sealed.connection.displayName, sealed: sealed.sealed };
+			}
 		},
-		converse: ({
-			organizationId,
-			connectionId,
-			model,
-			messages,
-			maxTokens,
-			requestId,
-			trace,
-			price,
-			signal
-		}) =>
-			executeOperation(deps, {
+		connections: {
+			converse: ({
 				organizationId,
-				connectionId,
-				operationId: 'chat.converse',
-				input: { model, messages, maxTokens, trace, price },
-				idempotencyKey: requestId,
+				sealed,
+				model,
+				messages,
+				maxTokens,
+				requestId,
+				trace,
+				price,
 				signal
-			})
+			}) =>
+				executeSealed({ open: (material) => vaultOf().open(material), loadProvider }, sealed, {
+					organizationId,
+					operationId: 'chat.converse',
+					input: { model, messages, maxTokens, trace, price },
+					idempotencyKey: requestId,
+					signal
+				})
+		}
 	};
+}
+
+/**
+ * Tells every agent of the organisation that a connection changed: reconnected (they take its new
+ * seal) or revoked (they drop it). Agents on another key, and ledgers never written, change nothing.
+ *
+ * A fan-out, bounded by the agent cap (`agentRules.perOrganisation`, five): one directory page and
+ * one call per agent, on a rare owner action. `scale.md` records it as a ceiling; it moves to a
+ * Queue when the cap rises. Throws when an agent could not be told, so the caller can say so and the
+ * owner can repeat the change.
+ */
+export async function rekeyAgents(
+	env: Env,
+	organizationId: string,
+	connectionId: string,
+	change: 'reconnected' | 'revoked'
+): Promise<number> {
+	const keys = openRouterKeys(env).catalogue;
+	const key: AgentKey | null =
+		change === 'revoked' ? null : await keys.seal(organizationId, connectionId);
+	const agents = await createAgents(env).list(organizationId, null, agentRules.perOrganisation);
+	const scopes: LedgerScope[] = agents.items.map((listing) => ({
+		organizationId,
+		agent: { id: listing.agentId, name: listing.name, jurisdiction: listing.jurisdiction }
+	}));
+	return thinkingFor(env).rekey(scopes, connectionId, key);
 }

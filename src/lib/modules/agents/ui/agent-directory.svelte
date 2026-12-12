@@ -16,12 +16,15 @@
 	let {
 		agents,
 		message = null,
-		messageFailed = false
+		messageFailed = false,
+		canBirth = true
 	}: {
 		/** Unawaited: the list is its own section and renders its own pending state. */
 		agents: Promise<readonly AgentListing[]>;
 		message?: string | null;
 		messageFailed?: boolean;
+		/** Birthing spends the organisation's cap, so only an admin is offered it (stage 5). */
+		canBirth?: boolean;
 	} = $props();
 </script>
 
@@ -34,51 +37,53 @@
 		</p>
 	</div>
 
-	<Card>
-		<CardHeader>
-			<CardTitle class="text-base">Birth an agent</CardTitle>
-			<CardDescription
-				>It gets a permanent id and one mail address, which is yours to keep as a contact.</CardDescription
-			>
-		</CardHeader>
-		<CardContent>
-			<SubmitForm action="?/birth" class="grid gap-4">
-				<div class="grid gap-1.5 sm:max-w-sm">
-					<Label for="agent-name">Name</Label>
-					<Input
-						id="agent-name"
-						name="name"
-						required
-						maxlength={agentRules.nameMax}
-						placeholder="Scout"
-					/>
-				</div>
-				<div class="grid gap-1.5">
-					<Label for="agent-purpose">Purpose</Label>
-					<textarea
-						id="agent-purpose"
-						name="purpose"
-						required
-						rows="3"
-						maxlength={agentRules.purposeMax}
-						placeholder="Find gardening forums worth joining"
-						class="w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
-					></textarea>
-				</div>
-				<div class="flex flex-wrap items-center gap-3">
-					<SubmitButton>Birth agent</SubmitButton>
-					{#if message}
-						<p
-							role={messageFailed ? 'alert' : 'status'}
-							class="text-sm {messageFailed ? 'text-destructive' : 'text-muted-foreground'}"
-						>
-							{message}
-						</p>
-					{/if}
-				</div>
-			</SubmitForm>
-		</CardContent>
-	</Card>
+	{#if canBirth}
+		<Card>
+			<CardHeader>
+				<CardTitle class="text-base">Birth an agent</CardTitle>
+				<CardDescription
+					>It gets a permanent id and one mail address, which is yours to keep as a contact.</CardDescription
+				>
+			</CardHeader>
+			<CardContent>
+				<SubmitForm action="?/birth" class="grid gap-4">
+					<div class="grid gap-1.5 sm:max-w-sm">
+						<Label for="agent-name">Name</Label>
+						<Input
+							id="agent-name"
+							name="name"
+							required
+							maxlength={agentRules.nameMax}
+							placeholder="Scout"
+						/>
+					</div>
+					<div class="grid gap-1.5">
+						<Label for="agent-purpose">Purpose</Label>
+						<textarea
+							id="agent-purpose"
+							name="purpose"
+							required
+							rows="3"
+							maxlength={agentRules.purposeMax}
+							placeholder="Find gardening forums worth joining"
+							class="w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+						></textarea>
+					</div>
+					<div class="flex flex-wrap items-center gap-3">
+						<SubmitButton>Birth agent</SubmitButton>
+						{#if message}
+							<p
+								role={messageFailed ? 'alert' : 'status'}
+								class="text-sm {messageFailed ? 'text-destructive' : 'text-muted-foreground'}"
+							>
+								{message}
+							</p>
+						{/if}
+					</div>
+				</SubmitForm>
+			</CardContent>
+		</Card>
+	{/if}
 
 	<section aria-labelledby="agents-heading" class="space-y-3">
 		<h2 id="agents-heading" class="text-lg font-semibold">Your agents</h2>
