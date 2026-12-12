@@ -3,15 +3,15 @@ import { dayOf } from '../../domain/budget';
 import type { MicroUsd } from '../../domain/money';
 import type { AgentBudget, DailyTotal } from '../../domain/usage';
 import type { RollupSnapshot } from '../../ports/usage-rollup';
-import { dayMs, migrate, type SqlStorage } from './sql';
+import { countingWrites, dayMs, migrate, type SqlStorage, type StoreMeter } from './sql';
 
 // The SQL inside one organisation's thinking rollup. `ThinkingRollup` (the Durable Object) is a thin
 // RPC shell over this.
 //
 // Each agent's ledger is the truth for that agent. A ledger reports a whole day at a time (the
 // agent's totals for that day, and its cap), and a report replaces what the rollup held for that
-// agent and day. So a report can be sent again, or arrive late, without double counting: a report
-// older than the one already held (by its sequence number) is ignored.
+// agent and day, row by row. So a report can be sent again, or arrive late, without double
+// counting: a report older than the one already held (by its sequence number) is ignored.
 
 /** One agent's totals for one day, as its ledger reports them to the organisation's rollup. */
 export interface RollupReport {
@@ -68,6 +68,15 @@ const migrations: readonly (readonly string[])[] = [
 	]
 ];
 
+/**
+ * What the rollup made of a report: whether it took it (false when it was older than what it
+ * holds), and the rows it wrote, so the ledger's alarm can meter them (agents stage 9).
+ */
+export interface RollupTaken {
+	readonly taken: boolean;
+	readonly meter: StoreMeter;
+}
+
 export const rollupSchemaVersion = migrations.length;
 /** As long as the agents' ledgers keep their totals. */
 export const rollupRetentionDays = 400;
@@ -88,7 +97,14 @@ type TotalRow = {
 };
 
 export class RollupStore {
-	constructor(private readonly storage: SqlStorage) {}
+	private readonly storage: SqlStorage;
+	/** Counts the rows each report writes, for the ledger's `report` meter (agents stage 9). */
+	private readonly writes: ReturnType<typeof countingWrites>;
+
+	constructor(storage: SqlStorage) {
+		this.writes = countingWrites(storage);
+		this.storage = this.writes.storage;
+	}
 
 	migrate(): void {
 		migrate(this.storage, migrations);
@@ -130,8 +146,13 @@ export class RollupStore {
 		}
 	}
 
-	/** Takes one agent's day. Returns false when it was older than what is already held. */
-	report(report: RollupReport): boolean {
+	/** Takes one agent's day, unless it is older than what is already held. Answers what it wrote. */
+	report(report: RollupReport): RollupTaken {
+		const { result, meter } = this.writes.measure(() => this.reportOnce(report));
+		return { taken: result, meter };
+	}
+
+	private reportOnce(report: RollupReport): boolean {
 		return this.storage.transactionSync(() => {
 			this.claim(report.organizationId);
 			const sql = this.storage.sql;
@@ -151,16 +172,20 @@ export class RollupStore {
 				report.day,
 				report.seq
 			);
-			sql.exec(
-				'DELETE FROM daily_total WHERE day = ? AND agent_id = ?',
-				report.day,
-				report.agent.id
-			);
+			// Each row is upserted in place (agents stage 9): 1 row written for a row already held,
+			// where deleting the day and inserting it again wrote 3. A report carries the agent's whole
+			// day, so its values replace the held ones, never add to them. That equals replacing the
+			// day, because a day's `(model, task)` rows only ever gain members while it is retained.
 			for (const row of report.rows) {
 				sql.exec(
 					`INSERT INTO daily_total (day, agent_id, model, task, calls, answered, failed,
 						refused, input_tokens, output_tokens, cached_input_tokens, cost)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					 ON CONFLICT (day, agent_id, model, task) DO UPDATE SET
+						calls = excluded.calls, answered = excluded.answered, failed = excluded.failed,
+						refused = excluded.refused, input_tokens = excluded.input_tokens,
+						output_tokens = excluded.output_tokens,
+						cached_input_tokens = excluded.cached_input_tokens, cost = excluded.cost`,
 					report.day,
 					report.agent.id,
 					row.model ?? '',

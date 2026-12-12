@@ -75,15 +75,15 @@ function email(overrides: Partial<ItemDraft> = {}): ItemDraft {
 	};
 }
 
-function arrived(draft: ItemDraft, minutes = 1) {
-	const result = store.arrive({ draft, at: at(minutes) });
+async function arrived(draft: ItemDraft, minutes = 1) {
+	const result = await store.arrive({ draft, at: at(minutes) });
 	if (!result) throw new Error('expected an arrival');
 	return result;
 }
 
 describe('an arrival', () => {
-	it('stores the item once with a post receipt by its author, at depth 0', () => {
-		const { item, receipt, duplicate } = arrived(email());
+	it('stores the item once with a post receipt by its author, at depth 0', async () => {
+		const { item, receipt, duplicate } = await arrived(email());
 
 		expect(duplicate).toBe(false);
 		expect(item).toMatchObject({
@@ -109,9 +109,9 @@ describe('an arrival', () => {
 		expect(store.trail(null, 1).items[0]).toEqual(receipt);
 	});
 
-	it('is the same item when redelivered: same sender id, nothing new written', () => {
-		const first = arrived(email());
-		const again = arrived(email({ body: 'different bytes, same Message-ID' }), 2);
+	it('is the same item when redelivered: same sender id, nothing new written', async () => {
+		const first = await arrived(email());
+		const again = await arrived(email({ body: 'different bytes, same Message-ID' }), 2);
 
 		expect(again).toEqual({ ...first, duplicate: true });
 		expect(query({}).items).toHaveLength(1);
@@ -120,24 +120,27 @@ describe('an arrival', () => {
 		);
 	});
 
-	it('answers what a message already made before its body is read, and nothing for a new one', () => {
+	it('answers what a message already made before its body is read, and nothing for a new one', async () => {
 		const draft = email();
-		expect(store.arrivedAs(draft.externalId!, draft.author)).toBeNull();
-		const first = arrived(draft);
-		expect(store.arrivedAs(draft.externalId!, draft.author)).toEqual({ ...first, duplicate: true });
-		expect(store.arrivedAs(draft.externalId!, 'person:someone-else@example.com')).toBeNull();
+		expect(await store.arrivedAs(draft.externalId!, draft.author)).toBeNull();
+		const first = await arrived(draft);
+		expect(await store.arrivedAs(draft.externalId!, draft.author)).toEqual({
+			...first,
+			duplicate: true
+		});
+		expect(await store.arrivedAs(draft.externalId!, 'person:someone-else@example.com')).toBeNull();
 	});
 
-	it('dedupes by content hash when the sender gives no id', () => {
-		arrived(email({ externalId: null, contentHash: 'sha256:same' }));
-		const again = arrived(email({ externalId: null, contentHash: 'sha256:same' }), 2);
+	it('dedupes by content hash when the sender gives no id', async () => {
+		await arrived(email({ externalId: null, contentHash: 'sha256:same' }));
+		const again = await arrived(email({ externalId: null, contentHash: 'sha256:same' }), 2);
 		expect(again.duplicate).toBe(true);
 		expect(again.item.externalId).toBe('sha256:same');
 	});
 
-	it('writes entities for its author, locale, and the people it names, with labels and counts', () => {
-		arrived(email());
-		arrived(email({ externalId: 'm2@example.com', edges: [] }), 5);
+	it('writes entities for its author, locale, and the people it names, with labels and counts', async () => {
+		await arrived(email());
+		await arrived(email({ externalId: 'm2@example.com', edges: [] }), 5);
 
 		const view = store.item(query({}).items[1].id);
 		expect(view?.entities).toEqual(
@@ -167,21 +170,21 @@ describe('an arrival', () => {
 		);
 	});
 
-	it('never takes chat: chat arrives through post, which starts a turn', () => {
-		expect(() => arrived(email({ channel: 'chat' }))).toThrow(/post/);
+	it('never takes chat: chat arrives through post, which starts a turn', async () => {
+		await expect(arrived(email({ channel: 'chat' }))).rejects.toThrow(/post/);
 	});
 
-	it('is refused by a home that was never born', () => {
+	it('is refused by a home that was never born', async () => {
 		const empty = new AgentStore(memoryStorage());
 		empty.migrate();
-		expect(empty.arrive({ draft: email(), at: t0 })).toBeNull();
+		expect(await empty.arrive({ draft: email(), at: t0 })).toBeNull();
 	});
 });
 
 describe('the inbox', () => {
 	beforeEach(async () => {
-		arrived(email(), 1);
-		arrived(
+		await arrived(email(), 1);
+		await arrived(
 			{
 				...email(),
 				channel: 'webhook',
@@ -256,9 +259,9 @@ describe('the inbox', () => {
 });
 
 describe('an item and the graph around it', () => {
-	it('answers who, the thread, and what replied to it', () => {
-		const first = arrived(email(), 1);
-		const reply = arrived(
+	it('answers who, the thread, and what replied to it', async () => {
+		const first = await arrived(email(), 1);
+		const reply = await arrived(
 			email({
 				externalId: 'm2@example.com',
 				author: 'person:carol@example.org',
@@ -270,7 +273,10 @@ describe('an item and the graph around it', () => {
 			}),
 			2
 		);
-		arrived(email({ locale: 'email:other', externalId: 'm9@x', contentHash: 'sha256:ddd' }), 3);
+		await arrived(
+			email({ locale: 'email:other', externalId: 'm9@x', contentHash: 'sha256:ddd' }),
+			3
+		);
 
 		const view = store.item(first.item.id);
 		expect(view?.item.body).toMatch(/Allotment Swap/);
@@ -334,8 +340,8 @@ describe('an item and the graph around it', () => {
 		expect(store.item('nope')).toBeNull();
 	});
 
-	it('reads as one graph through the graph_edge view', () => {
-		const { item } = arrived(email());
+	it('reads as one graph through the graph_edge view', async () => {
+		const { item } = await arrived(email());
 		const rows = storage.db
 			.prepare(`SELECT kind, to_key FROM graph_edge WHERE item_id = ? ORDER BY kind, to_key`)
 			.all(item.id);
@@ -371,8 +377,8 @@ describe('the webhook secret', () => {
 
 describe('the interpret seam', () => {
 	it('costs an arrival nothing and hands each item on once, oldest first', async () => {
-		arrived(email(), 1);
-		arrived(email({ externalId: 'm2', contentHash: 'sha256:2' }), 2);
+		await arrived(email(), 1);
+		await arrived(email({ externalId: 'm2', contentHash: 'sha256:2' }), 2);
 		expect(store.pending()).toEqual([]); // no outbox row per arrival
 
 		const batches: InterpretBatch[] = [];
@@ -397,7 +403,7 @@ describe('the interpret seam', () => {
 	});
 
 	it('offers a batch again when the interpreter refuses it', async () => {
-		arrived(email(), 1);
+		await arrived(email(), 1);
 		await expect(
 			deliverOutbox(store, {
 				directory: { project: async () => {} },
@@ -465,5 +471,87 @@ describe('moving a stage 2 home into the inbox', () => {
 		});
 		expect(retry !== 'conflict' && retry?.message.id).toBe('m1');
 		expect(db.prepare(`SELECT name FROM sqlite_master WHERE name = 'message'`).all()).toEqual([]);
+	});
+});
+
+describe('entities on first sight (stage 9)', () => {
+	const sender = 'person:bob@example.com';
+	const fromBob = (n: number, label: string | null) =>
+		email({
+			author: sender,
+			authorLabel: label,
+			externalId: `b${n}@example.com`,
+			contentHash: `sha256:b${n}`,
+			edges: []
+		});
+	/** Rows the entity statements of the next arrival wrote. */
+	const entityRows = async (draft: ItemDraft, minutes: number) => {
+		const from = storage.statements.length;
+		await arrived(draft, minutes);
+		return storage.statements
+			.slice(from)
+			.filter((s) => /INSERT INTO entity/.test(s.query))
+			.reduce((sum, s) => sum + s.rowsWritten, 0);
+	};
+	const entity = (key: string) =>
+		store.item(query({}).items[0].id)?.entities.find((e) => e.key === key);
+
+	it('writes a new sender once, with first seen the arrival time', async () => {
+		expect(await entityRows(fromBob(1, 'Bob'), 1)).toBe(2); // the sender and the thread
+		expect(entity(sender)).toEqual({
+			key: sender,
+			label: 'Bob',
+			firstSeen: at(1),
+			lastSeen: at(1),
+			items: 1
+		});
+	});
+
+	it('writes nothing for a sender seen again with the same name, and still counts it', async () => {
+		await arrived(fromBob(1, 'Bob'), 1);
+		expect(await entityRows(fromBob(2, 'Bob'), 5)).toBe(0);
+		expect(await entityRows(fromBob(3, null), 6)).toBe(0);
+		expect(entity(sender)).toMatchObject({
+			label: 'Bob',
+			firstSeen: at(1),
+			lastSeen: at(6),
+			items: 3
+		});
+	});
+
+	it('writes a label the sender did not have once, and nothing after', async () => {
+		await arrived(fromBob(1, null), 1);
+		expect(await entityRows(fromBob(2, 'Bob'), 2)).toBe(1);
+		expect(await entityRows(fromBob(3, 'Bob'), 3)).toBe(0);
+		expect(entity(sender)?.label).toBe('Bob');
+	});
+
+	it('shows the newest label when a name changes', async () => {
+		await arrived(fromBob(1, 'Bob'), 1);
+		expect(await entityRows(fromBob(2, 'Robert'), 2)).toBe(1);
+		expect(entity(sender)?.label).toBe('Robert');
+	});
+
+	it('counts an item once however many roles name the key, and never counts a reply-to', async () => {
+		await arrived(email(), 1); // carol is sent-to and mentioned: one item
+		await arrived(
+			email({
+				author: 'person:carol@example.org',
+				authorLabel: null,
+				externalId: 'm3@example.com',
+				contentHash: 'sha256:m3',
+				edges: [
+					{ kind: 'sent-to', to: 'person:carol@example.org' },
+					{ kind: 'reply-to', to: 'email:m1@example.com' }
+				]
+			}),
+			4
+		);
+		expect(entity('person:carol@example.org')).toMatchObject({
+			label: 'Carol C',
+			firstSeen: at(1),
+			lastSeen: at(4),
+			items: 2
+		});
 	});
 });

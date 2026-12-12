@@ -19,7 +19,11 @@ import type { Message, MessageStatus } from '../../domain/message';
 // One **item** table holds everything that arrived, on every channel (ADR 0004's "source", stored
 // once). Its indexes are the structural graph's cheapest edges:
 //
-//   item_external_idx (external_id, author)  the retry/redelivery key; also "which item is <msgid>"
+//   item_external_idx (external_id, author)  the retry/redelivery key, until home migration 8
+//                                            (stage 9). Since then an item with a sender's id has an
+//                                            id derived from it (`itemIdOf`), so `id` is the key,
+//                                            and item_legacy_external_idx keeps the check for items
+//                                            stored before it.
 //   item_author_idx   (author, n)            `from`: everything from person X, newest first
 //   item_locale_idx   (locale, n)            `in-locale`: the thread or conversation, newest first
 //   item_chat_seq_idx (seq) WHERE chat       the chat change feed (chat items only pay for it)
@@ -27,6 +31,8 @@ import type { Message, MessageStatus } from '../../domain/message';
 //
 // So `from`, `in-locale`, and `caused-by` are read from item columns and cost no edge rows. The
 // `edge` table holds only what an item's own columns can't say: `reply-to`, `sent-to`, `mentions`.
+// An `entity` row is written on first sight and again only for a new label; when it was last seen,
+// and by how many items, is read from these same indexes (stage 9).
 // The `graph_edge` view unions both, so the graph reads as one table of edges.
 //
 // Full-text search is an FTS5 *external-content* table over `item`: it indexes subject and body
@@ -165,12 +171,14 @@ export type EdgeRow = {
 	created_at: number;
 };
 
+/**
+ * What an entity row holds that is read. `last_seen` and `items` stay in the table, unwritten since
+ * stage 9: they are computed from the items that name the key (`AgentStore.entitySeen`).
+ */
 export type EntityRow = {
 	key: string;
 	label: string | null;
 	first_seen: number;
-	last_seen: number;
-	items: number;
 };
 
 // Cursors are opaque base64url. The chat feed's is `m<seq>`; the inbox's is `i<n>`, the arrival
@@ -293,12 +301,12 @@ export function toEdge(row: EdgeRow): Edge {
 	};
 }
 
-export function toEntity(row: EntityRow): Entity {
+export function toEntity(row: EntityRow, seen: { lastSeen: number; items: number }): Entity {
 	return {
 		key: row.key,
 		label: row.label,
 		firstSeen: new Date(row.first_seen),
-		lastSeen: new Date(row.last_seen),
-		items: row.items
+		lastSeen: new Date(seen.lastSeen),
+		items: seen.items
 	};
 }

@@ -266,9 +266,10 @@ async function runTurn(
 ): Promise<void> {
 	const { homes } = ports;
 	const { agentId, messageId } = message;
-	const context = await homes.turnContext(agentId, messageId);
+	const context = await homes.turnContext(agentId, messageId, delivery.attempt);
 	tally.home(context?.meter);
-	if (!context) return; // settled, or unknown: a redelivery has nothing to do
+	// Settled, unknown, or already being answered by another delivery: nothing to do.
+	if (!context) return;
 	tally.tainted = context.tainted;
 
 	// Already proposed: resume the action, never think or propose again.

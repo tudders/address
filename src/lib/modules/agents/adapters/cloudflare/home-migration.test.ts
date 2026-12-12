@@ -1,0 +1,470 @@
+import { describe, expect, it } from 'vitest';
+
+import { itemIdOf } from '../../domain/item';
+import type { ActionTurn, Turns } from '../../ports/turns';
+import { AgentStore, type AgentStorage, schemaVersion } from './agent-store';
+import { deliverOutbox } from './deliver-outbox';
+import { memoryStorage } from './memory-storage.testing';
+
+// Home migration 8 (agents stage 9): the item's id becomes its redelivery key, `item_external_idx`
+// goes, and a partial index keeps the check for items stored before it. Each home migrates itself
+// when it next wakes, from whatever version it is at: production's homes are at 5, stage 6's at 7.
+
+type Db = ReturnType<typeof memoryStorage>['db'];
+
+async function sha256(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return `sha256:${Buffer.from(digest).toString('hex')}`;
+}
+
+/** The entity upsert stage 6 ran for every item, so stored counters are what stage 6 left. */
+function stage6Entities(
+	db: Db,
+	item: { author: string; locale: string; at: number },
+	to: string[]
+) {
+	for (const key of new Set([item.author, item.locale, ...to])) {
+		db.prepare(
+			`INSERT INTO entity (key, label, first_seen, last_seen, items) VALUES (?, NULL, ?, ?, 1)
+			 ON CONFLICT (key) DO UPDATE SET
+				label = COALESCE(excluded.label, label),
+				last_seen = MAX(last_seen, excluded.last_seen),
+				items = items + 1`
+		).run(key, item.at, item.at);
+	}
+}
+
+const tableRows = (db: Db, table: string, columns = '*') =>
+	db.prepare(`SELECT ${columns} FROM ${table} ORDER BY 1, 2`).all();
+
+const indexNames = (db: Db) =>
+	(
+		db
+			.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'item'`)
+			.all() as {
+			name: string;
+		}[]
+	).map((row) => row.name);
+
+const metaValue = (db: Db, key: string) =>
+	(db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: number } | undefined)
+		?.value;
+
+const receiptColumns = `id, actor, verb, target, target_version, result, content_hash, occurred_at,
+	cause_id, root_cause_id, depth, witness, signature`;
+
+/**
+ * A home as production holds it (migration 5): chat with a reply, a message still waiting with its
+ * `turn` outbox row, an email, a webhook item, issued addresses, receipts, and entity counters.
+ */
+async function productionHome() {
+	const storage = memoryStorage();
+	const store = new AgentStore(storage);
+	store.migrate(5);
+	const db = storage.db;
+	const hello = await sha256('Find me an allotment forum');
+	const waiting = await sha256('Any news?');
+	db.exec(`
+		INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at, discoverable)
+		VALUES ('agent-1', 'Scout', 'Find forums', 1, 0, 0, 1);
+		INSERT INTO receipt (${receiptColumns}) VALUES
+			('r-birth', 'user:sam', 'create', 'agent:agent-1', 1, 'ok', 'h', 0, NULL, 'r-birth', 0, 'platform', NULL),
+			('r-addr', 'user:sam', 'grant', 'agent:agent-1/address/addr-owner', 1, 'ok', 'h', 0, 'r-birth', 'r-birth', 1, 'platform', NULL),
+			('r-addr2', 'user:sam', 'grant', 'agent:agent-1/address/addr-2', 1, 'ok', 'h', 500, NULL, 'r-addr2', 0, 'platform', NULL),
+			('r-m1', 'user:sam', 'post', 'agent:agent-1/message/m1', 1, 'ok', '${hello}', 1000, NULL, 'r-m1', 0, 'platform', NULL),
+			('r-m2', 'agent:agent-1', 'post', 'agent:agent-1/message/m2', 1, 'ok', 'h', 2000, 'r-m1', 'r-m1', 1, 'platform', NULL),
+			('r-e1', 'person:bob@example.com', 'post', 'agent:agent-1/inbox/e1', 1, 'ok', 'sha256:e1', 3000, NULL, 'r-e1', 0, 'platform', NULL),
+			('r-w1', 'hook:zapier', 'post', 'agent:agent-1/inbox/w1', 1, 'ok', 'sha256:w1', 4000, NULL, 'r-w1', 0, 'platform', NULL),
+			('r-m3', 'user:sam', 'post', 'agent:agent-1/message/m3', 1, 'ok', '${waiting}', 5000, NULL, 'r-m3', 0, 'platform', NULL);
+		INSERT INTO mail_address (id, local_part, given_to, label, accept, sender, until, issued_at, revoked_at, receipt_id) VALUES
+			('addr-owner', 'scout.0000000000000000', 'user:sam', 'Owner', 'anyone', NULL, NULL, 0, NULL, 'r-addr'),
+			('addr-2', 'scout.1111111111111111', 'person:bob@example.com', NULL, 'sender', 'bob@example.com', NULL, 500, 600, 'r-addr2');
+		INSERT INTO item (id, channel, locale, author, trust, subject, body, content_hash, external_id, attachments, meta, received_at, cause_id, seq, status, reason, receipt_id) VALUES
+			('m1', 'chat', 'chat:owner', 'user:sam', 'instruction', NULL, 'Find me an allotment forum', '${hello}', 'c-1', NULL, NULL, 1000, NULL, 2, 'answered', NULL, 'r-m1'),
+			('m2', 'chat', 'chat:owner', 'agent:agent-1', 'content', NULL, 'received', 'h', NULL, NULL, NULL, 2000, 'm1', 3, 'delivered', NULL, 'r-m2'),
+			('e1', 'email', 'email:<e1@example.com>', 'person:bob@example.com', 'content', 'Seeds', 'Any spare seed potatoes?', 'sha256:e1', '<e1@example.com>', '[{"key":"k","name":null,"type":"text/plain","size":1}]', '{"messageId":"<e1@example.com>"}', 3000, NULL, NULL, NULL, NULL, 'r-e1'),
+			('w1', 'webhook', 'hook:zapier', 'hook:zapier', 'instruction', 'Welcome', 'Post a welcome', 'sha256:w1', 'evt_1', NULL, NULL, 4000, NULL, NULL, NULL, NULL, 'r-w1'),
+			('m3', 'chat', 'chat:owner', 'user:sam', 'instruction', NULL, 'Any news?', '${waiting}', 'c-3', NULL, NULL, 5000, NULL, 4, 'delivered', NULL, 'r-m3');
+		INSERT INTO edge (from_key, kind, to_key, item_id, created_at) VALUES
+			('item:e1', 'sent-to', 'agent:agent-1', 'e1', 3000),
+			('item:w1', 'mentions', 'place:allotment-swap', 'w1', 4000);
+		INSERT INTO outbox (id, kind, payload, created_at) VALUES ('o-m3', 'turn', '{"messageId":"m3","rows":9}', 5000);
+	`);
+	stage6Entities(db, { author: 'user:sam', locale: 'chat:owner', at: 1000 }, []);
+	stage6Entities(db, { author: 'agent:agent-1', locale: 'chat:owner', at: 2000 }, []);
+	stage6Entities(
+		db,
+		{ author: 'person:bob@example.com', locale: 'email:<e1@example.com>', at: 3000 },
+		['agent:agent-1']
+	);
+	stage6Entities(db, { author: 'hook:zapier', locale: 'hook:zapier', at: 4000 }, [
+		'place:allotment-swap'
+	]);
+	stage6Entities(db, { author: 'user:sam', locale: 'chat:owner', at: 5000 }, []);
+	return { storage, db };
+}
+
+/** What every table held, in the columns it had before the migration. */
+function snapshot(db: Db) {
+	return {
+		receipt: tableRows(db, 'receipt', receiptColumns),
+		item: tableRows(db, 'item'),
+		mail_address: tableRows(db, 'mail_address'),
+		edge: tableRows(db, 'edge'),
+		entity: tableRows(db, 'entity'),
+		outbox: tableRows(db, 'outbox'),
+		profile: tableRows(db, 'profile', 'agent_id, name, purpose, version, born_at, discoverable')
+	};
+}
+
+const recordingTurns = () => {
+	const begun: string[] = [];
+	const acted: ActionTurn[] = [];
+	const turns: Turns = {
+		begin: async (turn) => {
+			begun.push(turn.messageId);
+			return null;
+		},
+		act: async (action) => {
+			acted.push(action);
+		}
+	};
+	return { begun, acted, turns };
+};
+const directory = { project: async () => {} };
+const now = () => new Date(10_000);
+
+describe('home migration 8, from production (migration 5)', () => {
+	it('runs migrations 6, 7, and 8 in order and keeps every row', async () => {
+		const { storage, db } = await productionHome();
+		const before = snapshot(db);
+
+		const store = new AgentStore(storage);
+		expect(store.wake()).toBe(true);
+
+		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
+		expect(schemaVersion).toBe(8);
+		expect(snapshot(db)).toEqual({
+			...before,
+			// Migration 7: the agent's own words are `self`.
+			item: before.item.map((row) =>
+				(row as { id: string }).id === 'm2' ? { ...row, trust: 'self' } : row
+			)
+		});
+	});
+
+	it('records the legacy bound and swaps the redelivery index for the partial one', async () => {
+		const { storage, db } = await productionHome();
+		new AgentStore(storage).wake();
+
+		expect(metaValue(db, 'legacy_items_through')).toBe(5);
+		expect(indexNames(db)).not.toContain('item_external_idx');
+		expect(indexNames(db)).toContain('item_legacy_external_idx');
+		const sql = (
+			db.prepare(`SELECT sql FROM sqlite_master WHERE name = 'item_legacy_external_idx'`).get() as {
+				sql: string;
+			}
+		).sql;
+		expect(sql).toMatch(/WHERE external_id IS NOT NULL AND n <= 5$/);
+	});
+
+	it('still finds a chat message sent before the migration when its client retries', async () => {
+		const { storage } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		const written = store.rowsWritten;
+
+		const retry = await store.post({
+			draft: { body: 'Find me an allotment forum', clientId: 'c-1' },
+			author: 'user:sam',
+			at: new Date(9000)
+		});
+
+		expect(retry !== 'conflict' && retry?.message.id).toBe('m1');
+		expect(store.rowsWritten).toBe(written);
+		expect(
+			await store.post({
+				draft: { body: 'Something else', clientId: 'c-1' },
+				author: 'user:sam',
+				at: new Date(9000)
+			})
+		).toBe('conflict');
+		expect(store.messages(null, 50).items).toHaveLength(3);
+	});
+
+	it('reads the legacy items through the partial index, with the bound as a literal', async () => {
+		const { storage, db } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		const from = storage.statements.length;
+
+		await store.arrivedAs('<e1@example.com>', 'person:bob@example.com');
+
+		const legacy = storage.statements.slice(from).find((s) => /n <= 5/.test(s.query));
+		expect(legacy).toBeDefined();
+		const plan = db.prepare(`EXPLAIN QUERY PLAN ${legacy!.query}`).all(...legacy!.bindings) as {
+			detail: string;
+		}[];
+		expect(plan.map((step) => step.detail).join('\n')).toMatch(/item_legacy_external_idx/);
+	});
+
+	it('stops redelivered mail and webhooks from before the migration, writing nothing', async () => {
+		const { storage } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		const written = store.rowsWritten;
+
+		const earlier = await store.arrivedAs('<e1@example.com>', 'person:bob@example.com');
+		expect(earlier).toMatchObject({ item: { id: 'e1' }, receipt: { id: 'r-e1' }, duplicate: true });
+		const again = await store.arrive({
+			draft: {
+				channel: 'email',
+				locale: 'email:<e1@example.com>',
+				author: 'person:bob@example.com',
+				trust: 'content',
+				subject: 'Seeds',
+				body: 'Any spare seed potatoes?',
+				contentHash: 'sha256:e1',
+				externalId: '<e1@example.com>',
+				attachments: [],
+				meta: null,
+				edges: []
+			},
+			at: new Date(9000)
+		});
+		expect(again).toMatchObject({ item: { id: 'e1' }, duplicate: true });
+		const hook = await store.arrive({
+			draft: {
+				channel: 'webhook',
+				locale: 'hook:zapier',
+				author: 'hook:zapier',
+				trust: 'instruction',
+				subject: 'Welcome',
+				body: 'Post a welcome',
+				contentHash: 'sha256:w1',
+				externalId: 'evt_1',
+				attachments: [],
+				meta: null,
+				edges: []
+			},
+			at: new Date(9000)
+		});
+		expect(hook).toMatchObject({ item: { id: 'w1' }, duplicate: true });
+		expect(store.rowsWritten).toBe(written);
+	});
+
+	it('gives a new item a derived id that never enters the legacy index', async () => {
+		const { storage, db } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+
+		const sent = await store.post({
+			draft: { body: 'New here', clientId: 'c-9' },
+			author: 'user:sam',
+			at: new Date(9000)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+
+		expect(sent.message.id).toBe(await itemIdOf('user:sam', 'c-9'));
+		const legacy = db
+			.prepare(
+				`SELECT id FROM item INDEXED BY item_legacy_external_idx
+				 WHERE external_id IS NOT NULL AND n <= 5 ORDER BY n`
+			)
+			.all() as { id: string }[];
+		expect(legacy.map((row) => row.id)).toEqual(['m1', 'e1', 'w1', 'm3']);
+		const retry = await store.post({
+			draft: { body: 'New here', clientId: 'c-9' },
+			author: 'user:sam',
+			at: new Date(9001)
+		});
+		expect(retry).toEqual(sent);
+	});
+
+	it('delivers the waiting turn outbox row once, and the watermark then skips it', async () => {
+		const { storage } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		const { begun, turns } = recordingTurns();
+
+		await deliverOutbox(store, { directory, turns, now });
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(begun).toEqual(['m3']);
+		expect(store.pending()).toEqual([]);
+		expect(store.messages(null, 50).items.find((m) => m.id === 'm3')?.status).toBe('thinking');
+	});
+
+	it("shows every entity with the same items and last seen that stage 6's counters held", async () => {
+		const { storage, db } = await productionHome();
+		const stored = new Map(
+			(
+				db.prepare(`SELECT key, last_seen, items FROM entity`).all() as {
+					key: string;
+					last_seen: number;
+					items: number;
+				}[]
+			).map((row) => [row.key, row])
+		);
+		const store = new AgentStore(storage);
+		store.wake();
+
+		const shown = ['m1', 'm2', 'e1', 'w1', 'm3'].flatMap((id) => store.item(id)?.entities ?? []);
+		expect(new Set(shown.map((entity) => entity.key))).toEqual(new Set(stored.keys()));
+		for (const entity of shown) {
+			const counter = stored.get(entity.key)!;
+			expect([entity.key, entity.items, entity.lastSeen.getTime()]).toEqual([
+				entity.key,
+				counter.items,
+				counter.last_seen
+			]);
+		}
+	});
+});
+
+/** A home as stage 6 left it (migration 7): a public forum waiting for an admin. */
+async function stage6Home() {
+	const storage = memoryStorage();
+	const store = new AgentStore(storage, undefined, () => '3f2a8c4e-1b2d-4e5f-8a9b-0c1d2e3f4a5b');
+	store.migrate(7);
+	const db = storage.db;
+	const hello = await sha256('Create a public forum called Seed Library');
+	const input = JSON.stringify({
+		tool: 'create_forum',
+		title: 'Seed Library',
+		visibility: 'public'
+	});
+	db.exec(`
+		INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at, discoverable,
+			organization_id, born_by, jurisdiction)
+		VALUES ('agent-1', 'Scout', 'Find forums', 1, 0, 0, 1, 'org-a', 'user:sam', NULL);
+		INSERT INTO receipt (${receiptColumns}, action_id) VALUES
+			('r-m1', 'user:sam', 'post', 'agent:agent-1/message/m1', 1, 'ok', '${hello}', 1000, NULL, 'r-m1', 0, 'platform', NULL, NULL),
+			('r-m2', 'agent:agent-1', 'post', 'agent:agent-1/message/m2', 1, 'ok', 'h', 2000, 'r-m1', 'r-m1', 1, 'platform', NULL, NULL);
+		INSERT INTO item (id, channel, locale, author, trust, body, content_hash, external_id, received_at, cause_id, seq, status, receipt_id) VALUES
+			('m1', 'chat', 'chat:owner', 'user:sam', 'instruction', 'Create a public forum called Seed Library', '${hello}', 'c-1', 1000, NULL, 2, 'answered', 'r-m1'),
+			('m2', 'chat', 'chat:owner', 'agent:agent-1', 'self', 'Scout needs an admin to approve this first', 'h', NULL, 2000, 'm1', 3, 'delivered', 'r-m2');
+		INSERT INTO action (id, message_id, cause_receipt_id, initiator, tool, destination, visibility,
+			input, input_hash, tainted, status, reason, result, receipt_id, created_at, updated_at)
+		VALUES ('a1', 'm1', 'r-m1', 'user:sam', 'create_forum', 'place:3f2a8c4e-1b2d-4e5f-8a9b-0c1d2e3f4a5b',
+			'public', '${input}', 'sha256:input', 0, 'awaiting_approval', NULL, NULL, NULL, 2000, 2000);
+		INSERT INTO approval (id, action_id, reason, status, requested_at)
+		VALUES ('p1', 'a1', 'public', 'pending', 2000);
+	`);
+	return { storage, db };
+}
+
+describe('home migration 8, from stage 6 (migration 7)', () => {
+	it('keeps a pending approval, which still grants, runs once, and completes', async () => {
+		const { storage } = await stage6Home();
+		const store = new AgentStore(storage);
+		store.wake();
+
+		expect(store.approvals('pending', null, 10).items.map((view) => view.id)).toEqual(['p1']);
+		const granted = store.resolveApproval('p1', {
+			decision: 'grant',
+			actor: 'user:sam',
+			at: new Date(3000)
+		});
+		expect(granted).toMatchObject({ fresh: true, action: { id: 'a1', status: 'ready' } });
+
+		const { begun, acted, turns } = recordingTurns();
+		await deliverOutbox(store, { directory, turns, now });
+		await deliverOutbox(store, { directory, turns, now });
+		expect(acted.map((action) => action.actionId)).toEqual(['a1']);
+		expect(begun).toEqual([]); // the message is settled; the watermark starts nothing
+
+		const completed = await store.complete(
+			'a1',
+			{
+				ok: true,
+				result: {
+					kind: 'created',
+					placeId: '3f2a8c4e-1b2d-4e5f-8a9b-0c1d2e3f4a5b',
+					placeReceiptId: 'place-r'
+				}
+			},
+			'Created Seed Library',
+			new Date(4000)
+		);
+		expect(completed?.action.status).toBe('completed');
+	});
+
+	it('finds the message by its old key on a retry', async () => {
+		const { storage } = await stage6Home();
+		const store = new AgentStore(storage);
+		store.wake();
+
+		const retry = await store.post({
+			draft: { body: 'Create a public forum called Seed Library', clientId: 'c-1' },
+			author: 'user:sam',
+			at: new Date(9000)
+		});
+		expect(retry !== 'conflict' && retry?.message.id).toBe('m1');
+	});
+});
+
+describe('home migration 8, interrupted', () => {
+	it('keeps nothing it did when it fails partway, and the next wake runs it again', async () => {
+		const { storage, db } = await stage6Home();
+		let fail = true;
+		const flaky: AgentStorage = {
+			sql: {
+				exec(query, ...bindings) {
+					if (fail && /DROP INDEX item_external_idx/.test(query)) {
+						throw new Error('the object was reset');
+					}
+					return storage.sql.exec(query, ...bindings);
+				}
+			},
+			transactionSync: (closure) => storage.transactionSync(closure)
+		};
+
+		expect(() => new AgentStore(flaky).wake()).toThrow('the object was reset');
+		expect(metaValue(db, 'schema_version')).toBe(7);
+		expect(metaValue(db, 'legacy_items_through')).toBeUndefined();
+		expect(indexNames(db)).toContain('item_external_idx');
+		expect(indexNames(db)).not.toContain('item_legacy_external_idx');
+
+		fail = false;
+		new AgentStore(flaky).wake();
+		expect(metaValue(db, 'schema_version')).toBe(8);
+		expect(metaValue(db, 'legacy_items_through')).toBe(2);
+	});
+});
+
+describe('a home born after stage 9', () => {
+	it('has the legacy bound 0, and no lookup ever reads the legacy index', async () => {
+		const storage = memoryStorage();
+		const store = new AgentStore(storage);
+		await store.birth({
+			agentId: 'agent-1',
+			name: 'Scout',
+			purpose: 'Find forums',
+			owner: { organizationId: 'org-a', bornBy: 'user:sam', jurisdiction: null },
+			actor: 'user:sam',
+			bornAt: new Date(0),
+			ownerAddress: {
+				id: 'addr-owner',
+				localPart: 'scout.0000000000000000',
+				givenTo: 'user:sam',
+				label: 'Owner',
+				policy: { accept: 'anyone' },
+				until: null,
+				actor: 'user:sam',
+				at: new Date(0)
+			}
+		});
+		expect(metaValue(storage.db, 'legacy_items_through')).toBe(0);
+
+		const post = () =>
+			store.post({ draft: { body: 'hi', clientId: 'c-1' }, author: 'user:sam', at: new Date(1) });
+		await post();
+		await post();
+		await store.arrivedAs('<x@example.com>', 'person:x@example.com');
+
+		const lookups = storage.statements.filter((s) => /^\s*SELECT\b/.test(s.query));
+		expect(lookups.some((s) => /FROM item\s+WHERE id = \?/.test(s.query))).toBe(true);
+		expect(lookups.filter((s) => /\bn <= /.test(s.query))).toEqual([]);
+	});
+});

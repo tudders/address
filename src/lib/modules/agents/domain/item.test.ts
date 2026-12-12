@@ -4,6 +4,7 @@ import { InvalidInboxQueryError } from './errors';
 import {
 	ftsQueryOf,
 	hookKey,
+	itemIdOf,
 	mentionsIn,
 	parseInboxQuery,
 	personKey,
@@ -143,5 +144,37 @@ describe('a preview', () => {
 		expect(preview.startsWith('Hello word')).toBe(true);
 		expect(preview).toHaveLength(280);
 		expect(preview.endsWith('…')).toBe(true);
+	});
+});
+
+describe('derived item ids (stage 9)', () => {
+	it('is the same for the same author and sender id, so a redelivery finds the item', async () => {
+		expect(await itemIdOf('user:sam', 'c-1')).toBe(await itemIdOf('user:sam', 'c-1'));
+	});
+
+	it('is 26 lowercase Crockford base32 characters, the shape of every other id', async () => {
+		expect(await itemIdOf('person:bob@example.com', '<m1@example.com>')).toMatch(
+			/^[0-9a-hjkmnp-tv-z]{26}$/
+		);
+	});
+
+	it("is scoped to its author: two senders' same id is two items", async () => {
+		expect(await itemIdOf('user:sam', 'c-1')).not.toBe(await itemIdOf('user:alice', 'c-1'));
+	});
+
+	it('cannot be forged by moving characters between the author and the id', async () => {
+		expect(await itemIdOf('user:a', 'bc')).not.toBe(await itemIdOf('user:ab', 'c'));
+	});
+
+	it('is the first 130 bits of SHA-256 over the author, a NUL, and the sender id', async () => {
+		const digest = new Uint8Array(
+			await crypto.subtle.digest('SHA-256', new TextEncoder().encode('user:sam\u0000c-1'))
+		);
+		const bits = [...digest].map((byte) => byte.toString(2).padStart(8, '0')).join('');
+		const alphabet = '0123456789abcdefghjkmnpqrstvwxyz';
+		const expected = Array.from({ length: 26 }, (_, i) =>
+			alphabet.charAt(parseInt(bits.slice(i * 5, i * 5 + 5), 2))
+		).join('');
+		expect(await itemIdOf('user:sam', 'c-1')).toBe(expected);
 	});
 });

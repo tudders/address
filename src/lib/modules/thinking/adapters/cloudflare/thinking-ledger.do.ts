@@ -5,6 +5,7 @@ import type { AgentKey } from '../../domain/routing';
 import type { SettingsChange } from '../../ports/settings-store';
 import type { ReservationRequest, Settlement } from '../../ports/usage-ledger';
 import { durableObject } from '$lib/platform/cloudflare/durable-objects';
+import { reportMeterFor, sendReports, type ReportPoint } from './ledger-reports';
 import { LedgerStore } from './ledger-store';
 
 /** Changes are reported to the organisation's rollup this long after the first, batched. */
@@ -21,15 +22,23 @@ const reportRetryMs = 60_000;
 // the RPC surface plus one job: a moment after its totals change, it reports the changed days to its
 // organisation's `ThinkingRollup`, so the owner's overview is one read. Reporting is best effort and
 // retried by alarm; the ledger never waits on it, and never on a model: a call reserves, returns,
-// and settles later, so the object is busy for milliseconds per thought.
+// and settles later, so the object is busy for milliseconds per thought. Each alarm run meters what
+// the reporting wrote, alarms included (`ledger-reports.ts`, agents stage 9).
 export class ThinkingLedger extends DurableObject<Env> {
 	private readonly store: LedgerStore;
 	/** False until the first write. An unwritten ledger answers defaults and stores nothing. */
 	private born = false;
+	/**
+	 * `setAlarm` calls not yet in a `report` point. Held in memory: an eviction between setting an
+	 * alarm and its run loses the count from the meter, never anything else.
+	 */
+	private alarmsSet = 0;
+	private readonly meter: (point: ReportPoint) => void;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.store = new LedgerStore(ctx.storage);
+		this.meter = reportMeterFor(env);
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.wake();
 		});
@@ -44,9 +53,15 @@ export class ThinkingLedger extends DurableObject<Env> {
 		return this.store;
 	}
 
+	/** Each `setAlarm` is billed as a row written, so each is counted for the meter. */
+	private async setAlarm(at: number): Promise<void> {
+		await this.ctx.storage.setAlarm(at);
+		this.alarmsSet += 1;
+	}
+
 	private async reportSoon(): Promise<void> {
 		if ((await this.ctx.storage.getAlarm()) === null) {
-			await this.ctx.storage.setAlarm(Date.now() + reportDelayMs);
+			await this.setAlarm(Date.now() + reportDelayMs);
 		}
 	}
 
@@ -89,18 +104,17 @@ export class ThinkingLedger extends DurableObject<Env> {
 
 	async alarm(): Promise<void> {
 		if (!this.born) return;
-		let failed = false;
-		for (const report of this.store.reports(new Date())) {
-			try {
-				const rollup = this.env.THINKING_ROLLUP;
-				await durableObject(rollup, report.organizationId).report(report);
-				this.store.reported(report.day, report.seq);
-			} catch (cause) {
-				failed = true;
-				console.error('thinking: could not report to the rollup', cause);
-			}
-		}
-		if (failed) await this.ctx.storage.setAlarm(Date.now() + reportRetryMs);
+		const rollup = this.env.THINKING_ROLLUP;
+		const sent = await sendReports(
+			this.store,
+			(organizationId) => durableObject(rollup, organizationId),
+			new Date()
+		);
+		if (sent && sent.failed > 0) await this.setAlarm(Date.now() + reportRetryMs);
 		else if (this.store.hasPendingReports()) await this.reportSoon();
+		if (sent) {
+			this.meter({ ...sent, alarmsSet: this.alarmsSet });
+			this.alarmsSet = 0;
+		}
 	}
 }

@@ -34,10 +34,10 @@ export type HomeRefusal = 'not_found' | 'unowned';
 // locks, and it costs nothing while idle.
 //
 // The SQL lives in `AgentStore` so it runs and is tested without the Workers runtime. This class is
-// the RPC surface plus the one thing only a Durable Object can do: deliver the outbox on an alarm —
-// profile changes to the directory, and stored messages to `Turns` to be answered. The alarm is
-// retried with backoff by the platform, re-armed on the next wake if it ever gives up, and nothing
-// is removed from the outbox until it has been handed on.
+// the RPC surface plus the one thing only a Durable Object can do: deliver on an alarm — profile
+// changes to the directory and granted actions from the outbox, and stored messages to `Turns` by
+// the turn watermark (stage 9). The alarm is retried with backoff by the platform, re-armed on the
+// next wake if it ever gives up, and nothing is forgotten until it has been handed on.
 export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
@@ -63,8 +63,11 @@ export class AgentHome extends DurableObject<Env> {
 		this.turns = queue ? queueTurns(queue) : placeholderTurns;
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.wake();
-			// An outbox left behind by a delivery that exhausted its retries is picked up again here.
-			if (this.born && this.store.pending(1).length > 0) await this.armDelivery();
+			// An outbox left behind by a delivery that exhausted its retries, or a message the turn
+			// watermark has not yet handed on (stage 9), is picked up again here.
+			if (this.born && (this.store.pending(1).length > 0 || this.store.turnWaiting())) {
+				await this.armDelivery();
+			}
 		});
 	}
 
@@ -109,7 +112,7 @@ export class AgentHome extends DurableObject<Env> {
 		return this.refusal(organizationId) ?? this.store.trail(cursor, limit);
 	}
 
-	/** Stores the message and returns at once. The answer arrives through the outbox alarm. */
+	/** Stores the message and returns at once. The alarm hands it on; the answer comes later. */
 	async post(organizationId: string, post: HomePost) {
 		const refused = this.refusal(organizationId);
 		if (refused) return refused;
@@ -125,7 +128,7 @@ export class AgentHome extends DurableObject<Env> {
 	/** Stores an email, webhook, or voice item and returns at once. Nothing thinks about it here. */
 	async arrive(arrival: HomeArrival) {
 		if (!this.born) return 'not_found' as const;
-		const arrived = this.store.arrive(arrival);
+		const arrived = await this.store.arrive(arrival);
 		if (arrived && !arrived.duplicate && this.interpreter) await this.armDelivery();
 		return arrived ?? ('not_found' as const);
 	}
@@ -173,7 +176,7 @@ export class AgentHome extends DurableObject<Env> {
 		if (owner === 'unowned') return 'unowned' as const;
 		const address = this.store.address(addressId);
 		if (!address) return null;
-		const earlier = seen ? this.store.arrivedAs(seen.externalId, seen.author) : null;
+		const earlier = seen ? await this.store.arrivedAs(seen.externalId, seen.author) : null;
 		return { address, organizationId: owner.organizationId, earlier };
 	}
 
@@ -198,9 +201,9 @@ export class AgentHome extends DurableObject<Env> {
 	// read off the Queue, never by an owner. Each is one read, or one transaction.
 
 	/** What a turn reads, and whether it is tainted. Null: settled, unknown, or nothing to answer. */
-	async turnContext(messageId: string) {
+	async turnContext(messageId: string, attempt?: number) {
 		if (!this.born) return null;
-		return this.store.turnContext(messageId);
+		return this.store.turnContext(messageId, attempt);
 	}
 
 	/** A granted action, its approval, and the agent, for the consumer to run. */

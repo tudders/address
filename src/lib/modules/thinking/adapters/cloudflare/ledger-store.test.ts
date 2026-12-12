@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { LedgerScope } from '../../domain/agent';
 import type { ModelProfile } from '../../domain/model';
 import type { ReservationRequest } from '../../ports/usage-ledger';
-import { LedgerStore, reservationTtlMs, schemaVersion } from './ledger-store';
+import { LedgerStore, ledgerMigrations, reservationTtlMs, schemaVersion } from './ledger-store';
 import { memoryStorage } from './memory-storage';
+import { dayMs, migrate } from './sql';
 
 // The ThinkingLedger Durable Object is a thin RPC shell over LedgerStore: one per agent. These tests
 // run the store's real SQL against Node's SQLite, with the same engine as the Workers runtime.
@@ -420,5 +421,228 @@ describe('a ledger that was never written to', () => {
 
 		ledger.migrate();
 		expect(new LedgerStore(empty).wake()).toBe(true);
+	});
+});
+
+// --- migration 5: the tables written per thought become `WITHOUT ROWID` (agents stage 9) ---------
+
+/** A ledger built by the shipped migrations up to `version`, with the rows a working agent has. */
+function ledgerAt(version: 3 | 4) {
+	const old = memoryStorage();
+	migrate(old, ledgerMigrations.slice(0, version));
+	const run = (query: string, ...bindings: (string | number | null)[]) =>
+		old.db.prepare(query).run(...bindings);
+	const body = JSON.stringify({
+		routes: [],
+		dailyBudgetMicroUsd: 18_000,
+		...(version >= 4 ? { key: { connectionId: 'conn-1', label: 'Personal' } } : {})
+	});
+	if (version >= 4) {
+		run(
+			`INSERT INTO settings (id, body, sealed_key, version, updated_at, updated_by)
+			 VALUES (1, ?, 'sealed-1', 3, ?, 'user:alice')`,
+			body,
+			t0.getTime()
+		);
+	} else {
+		run(
+			`INSERT INTO settings (id, body, version, updated_at, updated_by)
+			 VALUES (1, ?, 3, ?, 'user:alice')`,
+			body,
+			t0.getTime()
+		);
+	}
+	run(
+		`INSERT INTO owner (id, organization_id, agent_id, name, seq) VALUES (1, 'org-1', 'agent-1', 'Scout', 70)`
+	);
+	// 35 days of usage, two calls a day, each day with its running total.
+	for (let days = 0; days < 35; days++) {
+		const when = t0.getTime() - days * dayMs - 3_600_000;
+		const day = new Date(when).toISOString().slice(0, 10);
+		for (const call of [0, 1]) {
+			run(
+				`INSERT INTO usage VALUES (?, 'org-1', ?, ?, 'agent-1', 'reply', 'maker/fast', 'test',
+				 1800, 300, 600, 0, 2500, 'reported', 850, ?, 'answered', NULL)`,
+				`usage-${days}-${call}`,
+				when + call,
+				day,
+				`message-${days}-${call}`
+			);
+		}
+		run(
+			`INSERT INTO daily_total VALUES (?, 'agent-1', 'maker/fast', 'reply', 2, 2, 0, 0, 3600,
+			 600, 1200, 5000)`,
+			day
+		);
+	}
+	// A live reservation (a call in flight) and one abandoned an hour ago.
+	run(
+		`INSERT INTO reservation VALUES ('live-1', 'org-1', '2026-12-09', 'agent-1', 'reply',
+		 'maker/fast', 'test', 'message-live', 7000, ?)`,
+		t0.getTime() - 60_000
+	);
+	run(
+		`INSERT INTO reservation VALUES ('dead-1', 'org-1', '2026-12-09', 'agent-1', 'reply',
+		 'maker/fast', 'test', NULL, 7000, ?)`,
+		t0.getTime() - 3_600_000
+	);
+	run(`INSERT INTO pending_report VALUES ('2026-12-08', 69)`);
+	run(`INSERT INTO pending_report VALUES ('2026-12-09', 70)`);
+	return old;
+}
+
+/** Every row of every ledger table, in key order, to compare before and after. */
+function rows(db: ReturnType<typeof memoryStorage>['db']) {
+	const all = (query: string) => db.prepare(query).all();
+	return {
+		settings: all('SELECT * FROM settings'),
+		owner: all('SELECT * FROM owner'),
+		reservation: all('SELECT * FROM reservation ORDER BY id'),
+		usage: all('SELECT * FROM usage ORDER BY id'),
+		dailyTotal: all('SELECT * FROM daily_total ORDER BY day, agent, model, task'),
+		pendingReport: all('SELECT * FROM pending_report ORDER BY day')
+	};
+}
+
+const withoutRowid = (db: ReturnType<typeof memoryStorage>['db'], table: string) =>
+	/WITHOUT ROWID\s*$/i.test(
+		(db.prepare(`SELECT sql FROM sqlite_master WHERE name = ?`).get(table) as { sql: string }).sql
+	);
+
+describe.each([3, 4] as const)('a ledger at migration %i, woken by stage 9', (version) => {
+	it('keeps every row, and rebuilds the tables written per thought without a rowid', () => {
+		const old = ledgerAt(version);
+		const before = rows(old.db);
+		expect(before.usage).toHaveLength(70);
+
+		expect(new LedgerStore(old).wake()).toBe(true);
+
+		const after = rows(old.db);
+		expect(after).toEqual({
+			...before,
+			// Migration 4 added the seal column; a ledger from 3 has none to keep.
+			settings: version === 3 ? [{ ...before.settings[0], sealed_key: null }] : before.settings
+		});
+		expect(old.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({
+			value: schemaVersion
+		});
+		for (const table of ['reservation', 'usage', 'pending_report']) {
+			expect(withoutRowid(old.db, table)).toBe(true);
+		}
+		// `daily_total` keeps its rowid, which stage 6's `prune` deletes by.
+		expect(withoutRowid(old.db, 'daily_total')).toBe(false);
+		expect(
+			old.db
+				.prepare(
+					`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage' AND sql IS NOT NULL`
+				)
+				.all()
+		).toEqual([{ name: 'usage_at_id_idx' }]);
+		expect(
+			old.db
+				.prepare(
+					`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'reservation' AND sql IS NOT NULL`
+				)
+				.all()
+		).toEqual([]);
+	});
+
+	it('gives the same budget answers, settles its live reservation once, and lists usage as before', () => {
+		const old = ledgerAt(version);
+		const ledger = new LedgerStore(old, () => 'id-new');
+		ledger.wake();
+
+		// Today: 5,000 settled and 7,000 live of an 18,000 cap. The fast model's 7,000 no longer
+		// fits, so it falls back; at 12,500 nothing fits. The hour-old reservation counts for nothing.
+		const ask = (cap: number) =>
+			ledger.reserve({ ...request({ settingsVersion: 3, cap }), rehearsal: version === 3 });
+		expect(ask(12_500)).toMatchObject({ ok: false, refusal: { code: 'budget_used' } });
+		expect(ask(18_000)).toMatchObject({ ok: true, model: { id: 'maker/cheap' } });
+
+		const first = ledger.settle(scope, answered('live-1', 6_000));
+		const second = ledger.settle(scope, answered('live-1', 6_000));
+		expect(second).toEqual({
+			...first,
+			meter: { rowsWritten: 0, databaseSize: expect.any(Number) }
+		});
+		expect(ledger.totals(scope, '2026-12-09', '2026-12-09')).toEqual([
+			// Two calls migrated, the refusal (it names the model it wanted), and the settled one.
+			expect.objectContaining({ model: 'maker/fast', calls: 4, refused: 1, costMicroUsd: 11_000 })
+		]);
+		expect(ledger.recent(scope, 3).map((usage) => usage.id)).toEqual([
+			'live-1',
+			'id-new',
+			'usage-0-1'
+		]);
+		expect(ledger.reports(at(2)).map((report) => report.day)).toEqual(['2026-12-09', '2026-12-08']);
+	});
+
+	it('keeps the settings version check, and the sealed key and its rekeying', () => {
+		const old = ledgerAt(version);
+		const ledger = new LedgerStore(old);
+		ledger.wake();
+
+		// A zero budget saved after the consumer read the settings: stale, nothing held or recorded.
+		ledger.saveSettings(scope, {
+			settings: { routes: [], dailyBudgetMicroUsd: 0 },
+			actor: 'user:alice',
+			at: t0
+		});
+		expect(ledger.reserve(request({ settingsVersion: 3, cap: 20_000 }))).toMatchObject({
+			ok: false,
+			stale: true
+		});
+		expect(ledger.reserve(request({ settingsVersion: 4, cap: 0 }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'budget_used' }
+		});
+
+		if (version === 3) {
+			expect(ledger.settings(scope).key).toBeNull();
+			return;
+		}
+		const personal = { connectionId: 'conn-1', label: 'Personal', sealed: 'sealed-1' };
+		expect(
+			ledger.reserve(request({ settingsVersion: 4, cap: 20_000, rehearsal: false }))
+		).toMatchObject({ ok: true, key: personal });
+		const rotated = { ...personal, sealed: 'sealed-2' };
+		expect(ledger.rekey(scope, 'conn-1', rotated, at(1))).toBe(true);
+		expect(
+			ledger.reserve(request({ settingsVersion: 5, cap: 40_000, rehearsal: false }))
+		).toMatchObject({ ok: true, key: rotated });
+	});
+});
+
+describe('migration 5', () => {
+	it('is all or nothing: a copy that fails leaves the ledger at migration 4, with every row', () => {
+		const old = ledgerAt(4);
+		// A rowid table takes a NULL text key, which a `WITHOUT ROWID` one refuses. The code never
+		// writes one; this forces the copy to fail partway, after the reservations were rebuilt.
+		old.db
+			.prepare(
+				`INSERT INTO usage (id, organization_id, at, day, agent, task, model, host,
+				input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, cost, cost_source,
+				latency_ms, cause_id, outcome, refusal)
+				VALUES (NULL, 'org-1', 1, '2026-12-09', 'agent-1', 'reply', '', '', 0, 0, 0, 0, 0,
+				'none', 0, NULL, 'failed', NULL)`
+			)
+			.run();
+		const before = rows(old.db);
+
+		expect(() => new LedgerStore(old).wake()).toThrow(/NOT NULL/);
+		expect(old.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({
+			value: 4
+		});
+		expect(rows(old.db)).toEqual(before);
+		expect(withoutRowid(old.db, 'reservation')).toBe(false);
+		expect(old.db.prepare(`SELECT name FROM sqlite_master WHERE name LIKE '%_new'`).all()).toEqual(
+			[]
+		);
+	});
+
+	it('runs on a new ledger too, which is born with the tables without a rowid', () => {
+		for (const table of ['reservation', 'usage', 'pending_report']) {
+			expect(withoutRowid(storage.db, table)).toBe(true);
+		}
 	});
 });

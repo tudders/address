@@ -13,10 +13,10 @@ export interface OutboxTargets {
 
 /**
  * Hands on everything the home still owes the world, oldest first, until nothing is left:
- * profile changes to the directory, stored messages to `Turns`, and, once an interpreter is plugged
- * in, new items to be interpreted. An item is forgotten only after it was handed on, so delivery is
- * at-least-once; every receiver is idempotent. A failure throws, and the Durable Object's alarm
- * retries with backoff.
+ * profile changes to the directory and granted actions to `Turns` (the outbox), then stored
+ * messages to `Turns` (the turn watermark), and, once an interpreter is plugged in, new items to be
+ * interpreted. Nothing is forgotten until it was handed on, so delivery is at-least-once; every
+ * receiver is idempotent. A failure throws, and the Durable Object's alarm retries with backoff.
  */
 export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): Promise<void> {
 	for (;;) {
@@ -26,6 +26,8 @@ export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): 
 			if (item.kind === 'listing') {
 				await targets.directory.project(item.projection);
 			} else if (item.kind === 'turn') {
+				// Written before home migration 8: delivered once, here, before the watermark pass,
+				// which then finds the message no longer `delivered` and skips it.
 				await beginTurn(store, targets, item.messageId, item.rows);
 			} else {
 				await handOnAction(store, targets, item.actionId, item.rows);
@@ -33,7 +35,25 @@ export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): 
 			store.delivered(item.id);
 		}
 	}
+	await handOnTurns(store, targets);
 	if (targets.interpreter) await interpretPending(store, targets.interpreter);
+}
+
+/**
+ * The turn watermark (stage 9): every member's chat message past the position that is still
+ * `delivered`, oldest first, each handed on once. A throw stops the pass where it is, so the
+ * message stays `delivered` and the platform's retry of the alarm sends it.
+ */
+async function handOnTurns(store: AgentStore, targets: OutboxTargets): Promise<void> {
+	const page = 50;
+	for (;;) {
+		const rows = store.turnsPending(page);
+		for (const row of rows) {
+			if (row.starts) await beginTurn(store, targets, row.id, store.takePostRows(row.id));
+			store.passedTurn(row.n);
+		}
+		if (rows.length < page) return;
+	}
 }
 
 /** Every item past the watermark, in batches; the watermark moves only once a batch is accepted. */
@@ -49,9 +69,11 @@ async function interpretPending(store: AgentStore, interpreter: Interpreter): Pr
 }
 
 /**
- * Marks the message `thinking`, then hands it on with the rows the home wrote for it: the post, the
- * status change, and the outbox row deleted once it is handed on. A hand-on that throws leaves the
- * message thinking and the item in the outbox, to try again.
+ * Hands the message on with the rows its post wrote, then marks it `thinking`: send first, mark
+ * second (stage 9). A crash between the two leaves it `delivered`, so it is sent again, which the
+ * consumer treats as a redelivery. A send that throws leaves it `delivered` too. The rows the mark
+ * writes reach the meter through the first `turnContext`. An answer known at once (the placeholder
+ * under `bun run dev`) settles the message straight from `delivered`.
  */
 async function beginTurn(
 	store: AgentStore,
@@ -59,13 +81,11 @@ async function beginTurn(
 	messageId: string,
 	postRows: number
 ) {
-	if (!store.turnFor(messageId)) return; // already settled by an earlier delivery
-	const before = store.rowsWritten;
-	store.markThinking(messageId);
-	const turn = store.turnFor(messageId, postRows + (store.rowsWritten - before) + 1);
-	if (!turn) return;
+	const turn = store.turnFor(messageId, postRows);
+	if (!turn) return; // already settled by an earlier delivery
 	const outcome = await targets.turns.begin(turn);
 	if (outcome) await store.settle(messageId, outcome, targets.now());
+	else store.markThinking(messageId);
 }
 
 /** A granted action, with the rows the grant wrote and the outbox row deleted once handed on. */

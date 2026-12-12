@@ -1,0 +1,508 @@
+import { Miniflare } from 'miniflare';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { AgentStore, type AgentStorage } from '$lib/modules/agents/adapters/cloudflare/agent-store';
+import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
+import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
+import type { ItemDraft } from '$lib/modules/agents/domain/item';
+import type { ResolvedProposal } from '$lib/modules/agents/domain/proposal';
+import type { LedgerScope } from '$lib/modules/thinking/domain/agent';
+import type { ModelProfile } from '$lib/modules/thinking/domain/model';
+import { LedgerStore } from '$lib/modules/thinking/adapters/cloudflare/ledger-store';
+import { memoryStorage as ledgerMemory } from '$lib/modules/thinking/adapters/cloudflare/memory-storage';
+import { RollupStore } from '$lib/modules/thinking/adapters/cloudflare/rollup-store';
+
+// Rows written per turn, counted the way Durable Objects bill them (agents stage 9).
+//
+// Node's SQLite counts only the rows a statement changed; the platform also counts every index entry
+// and FTS5 shadow-table row. So the stores run here on Node's SQLite with every statement recorded
+// (with its bindings and transaction boundaries), and the recording is replayed, statement for
+// statement, inside a SQLite-backed Durable Object in Miniflare (workerd, the same runtime as
+// `wrangler dev`). Each replayed cursor's `rowsWritten` is what the platform reports.
+//
+// One replay request is one Durable Object event, as one RPC is in production. The numbers below are
+// stage 9's as built (baseline in brackets: plain 33/10/6, forum 42/10/6, waiting 40, granted 29,
+// mail 14/14). A change that moves rows changes them here first.
+//
+// Not counted, because they are not SQL: `setAlarm` (billed as one row written per call on
+// SQLite-backed objects), Queue operations, and Durable Object requests.
+
+type SqlValue = string | number | null;
+type Entry =
+	{ t: 'sql'; q: string; b: SqlValue[] } | { t: 'begin' } | { t: 'commit' } | { t: 'rollback' };
+
+/** Durable Object storage over Node's SQLite that records every statement for replay. */
+function recording(inner: AgentStorage): AgentStorage & { log: Entry[] } {
+	const log: Entry[] = [];
+	return {
+		log,
+		sql: {
+			exec(query: string, ...bindings: SqlValue[]) {
+				log.push({ t: 'sql', q: query, b: bindings });
+				return inner.sql.exec(query, ...bindings);
+			},
+			get databaseSize() {
+				return inner.sql.databaseSize;
+			}
+		} as AgentStorage['sql'],
+		transactionSync<T>(closure: () => T): T {
+			log.push({ t: 'begin' });
+			try {
+				const result = inner.transactionSync(closure);
+				log.push({ t: 'commit' });
+				return result;
+			} catch (error) {
+				log.push({ t: 'rollback' });
+				throw error;
+			}
+		}
+	};
+}
+
+// Replays a recording inside one SQLite-backed Durable Object per name, nesting `transactionSync`
+// as the recording did, and answers each statement's `rowsWritten`.
+const replayWorker = `
+export class Replay {
+	constructor(state) { this.storage = state.storage; }
+	async fetch(request) {
+		const log = await request.json();
+		const written = [];
+		let i = 0;
+		const run = () => {
+			while (i < log.length) {
+				const entry = log[i++];
+				if (entry.t === 'begin') { this.storage.transactionSync(run); continue; }
+				if (entry.t === 'commit') return;
+				if (entry.t === 'rollback') throw new Error('a recorded transaction rolled back');
+				const cursor = this.storage.sql.exec(entry.q, ...entry.b);
+				cursor.toArray();
+				written.push(cursor.rowsWritten);
+			}
+		};
+		run();
+		return Response.json({ written, size: this.storage.sql.databaseSize });
+	}
+}
+export default {
+	async fetch(request, env) {
+		const name = new URL(request.url).pathname.slice(1);
+		return env.REPLAY.get(env.REPLAY.idFromName(name)).fetch(request);
+	}
+};
+`;
+
+let miniflare: Miniflare;
+
+beforeAll(() => {
+	miniflare = new Miniflare({
+		compatibilityDate: '2026-07-10',
+		modules: true,
+		script: replayWorker,
+		durableObjects: { REPLAY: { className: 'Replay', useSQLite: true } }
+	});
+});
+
+afterAll(async () => {
+	await miniflare.dispose();
+});
+
+/** One statement as the breakdown prints it: its first words, whitespace collapsed. */
+function summary(query: string): string {
+	return query.replace(/\s+/g, ' ').trim().slice(0, 90);
+}
+
+interface Counted {
+	readonly phase: string;
+	readonly total: number;
+	readonly statements: { readonly rows: number; readonly sql: string }[];
+}
+
+/**
+ * Runs the stores through named phases, each phase one Durable Object event per object touched, and
+ * replays each phase's statements to count their rows.
+ */
+class Meter {
+	private static made = 0;
+	/** Each meter's objects get their own names, so one test's homes never meet another's. */
+	private readonly prefix = `m${++Meter.made}-`;
+	private readonly objects = new Map<string, ReturnType<typeof recording>>();
+	/** Each object's `databaseSize` after its latest replayed phase. */
+	readonly sizes = new Map<string, number>();
+	readonly counted: Counted[] = [];
+
+	storage(name: string, inner: AgentStorage): AgentStorage {
+		const storage = recording(inner);
+		this.objects.set(name, storage);
+		return storage;
+	}
+
+	/** Runs `work`, then replays what it wrote on `object` as one event. */
+	async phase<T>(object: string, phase: string, work: () => T | Promise<T>): Promise<T> {
+		const storage = this.objects.get(object)!;
+		const from = storage.log.length;
+		const result = await work();
+		const entries = storage.log.slice(from);
+		const response = await miniflare.dispatchFetch(`http://replay/${this.prefix}${object}`, {
+			method: 'POST',
+			body: JSON.stringify(entries)
+		});
+		const { written, size } = (await response.json()) as { written: number[]; size: number };
+		this.sizes.set(object, size);
+		const sqls = entries.filter((entry) => entry.t === 'sql');
+		const statements = sqls
+			.map((entry, index) => ({ rows: written[index], sql: summary(entry.q) }))
+			.filter((statement) => statement.rows > 0);
+		this.counted.push({
+			phase: `${object}:${phase}`,
+			total: written.reduce((sum, rows) => sum + rows, 0),
+			statements
+		});
+		return result;
+	}
+
+	total(...phases: string[]): number {
+		return this.counted
+			.filter((counted) => phases.includes(counted.phase))
+			.reduce((sum, counted) => sum + counted.total, 0);
+	}
+
+	print(title: string): void {
+		const lines = [`\n${title}`];
+		for (const counted of this.counted) {
+			lines.push(`  ${counted.phase}: ${counted.total}`);
+			for (const statement of counted.statements) {
+				lines.push(`    ${String(statement.rows).padStart(3)}  ${statement.sql}`);
+			}
+		}
+		console.info(lines.join('\n'));
+	}
+}
+
+// --- fixtures ------------------------------------------------------------------------------------
+
+const t0 = new Date('2026-12-12T10:00:00Z');
+const at = (seconds: number) => new Date(t0.getTime() + seconds * 1000);
+
+const birth = {
+	agentId: 'agent-1',
+	name: 'Scout',
+	purpose: 'Find forums',
+	owner: { organizationId: 'org-a', bornBy: 'user:sam', jurisdiction: null },
+	actor: 'user:sam',
+	bornAt: t0,
+	ownerAddress: {
+		id: 'addr-owner',
+		localPart: 'scout.0000000000000000',
+		givenTo: 'user:sam',
+		label: 'Owner',
+		policy: { accept: 'anyone' as const },
+		until: null,
+		actor: 'user:sam',
+		at: t0
+	}
+};
+
+const haiku: ModelProfile = {
+	id: 'anthropic/claude-haiku-5.5',
+	name: 'Claude Haiku 5.5',
+	host: 'openrouter',
+	maker: 'anthropic',
+	contextWindow: 200_000,
+	maxOutputTokens: 8_192,
+	capabilities: [],
+	pricing: { input: 100_000, output: 500_000, cachedInput: 10_000, cacheWrite: 100_000 }
+};
+
+const scope: LedgerScope = { organizationId: 'org-a', agent: { id: 'agent-1', name: 'Scout' } };
+
+let placeIds = 0;
+
+/** A home and a ledger (and the organisation's rollup) for one agent, born, with nothing said yet. */
+async function agent() {
+	const meter = new Meter();
+	const home = new AgentStore(
+		meter.storage('home', homeMemory()),
+		undefined,
+		() => `00000000-0000-4000-8000-${String(++placeIds).padStart(12, '0')}`
+	);
+	const ledger = new LedgerStore(meter.storage('ledger', ledgerMemory()) as never);
+	const rollup = new RollupStore(meter.storage('rollup', ledgerMemory()) as never);
+	await meter.phase('home', 'birth', () => home.birth(birth));
+	await meter.phase('ledger', 'migrate', () => ledger.migrate());
+	await meter.phase('rollup', 'migrate', () => rollup.migrate());
+	meter.counted.length = 0;
+	return { meter, home, ledger, rollup };
+}
+
+type Agent = Awaited<ReturnType<typeof agent>>;
+
+/** The owner says something: `post`, then the alarm hands the turn on (stage 6 steps 1–2). */
+async function ownerSays({ meter, home }: Agent, body: string, second: number) {
+	const posted = await meter.phase('home', 'post', () =>
+		home.post({
+			draft: { body, clientId: `client-${second}` },
+			author: 'user:sam',
+			trust: 'instruction',
+			at: at(second)
+		})
+	);
+	if (!posted || posted === 'conflict') throw new Error('expected a stored message');
+	// The alarm's real pass: the outbox, then the turn watermark (send, then mark `thinking`).
+	await meter.phase('home', 'deliver', () =>
+		deliverOutbox(home, {
+			directory: { project: async () => {} },
+			turns: { begin: async () => null, act: async () => {} },
+			now: () => at(second)
+		})
+	);
+	await meter.phase('home', 'turnContext', () => home.turnContext(posted.message.id));
+	return posted.message.id;
+}
+
+/** One model call: reserve, then settle as answered (stage 6 step 4). */
+async function think({ meter, ledger }: Agent, second: number) {
+	const version = await meter.phase('ledger', 'settings', () => ledger.settings(scope).version);
+	const reservation = await meter.phase('ledger', 'reserve', () =>
+		ledger.reserve({
+			...scope,
+			task: 'plan',
+			causeId: 'message',
+			chain: [haiku],
+			settingsVersion: version,
+			rehearsal: true,
+			cap: 1_000_000,
+			inputTokens: 1_500,
+			maxOutputTokens: 1_000,
+			at: at(second)
+		})
+	);
+	if (!reservation.ok) throw new Error('expected a reservation');
+	await meter.phase('ledger', 'settle', () =>
+		ledger.settle(scope, {
+			reservationId: reservation.id,
+			outcome: 'answered',
+			tokens: { inputTokens: 1_400, outputTokens: 120, cachedInputTokens: 0, cacheWriteTokens: 0 },
+			costMicroUsd: 200,
+			costSource: 'reported',
+			latencyMs: 900,
+			at: at(second + 1)
+		})
+	);
+}
+
+/** The ledger's alarm a moment later: report the changed day to the rollup, then clear it. */
+async function report({ meter, ledger, rollup }: Agent, second: number) {
+	const reports = await meter.phase('ledger', 'alarm', () => {
+		const built = ledger.reports(at(second));
+		for (const sent of built) ledger.reported(sent.day, sent.seq);
+		return built;
+	});
+	await meter.phase('rollup', 'report', () => {
+		for (const sent of reports) rollup.report(sent);
+	});
+}
+
+async function plainTurn(subject: Agent, body: string, second: number) {
+	const messageId = await ownerSays(subject, body, second);
+	await think(subject, second + 1);
+	await subject.meter.phase('home', 'settle', () =>
+		subject.home.settle(messageId, { kind: 'answered', body: 'Happy to help.' }, at(second + 3))
+	);
+	await report(subject, second + 5);
+}
+
+async function forumTurn(subject: Agent, title: string, second: number, visibility?: 'public') {
+	const messageId = await ownerSays(subject, `Create a forum called ${title}`, second);
+	await think(subject, second + 1);
+	const proposal: ResolvedProposal = {
+		tool: 'create_forum',
+		title,
+		...(visibility ? { visibility } : {})
+	};
+	const proposed = await subject.meter.phase('home', 'propose', () =>
+		subject.home.propose(messageId, [proposal], false, at(second + 3))
+	);
+	if (!proposed) throw new Error('expected an action');
+	await report(subject, second + 5);
+	return proposed;
+}
+
+async function complete(subject: Agent, actionId: string, title: string, second: number) {
+	const placeId = `00000000-0000-4000-8000-${String(placeIds).padStart(12, '0')}`;
+	await subject.meter.phase('home', 'complete', () =>
+		subject.home.complete(
+			actionId,
+			{ ok: true, result: { kind: 'created', placeId, placeReceiptId: 'place-receipt' } },
+			`Created the forum ${title} (place:${placeId})`,
+			at(second)
+		)
+	);
+}
+
+const homeTurn = ['home:post', 'home:deliver', 'home:turnContext'];
+const ledgerTurn = ['ledger:settings', 'ledger:reserve', 'ledger:settle'];
+
+function mail(second: number, body: string): ItemDraft {
+	return {
+		channel: 'email',
+		locale: 'email:<thread@example.com>',
+		author: 'person:friend@example.com',
+		trust: 'content',
+		subject: 'Allotments',
+		body,
+		contentHash: `sha256:mail-${second}`,
+		externalId: `<m-${second}@example.com>`,
+		attachments: [],
+		meta: null,
+		edges: [{ kind: 'sent-to', to: 'agent:agent-1' }]
+	};
+}
+
+// --- the baseline --------------------------------------------------------------------------------
+
+describe('rows written per turn (stage 9)', () => {
+	it('counts a plain chat turn, the first and a later one the same day', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello, what can you do?', 10);
+		subject.meter.print('Plain turn, the first in the home and the ledger');
+		const first = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn),
+			hidden: subject.meter.total('ledger:alarm', 'rollup:report')
+		};
+		subject.meter.counted.length = 0;
+
+		await plainTurn(subject, 'And what else?', 60);
+		subject.meter.print('Plain turn, a later one the same day');
+		const later = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn),
+			hidden: subject.meter.total('ledger:alarm', 'rollup:report')
+		};
+
+		expect({ first, later }).toEqual({
+			// The first turn also writes the owner's and the agent's entity rows on first sight.
+			first: { home: 27, ledger: 9, hidden: 8 },
+			later: { home: 24, ledger: 7, hidden: 4 }
+		});
+	});
+
+	it('counts an owner chat turn that creates a forum', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+
+		const proposed = await forumTurn(subject, 'Allotment Swap', 60);
+		await complete(subject, proposed.action.id, 'Allotment Swap', 70);
+		subject.meter.print('Forum turn, after one earlier turn the same day');
+
+		expect({
+			home: subject.meter.total(...homeTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn),
+			hidden: subject.meter.total('ledger:alarm', 'rollup:report')
+		}).toEqual({ home: 33, ledger: 7, hidden: 4 });
+	});
+
+	it('counts a public forum that waits for an admin, and the granted action', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+
+		const proposed = await forumTurn(subject, 'Seed Library', 60, 'public');
+		const waiting = subject.meter.total(...homeTurn, 'home:propose');
+		subject.meter.print('Public forum: the turn that ends waiting');
+		subject.meter.counted.length = 0;
+
+		await subject.meter.phase('home', 'grant', () =>
+			subject.home.resolveApproval(proposed.approval!.id, {
+				decision: 'grant',
+				actor: 'user:sam',
+				at: at(100)
+			})
+		);
+		await subject.meter.phase('home', 'deliver', () => {
+			const [item] = subject.home.pending(1);
+			subject.home.delivered(item.id);
+		});
+		await complete(subject, proposed.action.id, 'Seed Library', 110);
+		subject.meter.print('Public forum: the grant and the action');
+
+		expect({
+			waiting,
+			granted: subject.meter.total('home:grant', 'home:deliver', 'home:complete')
+		}).toEqual({ waiting: 31, granted: 26 });
+	});
+
+	it('counts mail arriving: a short one and a 5 KB one', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+
+		await subject.meter.phase('home', 'arrive', () =>
+			subject.home.arrive({ draft: mail(60, 'Any spare seed potatoes?'), at: at(60) })
+		);
+		const short = subject.meter.total('home:arrive');
+		subject.meter.counted.length = 0;
+
+		const words = 'allotment potatoes compost seedlings rhubarb trellis greenhouse watering ';
+		await subject.meter.phase('home', 'arrive', () =>
+			subject.home.arrive({ draft: mail(61, words.repeat(70)), at: at(61) })
+		);
+		subject.meter.print('A 5 KB mail');
+		const long = subject.meter.total('home:arrive');
+		subject.meter.counted.length = 0;
+
+		await subject.meter.phase('home', 'arrive', () =>
+			subject.home.arrive({ draft: mail(60, 'Any spare seed potatoes?'), at: at(62) })
+		);
+
+		// The short mail is the sender's first sight (its entity rows are written); the 5 KB one, from
+		// the same sender in the same thread, writes none.
+		expect({ short, long, redelivered: subject.meter.total('home:arrive') }).toEqual({
+			short: 12,
+			long: 10,
+			redelivered: 0
+		});
+	});
+
+	it('measures what a plain turn adds to the home and the ledger, in bytes', async () => {
+		const subject = await agent();
+		for (let turn = 0; turn < 10; turn++)
+			await plainTurn(subject, `Warm-up message ${turn}`, turn * 60);
+		const before = {
+			home: subject.meter.sizes.get('home')!,
+			ledger: subject.meter.sizes.get('ledger')!
+		};
+		const turns = 100;
+		for (let turn = 10; turn < 10 + turns; turn++) {
+			await plainTurn(subject, `What should I plant in bed ${turn} this spring?`, turn * 60);
+		}
+		const perTurn = (object: 'home' | 'ledger') =>
+			Math.round((subject.meter.sizes.get(object)! - before[object]) / turns);
+		console.info(
+			`
+Bytes per plain turn over ${turns} turns: home ${perTurn('home')}, ledger ${perTurn('ledger')}`
+		);
+
+		// Whole pages: SQLite grows by 4 KB at a time, so this is an average, not a per-row figure.
+		expect(perTurn('home')).toBeGreaterThan(0);
+
+		// Then turns that each create a forum (the action, its receipts, and the reply).
+		const afterPlain = {
+			home: subject.meter.sizes.get('home')!,
+			ledger: subject.meter.sizes.get('ledger')!
+		};
+		const actions = 50;
+		for (let turn = 0; turn < actions; turn++) {
+			const second = (200 + turn) * 60;
+			const proposed = await forumTurn(subject, `Allotment Swap ${turn}`, second);
+			await complete(subject, proposed.action.id, `Allotment Swap ${turn}`, second + 10);
+		}
+		const perAction = (object: 'home' | 'ledger') =>
+			Math.round((subject.meter.sizes.get(object)! - afterPlain[object]) / actions);
+		console.info(
+			`Bytes per forum action over ${actions} actions: home ${perAction('home')}, ledger ${perAction('ledger')}`
+		);
+		expect(perAction('home')).toBeGreaterThan(0);
+	}, 20_000); // 160 turns replayed in Miniflare: about 5 s alone, more under a full parallel run
+});

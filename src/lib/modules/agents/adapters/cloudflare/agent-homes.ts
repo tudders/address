@@ -141,7 +141,8 @@ export function createAgentHomes(
 export function createTurnHomes(namespace: Env['AGENT_HOME']): TurnHomes {
 	const home = (agentId: string) => stubOf(namespace, agentId);
 	return {
-		turnContext: async (agentId, messageId) => await home(agentId).turnContext(messageId),
+		turnContext: async (agentId, messageId, attempt) =>
+			await home(agentId).turnContext(messageId, attempt),
 		actionContext: async (agentId, actionId) => await home(agentId).actionContext(actionId),
 		propose: async (agentId, messageId, proposals, tainted) =>
 			await home(agentId).propose(messageId, proposals, tainted),

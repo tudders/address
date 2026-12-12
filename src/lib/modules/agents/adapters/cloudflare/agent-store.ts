@@ -41,6 +41,7 @@ import {
 	ftsQueryOf,
 	inboxRules,
 	inboxTarget,
+	itemIdOf,
 	itemKey,
 	type EdgeDraft,
 	type InboxEntry,
@@ -108,7 +109,16 @@ import {
 // Each home brings itself up to date when it next wakes, which costs a single read once it is
 // current. Never edit a shipped migration. Add a new one at the end.
 
-const migrations: readonly (readonly string[])[] = [
+/**
+ * One step of a migration: SQL, or code that writes SQL it can only know at migration time (a
+ * partial index's bound is a literal). Code steps run inside the migration's transaction like SQL.
+ */
+type MigrationStep = string | ((sql: Sql) => void);
+
+/** The highest `n` stored before home migration 8. Items up to it keep their old redelivery index. */
+const legacyItemsKey = 'legacy_items_through';
+
+const migrations: readonly (readonly MigrationStep[])[] = [
 	// 1. Stage 1: the profile and the append-only receipt log. Written with IF NOT EXISTS because
 	// homes born before versioning already have these tables.
 	[
@@ -244,6 +254,32 @@ const migrations: readonly (readonly string[])[] = [
 		// The agent's own words are `self`, not `content` (ADR 0005, amended).
 		`UPDATE item SET trust = 'self'
 		 WHERE channel = 'chat' AND author = (SELECT 'agent:' || agent_id FROM profile)`
+	],
+	// 8. The row diet (stage 9). An item that arrives with a sender's id gets an id derived from it
+	// (`itemIdOf`), so the item's own id index is the redelivery check and `item_external_idx` goes.
+	// Items stored before this migration keep their ids, so a partial index over exactly those keeps
+	// their check. Its bound is the highest `n` now, written as a literal (a partial index cannot hold
+	// a parameter or a subquery), and kept in `meta` so a lookup can name it. A home born after stage 9
+	// has no items here, so its bound is 0 and it never reads the legacy index. No table is rebuilt:
+	// `item` is a foreign-key parent (features/agents/stage9/docs/models.md).
+	[
+		(sql) => {
+			const [{ legacy }] = sql
+				.exec<{ legacy: number }>(`SELECT COALESCE(MAX(n), 0) AS legacy FROM item`)
+				.toArray();
+			const bound = Math.trunc(Number(legacy));
+			sql.exec(
+				`INSERT INTO meta (key, value) VALUES (?, ?)
+				 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+				legacyItemsKey,
+				bound
+			);
+			sql.exec(
+				`CREATE UNIQUE INDEX item_legacy_external_idx ON item (external_id, author)
+				 WHERE external_id IS NOT NULL AND n <= ${bound}`
+			);
+		},
+		`DROP INDEX item_external_idx`
 	]
 ];
 
@@ -346,11 +382,13 @@ const hookSecretName = 'hook';
 
 /**
  * What the home still has to hand on: a profile change the directory has not heard about, or a
- * stored message that has not yet been given to `Turns`.
+ * granted action. Stored messages are not outbox rows since stage 9: the alarm finds them by the
+ * turn watermark (`turnsPending`). A `turn` row is only ever one written before home migration 8,
+ * delivered once.
  */
 export type OutboxItem =
 	| { readonly id: string; readonly kind: 'listing'; readonly projection: ListingProjection }
-	/** `rows`: what posting the message wrote, so the turn message can carry it to the meters. */
+	/** Before stage 9 only. `rows`: what posting the message wrote, for the turn's meter. */
 	| {
 			readonly id: string;
 			readonly kind: 'turn';
@@ -547,6 +585,29 @@ export class AgentStore {
 	/** Every statement goes through here, so the rows it wrote are counted for the meters. */
 	private readonly sql: Sql;
 	private written = 0;
+	/** `legacy_items_through`, read once. Null until read, and again after a migration. */
+	private legacyThrough: number | null = null;
+	/**
+	 * The turn watermark (stage 9): the `n` of the last chat item the alarm has passed. In memory
+	 * only; null after a cold start until `recoverTurnPosition` reads it back from the item table.
+	 */
+	private turnPosition: number | null = null;
+	/**
+	 * Rows each stored message's `post` wrote, until the alarm hands it on with them; and the rows the
+	 * alarm wrote marking it `thinking`, until the first `turnContext` reports them. Counted, never
+	 * estimated. An eviction in between loses them from the meter only.
+	 */
+	private readonly postRows = new Map<string, number>();
+	private readonly alarmRows = new Map<string, number>();
+	/**
+	 * Which Queue attempt is running each message's turn (stage 9). The watermark sends a message
+	 * again when the object died between the send and the mark, and the two deliveries can overlap.
+	 * A delivery at the same or an earlier attempt than the one running finds nothing to do, so the
+	 * model is called once; the Queue's retry of a delivery that died is a later attempt, and runs.
+	 * In memory only, like the watermark: after an eviction a duplicate is caught at `propose`, as in
+	 * stage 6.
+	 */
+	private readonly turnClaims = new Map<string, number>();
 
 	constructor(
 		private readonly storage: AgentStorage,
@@ -591,10 +652,14 @@ export class AgentStore {
 
 		for (let version = current + 1; version <= through; version++) {
 			this.storage.transactionSync(() => {
-				for (const statement of migrations[version - 1]) sql.exec(statement);
+				for (const step of migrations[version - 1]) {
+					if (typeof step === 'string') sql.exec(step);
+					else step(sql);
+				}
 				this.setMeta('schema_version', version);
 			});
 		}
+		this.legacyThrough = null;
 	}
 
 	private metaValue(key: string): number {
@@ -1103,20 +1168,14 @@ export class AgentStore {
 		}
 
 		// Entities are the nodes people and places become. A reply-to target names another message,
-		// not a node, so it isn't one.
-		const labels = new Map<string, string | null>([[draft.author, draft.authorLabel ?? null]]);
-		labels.set(draft.locale, labels.get(draft.locale) ?? null);
-		for (const edge of edges) {
-			if (edge.kind === 'reply-to') continue;
-			labels.set(edge.to, labels.get(edge.to) ?? draft.labels?.[edge.to] ?? null);
-		}
-		for (const [key, label] of labels) {
+		// not a node, so it isn't one. Written on first sight, and again only for a label it did not
+		// have or a changed one: a known key with the same label (or none) writes 0 rows (stage 9).
+		// `last_seen` and `items` stay as first written; `item()` computes them from the indexes.
+		for (const [key, label] of entityLabels(draft, edges)) {
 			sql.exec(
 				`INSERT INTO entity (key, label, first_seen, last_seen, items) VALUES (?, ?, ?, ?, 1)
-				 ON CONFLICT (key) DO UPDATE SET
-					label = COALESCE(excluded.label, label),
-					last_seen = MAX(last_seen, excluded.last_seen),
-					items = items + 1`,
+				 ON CONFLICT (key) DO UPDATE SET label = excluded.label
+				 WHERE excluded.label IS NOT NULL AND excluded.label IS NOT label`,
 				key,
 				label,
 				row.received_at,
@@ -1127,22 +1186,47 @@ export class AgentStore {
 	}
 
 	/**
-	 * Stores the message, its `post` receipt, and a `turn` outbox item in one transaction. A retry
-	 * (same author, same clientId, same body) returns the original pair and writes nothing;
-	 * 'conflict' means the clientId was used for a different body. Null when the home was never born.
+	 * When an entity was last named and by how many items, read from what the item table already
+	 * indexes: author (`item_author_idx`), locale (`item_locale_idx`), and explicit edges other than
+	 * `reply-to` (`edge_to_idx`). `UNION` counts an item once however many roles it names the key in,
+	 * as stage 6's counters did.
+	 */
+	private entitySeen(key: string): { lastSeen: number; items: number } {
+		const [seen] = this.sql
+			.exec<{ last_seen: number | null; items: number }>(
+				`SELECT MAX(at) AS last_seen, COUNT(*) AS items FROM (
+					SELECT n, received_at AS at FROM item WHERE author = ?
+					UNION SELECT n, received_at FROM item WHERE locale = ?
+					UNION SELECT i.n, i.received_at FROM edge e JOIN item i ON i.id = e.item_id
+					 WHERE e.to_key = ? AND e.kind <> 'reply-to'
+				)`,
+				key,
+				key,
+				key
+			)
+			.toArray();
+		return { lastSeen: Number(seen?.last_seen ?? 0), items: Number(seen?.items ?? 0) };
+	}
+
+	/**
+	 * Stores the message and its `post` receipt in one transaction. A retry (same author, same
+	 * clientId, same body) returns the original pair and writes nothing; 'conflict' means the clientId
+	 * was used for a different body. Null when the home was never born. The message's id is derived
+	 * from its author and clientId, so the retry check is one point read. Nothing is queued: the alarm
+	 * finds the message by the turn watermark (stage 9).
 	 */
 	async post(post: HomePost): Promise<Posted | 'conflict' | null> {
 		const profile = this.profileRow();
 		if (!profile) return null;
 
 		const contentHash = await sha256(post.draft.body);
-		const sql = this.sql;
+		const id = await itemIdOf(post.author, post.draft.clientId);
 
 		// Everything from the retry check to the last insert is synchronous inside one transaction,
 		// so two deliveries of the same retry cannot both pass the check.
 		return this.storage.transactionSync(() => {
 			const start = this.written;
-			const existing = this.byExternalId(post.draft.clientId, post.author);
+			const existing = this.byRedeliveryKey(id, post.draft.clientId, post.author);
 			if (existing) {
 				if (existing.channel !== 'chat' || existing.content_hash !== contentHash) return 'conflict';
 				const receipt = this.receiptRow(existing.receipt_id);
@@ -1150,7 +1234,6 @@ export class AgentStore {
 				return { message: toMessage(existing, profile.agent_id), receipt: toReceipt(receipt) };
 			}
 
-			const id = this.newId();
 			const receipt = chainReceipt(
 				{
 					actor: post.author,
@@ -1173,25 +1256,36 @@ export class AgentStore {
 				status: 'delivered',
 				receiptId: receipt.id
 			});
-			sql.exec(
-				`INSERT INTO outbox (id, kind, payload, created_at) VALUES (?, 'turn', ?, ?)`,
-				this.newId(),
-				// The rows this post wrote, the outbox row included, for the turn's meter.
-				JSON.stringify({ messageId: id, rows: this.written - start + 1 }),
-				post.at.getTime()
-			);
+			// The rows this post wrote, counted, for the turn's meter. The alarm hands them on.
+			this.postRows.set(id, this.written - start);
 			return { message: toMessage(row, profile.agent_id), receipt };
 		});
 	}
 
-	private byExternalId(externalId: string, author: string): ItemRow | undefined {
+	/**
+	 * The item a sender already delivered under this id, if any. `id` is `itemIdOf(author,
+	 * externalId)`, so an item stored since home migration 8 is one point read. An item stored before
+	 * it kept its old id, and is found through the partial legacy index, whose bound is written into
+	 * the query as a literal so the planner can use it. A home born after stage 9 never reads it.
+	 */
+	private byRedeliveryKey(id: string, externalId: string, author: string): ItemRow | undefined {
+		const derived = this.itemRow(id);
+		if (derived) return derived;
+		const legacy = this.legacyItemsThrough();
+		if (legacy <= 0) return undefined;
 		return this.sql
 			.exec<ItemRow>(
-				`SELECT ${itemColumns} FROM item WHERE external_id = ? AND author = ?`,
+				`SELECT ${itemColumns} FROM item
+				 WHERE external_id = ? AND author = ? AND external_id IS NOT NULL AND n <= ${legacy}`,
 				externalId,
 				author
 			)
 			.toArray()[0];
+	}
+
+	private legacyItemsThrough(): number {
+		this.legacyThrough ??= Math.trunc(Number(this.metaValue(legacyItemsKey)));
+		return this.legacyThrough;
 	}
 
 	/** The change feed after `after`, oldest change first. One range read of the chat `seq` index. */
@@ -1231,8 +1325,14 @@ export class AgentStore {
 		};
 	}
 
-	/** `delivered → thinking`, with a new place in the feed. Any other status is left alone. */
+	/**
+	 * `delivered → thinking`, with a new place in the feed. Any other status is left alone. Since
+	 * stage 9 this runs after the message was handed on, so it is also the durable mark that it was:
+	 * the watermark never sends a message that is no longer `delivered`. The rows it wrote are held
+	 * for the first `turnContext` to report.
+	 */
 	markThinking(messageId: string): void {
+		const from = this.written;
 		this.storage.transactionSync(() => {
 			this.sql.exec(
 				`UPDATE item SET status = 'thinking', seq = ?
@@ -1241,6 +1341,94 @@ export class AgentStore {
 				messageId
 			);
 		});
+		const rows = this.written - from;
+		if (rows > 0) this.alarmRows.set(messageId, (this.alarmRows.get(messageId) ?? 0) + rows);
+	}
+
+	/** What `post` wrote for a message, once: the alarm hands it on in the turn message. */
+	takePostRows(messageId: string): number {
+		const rows = this.postRows.get(messageId) ?? 0;
+		this.postRows.delete(messageId);
+		return rows;
+	}
+
+	/**
+	 * The turn watermark's next page: chat items past the position, oldest first, each with whether
+	 * it starts a turn (a member's message still `delivered`). One range read of `item_locale_idx`.
+	 * After a cold start the position is read back first (`recoverTurnPosition`).
+	 */
+	turnsPending(
+		limit = 50
+	): { readonly n: number; readonly id: string; readonly starts: boolean }[] {
+		const profile = this.profileRow();
+		if (!profile) return [];
+		const agent = addressOf(profile.agent_id);
+		this.turnPosition ??= this.recoverTurnPosition(agent);
+		return this.sql
+			.exec<Pick<ItemRow, 'n' | 'id' | 'author' | 'status'>>(
+				`SELECT n, id, author, status FROM item
+				 WHERE locale = ? AND n > ? AND channel = 'chat' ORDER BY n LIMIT ?`,
+				chatLocale,
+				this.turnPosition,
+				limit
+			)
+			.toArray()
+			.map((row) => ({
+				n: row.n,
+				id: row.id,
+				starts: row.author !== agent && row.status === 'delivered'
+			}));
+	}
+
+	/** Moves the turn watermark past `n`, once the item there was handed on or skipped. */
+	passedTurn(n: number): void {
+		if (n > (this.turnPosition ?? 0)) this.turnPosition = n;
+	}
+
+	/**
+	 * Whether the newest member's chat message is still waiting to be handed on, so a woken home arms
+	 * its alarm. Reads back from the newest chat item past the agent's own replies: a row or two.
+	 */
+	turnWaiting(): boolean {
+		const profile = this.profileRow();
+		if (!profile) return false;
+		const agent = addressOf(profile.agent_id);
+		for (const row of this.chatDescending()) {
+			if (row.author !== agent) return row.status === 'delivered';
+		}
+		return false;
+	}
+
+	/**
+	 * Where the watermark stands after a cold start. A message is `delivered` only until it has been
+	 * handed on (or settled), and the alarm hands them on oldest first, so the position is the newest
+	 * member's message that is no longer `delivered`: usually the first or second row read back.
+	 */
+	private recoverTurnPosition(agent: string): number {
+		for (const row of this.chatDescending()) {
+			if (row.author !== agent && row.status !== 'delivered') return row.n;
+		}
+		return 0;
+	}
+
+	/** Chat items newest first, a page at a time, read from `item_locale_idx`. */
+	private *chatDescending(): Generator<Pick<ItemRow, 'n' | 'author' | 'status'>> {
+		const page = 50;
+		let before = Number.MAX_SAFE_INTEGER;
+		for (;;) {
+			const rows = this.sql
+				.exec<Pick<ItemRow, 'n' | 'author' | 'status'>>(
+					`SELECT n, author, status FROM item
+					 WHERE locale = ? AND n < ? AND channel = 'chat' ORDER BY n DESC LIMIT ?`,
+					chatLocale,
+					before,
+					page
+				)
+				.toArray();
+			yield* rows;
+			if (rows.length < page) return;
+			before = rows[rows.length - 1].n;
+		}
 	}
 
 	/**
@@ -1461,15 +1649,25 @@ export class AgentStore {
 	 * Reads only. Null when there is nothing to answer: the message is unknown, settled, or the
 	 * agent's own, or the home has no owner yet.
 	 */
-	turnContext(messageId: string): TurnContext | null {
+	turnContext(messageId: string, attempt?: number): TurnContext | null {
 		const profile = this.profileRow();
 		const row = this.messageRow(messageId);
 		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
 		if (row.author === addressOf(profile.agent_id)) return null;
 		const agent = this.turnAgent(profile);
 		if (!agent) return null;
+		if (attempt !== undefined) {
+			const running = this.turnClaims.get(messageId);
+			if (running !== undefined && attempt <= running) return null; // a duplicate delivery
+			this.turnClaims.delete(messageId);
+			this.turnClaims.set(messageId, attempt);
+			if (this.turnClaims.size > 256) this.turnClaims.delete(this.turnClaims.keys().next().value!);
+		}
 		const parts = this.turnParts(row, profile);
 		const action = this.actionFor(messageId);
+		// Reads only, but the first context for a message reports what the alarm wrote handing it on.
+		const handedOn = this.alarmRows.get(messageId) ?? 0;
+		this.alarmRows.delete(messageId);
 		return {
 			agent,
 			message: {
@@ -1481,7 +1679,7 @@ export class AgentStore {
 			parts,
 			tainted: isTainted(parts),
 			action: action ? toAction(action) : null,
-			meter: this.meterSince(this.written)
+			meter: this.meterSince(this.written - handedOn)
 		};
 	}
 
@@ -1991,10 +2189,11 @@ export class AgentStore {
 	 * The arrival this author already delivered under this id, if any: what `arrive` would return as
 	 * a duplicate. Lets mail stop before reading its body or storing its bytes (stage 5).
 	 */
-	arrivedAs(externalId: string, author: string): Arrived | null {
+	async arrivedAs(externalId: string, author: string): Promise<Arrived | null> {
+		const id = await itemIdOf(author, externalId);
 		const profile = this.profileRow();
 		if (!profile) return null;
-		const existing = this.byExternalId(externalId, author);
+		const existing = this.byRedeliveryKey(id, externalId, author);
 		if (!existing) return null;
 		const receipt = this.receiptRow(existing.receipt_id);
 		if (!receipt) throw new Error('A stored item has lost its receipt.');
@@ -2005,16 +2204,18 @@ export class AgentStore {
 		};
 	}
 
-	arrive(arrival: HomeArrival): Arrived | null {
-		const profile = this.profileRow();
-		if (!profile) return null;
+	async arrive(arrival: HomeArrival): Promise<Arrived | null> {
 		const { draft } = arrival;
 		if (draft.channel === 'chat')
 			throw new Error('Chat arrives through post, which starts a turn.');
 		const externalId = draft.externalId ?? draft.contentHash;
+		// Hashed before the transaction (hashing is async): the item's id is its redelivery key.
+		const id = await itemIdOf(draft.author, externalId);
+		const profile = this.profileRow();
+		if (!profile) return null;
 
 		return this.storage.transactionSync(() => {
-			const existing = this.byExternalId(externalId, draft.author);
+			const existing = this.byRedeliveryKey(id, externalId, draft.author);
 			if (existing) {
 				const receipt = this.receiptRow(existing.receipt_id);
 				if (!receipt) throw new Error('A stored item has lost its receipt.');
@@ -2025,7 +2226,6 @@ export class AgentStore {
 				};
 			}
 
-			const id = this.newId();
 			const receipt = chainReceipt(
 				{
 					actor: draft.author,
@@ -2187,12 +2387,12 @@ export class AgentStore {
 		);
 		const entities = sql
 			.exec<EntityRow>(
-				`SELECT key, label, first_seen, last_seen, items FROM entity
+				`SELECT key, label, first_seen FROM entity
 				 WHERE key IN (${keys.map(() => '?').join(', ')})`,
 				...keys
 			)
 			.toArray()
-			.map(toEntity);
+			.map((entity) => toEntity(entity, this.entitySeen(entity.key)));
 
 		const receipt = this.receiptRow(row.receipt_id);
 		return {
@@ -2299,4 +2499,18 @@ function uniqueEdges(edges: readonly EdgeDraft[]): EdgeDraft[] {
 		unique.push(edge);
 	}
 	return unique;
+}
+
+/**
+ * The entity keys an item names, each once, with the label the item gives it: its author, its
+ * locale, and its explicit edges' targets. A reply-to target names another message, not a node.
+ */
+function entityLabels(draft: ItemDraft, edges: readonly EdgeDraft[]): Map<string, string | null> {
+	const labels = new Map<string, string | null>([[draft.author, draft.authorLabel ?? null]]);
+	labels.set(draft.locale, labels.get(draft.locale) ?? null);
+	for (const edge of edges) {
+		if (edge.kind === 'reply-to') continue;
+		labels.set(edge.to, labels.get(edge.to) ?? draft.labels?.[edge.to] ?? null);
+	}
+	return labels;
 }

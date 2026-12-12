@@ -286,11 +286,13 @@ describe('a conversation', () => {
 		expect(store.trail(null, 1).items[0]).toEqual(sent.receipt);
 	});
 
-	it('hands the stored message on to be answered, through the outbox', async () => {
+	it('hands the stored message on to be answered by the turn watermark, with no outbox row', async () => {
 		const sent = await posted();
 
-		expect(store.pending()).toEqual([
-			{ id: expect.any(String), kind: 'turn', messageId: sent.message.id, rows: expect.any(Number) }
+		// Stage 9: no `turn` outbox row; the alarm finds the message past its watermark.
+		expect(store.pending()).toEqual([]);
+		expect(store.turnsPending()).toEqual([
+			{ n: expect.any(Number), id: sent.message.id, starts: true }
 		]);
 		expect(store.turnFor(sent.message.id)).toEqual({
 			agentId: 'agent-1',
@@ -314,7 +316,7 @@ describe('a conversation', () => {
 		expect(store.trail(null, 10).items.filter((receipt) => receipt.verb === 'post')).toHaveLength(
 			1
 		);
-		expect(store.pending()).toHaveLength(1);
+		expect(store.turnsPending().filter((row) => row.starts)).toHaveLength(1);
 	});
 
 	it('refuses a reused clientId with a different body, and writes nothing', async () => {
@@ -536,7 +538,7 @@ describe('delivering the outbox', () => {
 		expect(store.pending()).toEqual([]);
 	});
 
-	it('keeps a turn that could not be handed on, thinking, to try again', async () => {
+	it('keeps a turn that could not be handed on, delivered, to try again', async () => {
 		await post('c-1');
 		const failing: Turns = {
 			begin: async () => {
@@ -548,10 +550,10 @@ describe('delivering the outbox', () => {
 		await expect(deliverOutbox(store, { directory, turns: failing, now })).rejects.toThrow(
 			'queue unavailable'
 		);
-		expect(store.pending()).toHaveLength(1);
-		// Stage 6: the message is marked thinking before it is handed on, so the rows that wrote are
-		// counted in the turn message. A retry hands it on from there.
-		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'thinking' });
+		// Stage 9: sent first, marked second. A send that throws leaves the message `delivered` and
+		// the watermark where it was, so the alarm's retry hands it on from there.
+		expect(store.turnsPending().filter((row) => row.starts)).toHaveLength(1);
+		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'delivered' });
 	});
 });
 
@@ -628,5 +630,208 @@ describe('mail addresses', () => {
 		expect(again).toEqual({ address: revoked?.address, receipt: null });
 		expect(store.address('a2')?.revokedAt).toEqual(at(2));
 		expect(await store.revokeAddress('nope', { actor: 'user:bob', at: at(4) })).toBeNull();
+	});
+});
+
+describe('the turn watermark (stage 9)', () => {
+	const directory = { project: async () => {} };
+	const now = () => at(30);
+	const say = async (body: string, author = 'user:alice', minutes = 1) => {
+		const sent = await store.post({
+			draft: { body, clientId: `c-${body}` },
+			author,
+			trust: 'instruction',
+			at: at(minutes)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		return sent.message.id;
+	};
+	/** A Queue that records what it was sent and answers later, as the turns Queue does. */
+	const queue = () => {
+		const sent: { messageId: string; homeRows: number }[] = [];
+		const turns: Turns = {
+			begin: async (turn) => {
+				sent.push({ messageId: turn.messageId, homeRows: turn.homeRows });
+				return null;
+			},
+			act: async () => {}
+		};
+		return { sent, turns };
+	};
+	const statusOf = (id: string) =>
+		store.messages(null, 50).items.find((message) => message.id === id)?.status;
+	const outboxWrites = () =>
+		storage.statements.filter((s) => /^\s*(INSERT|DELETE)[^(]*outbox/i.test(s.query));
+
+	it('sends one message, then marks it thinking, with no outbox row written or deleted', async () => {
+		const id = await say('hello');
+		const { sent, turns } = queue();
+
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(sent.map((turn) => turn.messageId)).toEqual([id]);
+		expect(statusOf(id)).toBe('thinking');
+		expect(outboxWrites()).toEqual([]);
+	});
+
+	it('sends several messages oldest first, each once', async () => {
+		const ids = [
+			await say('one', 'user:alice', 1),
+			await say('two', 'user:bob', 1),
+			await say('three', 'user:carol', 2)
+		];
+		const { sent, turns } = queue();
+
+		await deliverOutbox(store, { directory, turns, now });
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(sent.map((turn) => turn.messageId)).toEqual(ids);
+	});
+
+	it('leaves a message delivered when the send throws, and the retry sends it', async () => {
+		const id = await say('hello');
+		const failing: Turns = {
+			begin: async () => {
+				throw new Error('queue unavailable');
+			},
+			act: async () => {}
+		};
+
+		await expect(deliverOutbox(store, { directory, turns: failing, now })).rejects.toThrow();
+		expect(statusOf(id)).toBe('delivered');
+
+		const { sent, turns } = queue();
+		await deliverOutbox(store, { directory, turns, now });
+		expect(sent.map((turn) => turn.messageId)).toEqual([id]);
+		expect(statusOf(id)).toBe('thinking');
+	});
+
+	it('sends again after a crash between the send and the mark', async () => {
+		const id = await say('hello');
+		const sent: string[] = [];
+		const dies: Turns = {
+			begin: async (turn) => {
+				sent.push(turn.messageId);
+				throw new Error('the object died after the send');
+			},
+			act: async () => {}
+		};
+		await expect(deliverOutbox(store, { directory, turns: dies, now })).rejects.toThrow();
+		expect(statusOf(id)).toBe('delivered');
+
+		// The next wake is a new object over the same storage, with nothing in memory.
+		const woken = new AgentStore(storage);
+		expect(woken.turnWaiting()).toBe(true);
+		const { sent: again, turns } = queue();
+		await deliverOutbox(woken, { directory, turns, now });
+
+		expect([...sent, ...again.map((turn) => turn.messageId)]).toEqual([id, id]);
+		expect(statusOf(id)).toBe('thinking');
+	});
+
+	it('finds its place after a cold start and sends only the new message', async () => {
+		const first = await say('first');
+		await deliverOutbox(store, { directory, turns: placeholderTurns, now });
+		const second = await say('second');
+		await deliverOutbox(store, { directory, turns: queue().turns, now });
+		await store.settle(second, { kind: 'answered', body: 'ok' }, at(3));
+
+		const woken = new AgentStore(storage);
+		expect(woken.turnWaiting()).toBe(false);
+		const third = await woken.post({
+			draft: { body: 'third', clientId: 'c-third' },
+			author: 'user:alice',
+			at: at(4)
+		});
+		if (!third || third === 'conflict') throw new Error('expected a stored message');
+		expect(woken.turnWaiting()).toBe(true);
+		const { sent, turns } = queue();
+		await deliverOutbox(woken, { directory, turns, now });
+
+		expect(sent.map((turn) => turn.messageId)).toEqual([third.message.id]);
+		expect(woken.turnWaiting()).toBe(false);
+		expect(statusOf(first)).toBe('answered');
+	});
+
+	it('delivers a turn outbox row written before the migration once, then skips the message', async () => {
+		const id = await say('hello');
+		// As stage 6 left it: the message, and a `turn` row in the outbox for it.
+		storage.db
+			.prepare(`INSERT INTO outbox (id, kind, payload, created_at) VALUES ('old', 'turn', ?, 0)`)
+			.run(JSON.stringify({ messageId: id, rows: 9 }));
+		const { sent, turns } = queue();
+
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(sent).toEqual([{ messageId: id, homeRows: 9 }]);
+		expect(store.pending()).toEqual([]);
+		expect(statusOf(id)).toBe('thinking');
+	});
+
+	it("never starts a turn from the agent's own words", async () => {
+		const id = await say('hello');
+		await store.settle(id, { kind: 'answered', body: 'hi' }, at(2));
+		const { sent, turns } = queue();
+
+		await deliverOutbox(store, { directory, turns, now });
+
+		expect(sent).toEqual([]);
+		expect(store.turnsPending().every((row) => !row.starts)).toBe(true);
+	});
+
+	it('settles straight from delivered when the answer is known at once (bun run dev)', async () => {
+		const id = await say('hello');
+
+		await deliverOutbox(store, { directory, turns: placeholderTurns, now });
+
+		expect(statusOf(id)).toBe('answered');
+		expect(store.messages(null, 10).items.map((message) => message.body)).toContain(
+			placeholderReply
+		);
+	});
+});
+
+describe('meters for a chat turn (stage 9)', () => {
+	const directory = { project: async () => {} };
+
+	it("carries the rows the post wrote, counted, and reports the alarm's rows in turnContext", async () => {
+		const before = store.rowsWritten;
+		const sent = await store.post({
+			draft: { body: 'hello', clientId: 'c-1' },
+			author: 'user:alice',
+			trust: 'instruction',
+			at: at(1)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		const postRows = store.rowsWritten - before;
+		const begun: number[] = [];
+
+		const handing = store.rowsWritten;
+		await deliverOutbox(store, {
+			directory,
+			turns: {
+				begin: async (turn) => {
+					begun.push(turn.homeRows);
+					return null;
+				},
+				act: async () => {}
+			},
+			now: () => at(2)
+		});
+		const alarmRows = store.rowsWritten - handing;
+
+		expect(postRows).toBeGreaterThan(0);
+		expect(alarmRows).toBeGreaterThan(0);
+		expect(begun).toEqual([postRows]);
+		expect(store.turnContext(sent.message.id)?.meter.rowsWritten).toBe(alarmRows);
+		// Reported once: a redelivered turn's context adds nothing.
+		expect(store.turnContext(sent.message.id)?.meter.rowsWritten).toBe(0);
+	});
+
+	it('writes nothing for a retried post, so its rows are never counted twice', async () => {
+		await store.post({ draft: { body: 'hi', clientId: 'c-1' }, author: 'user:alice', at: at(1) });
+		const before = store.rowsWritten;
+		await store.post({ draft: { body: 'hi', clientId: 'c-1' }, author: 'user:alice', at: at(2) });
+		expect(store.rowsWritten).toBe(before);
 	});
 });

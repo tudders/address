@@ -33,7 +33,7 @@ import { countingWrites, dayMs, migrate, type SqlStorage, type SqlValue } from '
 // Each change to a day's totals marks that day for reporting to the organisation's rollup, which the
 // Durable Object sends a moment later (`reports` / `reported`).
 
-const migrations: readonly (readonly string[])[] = [
+export const ledgerMigrations: readonly (readonly string[])[] = [
 	[
 		`CREATE TABLE settings (
 			id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -125,6 +125,65 @@ const migrations: readonly (readonly string[])[] = [
 		// keeping two indexes on every reserve and settle (four row writes per model call).
 		`DROP INDEX IF EXISTS reservation_day_agent_idx`,
 		`DROP INDEX IF EXISTS reservation_created_at_idx`
+	],
+	[
+		// Agents stage 9: the three tables written on every thought become `WITHOUT ROWID`, so a row
+		// and its primary key are one entry, not two: a reservation writes 1 row instead of 2, a usage
+		// record 2 instead of 3, and a newly pending day 1 instead of 2. No ledger table is a
+		// foreign-key parent or child, so each is rebuilt in place (create, copy, drop, rename), in the
+		// one transaction this migration runs in. `daily_total` stays a rowid table: its write per
+		// thought is an in-place update either way, and stage 6's `prune` deletes it by `rowid`, so a
+		// code rollback keeps working.
+		`CREATE TABLE reservation_new (
+			id TEXT PRIMARY KEY,
+			organization_id TEXT NOT NULL,
+			day TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			task TEXT NOT NULL,
+			model TEXT NOT NULL,
+			host TEXT NOT NULL,
+			cause_id TEXT,
+			estimate INTEGER NOT NULL,
+			created_at INTEGER NOT NULL
+		) WITHOUT ROWID`,
+		`INSERT INTO reservation_new SELECT id, organization_id, day, agent, task, model, host,
+			cause_id, estimate, created_at FROM reservation`,
+		`DROP TABLE reservation`,
+		`ALTER TABLE reservation_new RENAME TO reservation`,
+		`CREATE TABLE usage_new (
+			id TEXT PRIMARY KEY,
+			organization_id TEXT NOT NULL,
+			at INTEGER NOT NULL,
+			day TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			task TEXT NOT NULL,
+			model TEXT NOT NULL,
+			host TEXT NOT NULL,
+			input_tokens INTEGER NOT NULL,
+			output_tokens INTEGER NOT NULL,
+			cached_input_tokens INTEGER NOT NULL,
+			cache_write_tokens INTEGER NOT NULL,
+			cost INTEGER NOT NULL,
+			cost_source TEXT NOT NULL,
+			latency_ms INTEGER NOT NULL,
+			cause_id TEXT,
+			outcome TEXT NOT NULL,
+			refusal TEXT
+		) WITHOUT ROWID`,
+		`INSERT INTO usage_new SELECT id, organization_id, at, day, agent, task, model, host,
+			input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, cost, cost_source,
+			latency_ms, cause_id, outcome, refusal FROM usage`,
+		// Drops `usage_at_id_idx` with it; the usage view's index is made again on the new table.
+		`DROP TABLE usage`,
+		`ALTER TABLE usage_new RENAME TO usage`,
+		`CREATE INDEX usage_at_id_idx ON usage (at, id)`,
+		`CREATE TABLE pending_report_new (
+			day TEXT PRIMARY KEY,
+			mark INTEGER NOT NULL
+		) WITHOUT ROWID`,
+		`INSERT INTO pending_report_new SELECT day, mark FROM pending_report`,
+		`DROP TABLE pending_report`,
+		`ALTER TABLE pending_report_new RENAME TO pending_report`
 	]
 ];
 
@@ -133,7 +192,7 @@ interface SettingsBody extends ThinkingSettings {
 	readonly key?: KeyChoice | null;
 }
 
-export const schemaVersion = migrations.length;
+export const schemaVersion = ledgerMigrations.length;
 
 /** A reservation not settled in this time stops counting against the budget. */
 export const reservationTtlMs = 10 * 60_000;
@@ -267,7 +326,7 @@ export class LedgerStore {
 
 	/** Brings the schema up to date. Safe to run on every construction. */
 	migrate(): void {
-		migrate(this.storage, migrations);
+		migrate(this.storage, ledgerMigrations);
 	}
 
 	/**
@@ -735,9 +794,12 @@ export class LedgerStore {
 
 	/**
 	 * Clears a day once the rollup has its report. A change made while the report was in flight
-	 * marked the day again with a later sequence number, so it stays pending.
+	 * marked the day again with a later sequence number, so it stays pending. Answers the rows it
+	 * wrote, for the ledger's `report` meter (agents stage 9).
 	 */
-	reported(day: string, seq: number): void {
-		this.storage.sql.exec('DELETE FROM pending_report WHERE day = ? AND mark <= ?', day, seq);
+	reported(day: string, seq: number): number {
+		return this.writes.measure(() =>
+			this.storage.sql.exec('DELETE FROM pending_report WHERE day = ? AND mark <= ?', day, seq)
+		).meter.rowsWritten;
 	}
 }

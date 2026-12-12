@@ -1,5 +1,6 @@
 import type { AgentAddress, AgentId } from './agent';
 import { InvalidInboxQueryError } from './errors';
+import { base32Of } from './ids';
 
 // An item is anything that arrived in an agent's home, whatever the channel: a chat message, an
 // email, a webhook delivery, a voice transcript. ADR 0004 calls it a **source**: stored once, in the
@@ -110,6 +111,21 @@ export function callLocale(callId: string): string {
 	return `call:${callId}`;
 }
 
+/**
+ * The id of an item that arrived with a sender's id for it (a chat `clientId`, a `Message-ID`, a
+ * webhook delivery id): the first 130 bits of SHA-256 over the author, a NUL, and that id, as 26
+ * base32 characters, the shape of every other id. A redelivery computes the same id, so the item's
+ * own id index is the duplicate check (agents stage 9). The author is inside the hash, so two
+ * senders' ids never collide. Not time-ordered: nothing sorts items by id.
+ */
+export async function itemIdOf(author: string, externalId: string): Promise<string> {
+	const digest = await crypto.subtle.digest(
+		'SHA-256',
+		new TextEncoder().encode(`${author}\u0000${externalId}`)
+	);
+	return base32Of(new Uint8Array(digest, 0, 17), 26);
+}
+
 /** An item's node in the graph, so an edge can point at another item. */
 export function itemKey(id: string): string {
 	return `item:${id}`;
@@ -145,7 +161,10 @@ export interface EdgeDraft {
 	readonly to: string;
 }
 
-/** One canonical node, written the first time it is seen and touched every time after. */
+/**
+ * One canonical node, written the first time it is seen and again only when its label changes.
+ * `lastSeen` and `items` are read from the items that name it, not stored (agents stage 9).
+ */
 export interface Entity {
 	readonly key: string;
 	/** A display name when the channel gave one, e.g. "Bob Smith" from an email header. */

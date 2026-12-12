@@ -23,6 +23,13 @@ function valueOf(bytes: Uint8Array): bigint {
 	return value;
 }
 
+/** The leading `chars * 5` bits of `bytes` as base32. `bytes` must hold at least that many bits. */
+export function base32Of(bytes: Uint8Array, chars: number): string {
+	const spare = bytes.length * 8 - chars * 5;
+	if (spare < 0) throw new Error(`${chars} base32 characters need ${chars * 5} bits.`);
+	return encode(valueOf(bytes) >> BigInt(spare), chars);
+}
+
 /** `chars` random base32 characters: five bits of entropy each. */
 export function randomToken(chars: number, random: RandomBytes = systemRandom): string {
 	return encode(valueOf(random(Math.ceil((chars * 5) / 8))), chars);

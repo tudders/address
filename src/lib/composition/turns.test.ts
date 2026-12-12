@@ -21,6 +21,10 @@ import type {
 	TurnMessage,
 	TurnOutcome
 } from '$lib/modules/agents/server';
+import { AgentStore } from '$lib/modules/agents/adapters/cloudflare/agent-store';
+import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
+import { memoryStorage } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
+import type { Turns } from '$lib/modules/agents/ports/turns';
 import type { InteractionPoint, Meters, SecurityPoint } from './meters';
 import { openRouterKeysFrom } from './thinking';
 import {
@@ -863,5 +867,227 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		expect(thinking.ledger.records).toEqual([
 			expect.objectContaining({ outcome: 'answered', costMicroUsd: 64, costSource: 'reported' })
 		]);
+	});
+});
+
+// --- the turn watermark's crash windows, on the real home store (agents stage 9) ----------------
+
+describe('a turn handed on twice by the watermark (stage 9 crash windows)', () => {
+	/** The real home store behind the consumer's port, as `createTurnHomes` reaches it over RPC. */
+	function storeHomes(store: AgentStore): TurnHomes {
+		return {
+			turnContext: async (_agentId, messageId, attempt) => store.turnContext(messageId, attempt),
+			actionContext: async (_agentId, actionId) => store.actionContext(actionId),
+			propose: async (_agentId, messageId, proposals, tainted) =>
+				await store.propose(messageId, proposals, tainted, at),
+			complete: async (_agentId, actionId, outcome, say) =>
+				await store.complete(actionId, outcome, say, at),
+			settle: async (_agentId, messageId, outcome) => await store.settle(messageId, outcome, at)
+		};
+	}
+
+	const directory = { project: async () => {} };
+	const now = () => at;
+
+	async function bornHome() {
+		const storage = memoryStorage();
+		const store = new AgentStore(storage);
+		store.migrate();
+		await store.birth({
+			agentId: scout.id,
+			name: scout.name,
+			purpose: scout.purpose,
+			owner: { organizationId, bornBy: 'user:sam', jurisdiction: null },
+			actor: 'user:sam',
+			bornAt: at,
+			ownerAddress: {
+				id: 'addr-owner',
+				localPart: 'scout.0000000000000000',
+				givenTo: 'user:sam',
+				label: 'Owner',
+				policy: { accept: 'anyone' as const },
+				until: null,
+				actor: 'user:sam',
+				at
+			}
+		});
+		return { storage, store };
+	}
+
+	async function say(store: AgentStore, body: string) {
+		const sent = await store.post({
+			draft: { body, clientId: `c-${body}` },
+			author: 'user:sam',
+			trust: 'instruction',
+			at
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		return sent.message.id;
+	}
+
+	/** The turns Queue: records each message sent; `dieAfter` throws once that many were sent. */
+	function queue(dieAfter = Infinity) {
+		const sent: TurnMessage[] = [];
+		const turns: Turns = {
+			begin: async (turn) => {
+				sent.push({
+					v: 1,
+					kind: 'turn',
+					agentId: turn.agentId,
+					messageId: turn.messageId,
+					homeRows: turn.homeRows
+				});
+				if (sent.length >= dieAfter) throw new Error('the object died here');
+				return null;
+			},
+			act: async () => {}
+		};
+		return { sent, turns };
+	}
+
+	/** A model call held open until released, so two deliveries overlap inside the model call. */
+	function slowThinking() {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const think: TurnPorts['think'] = async (input) => {
+			await held;
+			return thinking.think(input);
+		};
+		return { think, release };
+	}
+
+	const statusOf = (store: AgentStore, id: string) =>
+		store.messages(null, 50).items.find((message) => message.id === id)?.status;
+
+	it('dies after the send, before the mark: sent again, and the two deliveries make one call and one action', async () => {
+		const { storage, store } = await bornHome();
+		const messageId = await say(store, 'Create a forum called Allotment Swap');
+
+		// The send reached the Queue; the object died before `thinking` was written.
+		const before = queue(1);
+		await expect(deliverOutbox(store, { directory, turns: before.turns, now })).rejects.toThrow();
+		expect(statusOf(store, messageId)).toBe('delivered');
+
+		// The next wake is a new object over the same storage: it sends the message again.
+		const woken = new AgentStore(storage);
+		const after = queue();
+		await deliverOutbox(woken, { directory, turns: after.turns, now });
+		const deliveries = [...before.sent, ...after.sent];
+		expect(deliveries.map((sent) => sent.kind === 'turn' && sent.messageId)).toEqual([
+			messageId,
+			messageId
+		]);
+
+		// Both Queue messages are consumed at once, overlapping inside the model call.
+		const slow = slowThinking();
+		const consumed = Promise.all(
+			deliveries.map((delivery) =>
+				consumeTurn(ports({ homes: storeHomes(woken), think: slow.think }), delivery, first)
+			)
+		);
+		slow.release();
+		expect(await consumed).toEqual(['done', 'done']);
+
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		expect(places.receipts).toHaveLength(1);
+		const trail = woken.messages(null, 50).items;
+		expect(trail.filter((message) => message.author === `agent:${scout.id}`)).toHaveLength(1);
+		expect(statusOf(woken, messageId)).toBe('answered');
+	});
+
+	it('dies after the send, before the mark: a delivery consumed before the resend leaves nothing to send', async () => {
+		const { storage, store } = await bornHome();
+		const messageId = await say(store, 'What can you do?');
+		const before = queue(1);
+		await expect(deliverOutbox(store, { directory, turns: before.turns, now })).rejects.toThrow();
+
+		// The first delivery answers the message, still `delivered`, before the home wakes again.
+		const woken = new AgentStore(storage);
+		await consumeTurn(ports({ homes: storeHomes(woken) }), before.sent[0], first);
+		expect(statusOf(woken, messageId)).toBe('answered');
+
+		const after = queue();
+		await deliverOutbox(woken, { directory, turns: after.turns, now });
+		expect(after.sent).toEqual([]);
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(statusOf(woken, messageId)).toBe('answered');
+	});
+
+	it('dies after one message was marked and before the next was sent: the next wake sends only that one', async () => {
+		const { storage, store } = await bornHome();
+		const one = await say(store, 'What can you do?');
+		const two = await say(store, 'And what else?');
+
+		// The first is sent and marked; the object dies sending the second.
+		const before = queue(2);
+		await expect(deliverOutbox(store, { directory, turns: before.turns, now })).rejects.toThrow();
+		expect(statusOf(store, one)).toBe('thinking');
+		expect(statusOf(store, two)).toBe('delivered');
+
+		const woken = new AgentStore(storage);
+		expect(woken.turnWaiting()).toBe(true);
+		const after = queue();
+		await deliverOutbox(woken, { directory, turns: after.turns, now });
+		expect(after.sent.map((sent) => sent.kind === 'turn' && sent.messageId)).toEqual([two]);
+
+		// The first delivery of `two` (sent before the crash) and its resend: one call each message.
+		for (const delivery of [before.sent[0], before.sent[1], after.sent[0]]) {
+			await consumeTurn(ports({ homes: storeHomes(woken) }), delivery, first);
+		}
+		expect(thinking.modelCalls).toHaveLength(2);
+		expect([statusOf(woken, one), statusOf(woken, two)]).toEqual(['answered', 'answered']);
+	});
+
+	it('dies after marking a pre-migration turn row, before deleting it: sent again, one call', async () => {
+		const { storage, store } = await bornHome();
+		const messageId = await say(store, 'Create a forum called Allotment Swap');
+		storage.db
+			.prepare(`INSERT INTO outbox (id, kind, payload, created_at) VALUES ('old', 'turn', ?, 0)`)
+			.run(JSON.stringify({ messageId, rows: 9 }));
+
+		// Sent and marked `thinking`; the object dies before the outbox row is deleted.
+		const dying = new AgentStore(storage);
+		dying.delivered = () => {
+			throw new Error('the object died here');
+		};
+		const before = queue();
+		await expect(deliverOutbox(dying, { directory, turns: before.turns, now })).rejects.toThrow();
+		expect(statusOf(dying, messageId)).toBe('thinking');
+
+		const woken = new AgentStore(storage);
+		const after = queue();
+		await deliverOutbox(woken, { directory, turns: after.turns, now });
+		const deliveries = [...before.sent, ...after.sent];
+		expect(deliveries).toHaveLength(2);
+		expect(woken.pending()).toEqual([]);
+
+		const slow = slowThinking();
+		const consumed = Promise.all(
+			deliveries.map((delivery) =>
+				consumeTurn(ports({ homes: storeHomes(woken), think: slow.think }), delivery, first)
+			)
+		);
+		slow.release();
+		await consumed;
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(places.forums).toHaveLength(1);
+		expect(statusOf(woken, messageId)).toBe('answered');
+	});
+
+	it('lets the Queue retry a delivery whose consumer died mid-turn, after a duplicate was dropped', async () => {
+		const { store } = await bornHome();
+		const messageId = await say(store, 'What can you do?');
+		const { sent, turns } = queue();
+		await deliverOutbox(store, { directory, turns, now });
+
+		// Attempt 1 reads the turn, then its consumer dies before settling.
+		expect(store.turnContext(messageId, 1)).not.toBeNull();
+		// A duplicate first attempt meanwhile finds the turn taken.
+		expect(store.turnContext(messageId, 1)).toBeNull();
+		// The Queue's retry of the one that died gets the turn, and answers it.
+		await consumeTurn(ports({ homes: storeHomes(store) }), sent[0], { attempt: 2, final: false });
+		expect(statusOf(store, messageId)).toBe('answered');
+		expect(thinking.modelCalls).toHaveLength(1);
 	});
 });

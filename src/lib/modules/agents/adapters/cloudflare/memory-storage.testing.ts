@@ -12,9 +12,14 @@ import type { AgentStorage } from './agent-store';
 // preview.
 export function memoryStorage(db = new DatabaseSync(':memory:')): AgentStorage & {
 	db: DatabaseSync;
+	/** Every statement the store ran, with what it wrote, so a test can see which ones wrote. */
+	statements: { query: string; bindings: (string | number | null)[]; rowsWritten: number }[];
 } {
+	const statements: { query: string; bindings: (string | number | null)[]; rowsWritten: number }[] =
+		[];
 	return {
 		db,
+		statements,
 		sql: {
 			exec<T>(query: string, ...bindings: (string | number | null)[]) {
 				const statement = db.prepare(query);
@@ -27,6 +32,7 @@ export function memoryStorage(db = new DatabaseSync(':memory:')): AgentStorage &
 					rowsWritten = Number(statement.run(...bindings).changes);
 					rows = [];
 				}
+				statements.push({ query, bindings, rowsWritten });
 				return { toArray: () => rows, rowsWritten };
 			},
 			get databaseSize() {

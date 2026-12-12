@@ -46,9 +46,11 @@ export interface TurnHomes {
 	/**
 	 * What the turn reads, whether it is tainted, and any action already proposed for the message.
 	 * Null when there is nothing to answer: the message is settled, unknown, or the agent's own.
-	 * Reads only.
+	 * Reads only. With the Queue `attempt` (stage 9), it also takes the turn for that delivery: a
+	 * duplicate delivery at the same or an earlier attempt, while one runs, gets null, so a message
+	 * the watermark sent twice is thought about once.
 	 */
-	turnContext(agentId: string, messageId: string): Promise<TurnContext | null>;
+	turnContext(agentId: string, messageId: string, attempt?: number): Promise<TurnContext | null>;
 	actionContext(agentId: string, actionId: string): Promise<ActionContext | null>;
 	/**
 	 * Records the turn's proposed action before dispatch. `tainted` is ORed with the home's own

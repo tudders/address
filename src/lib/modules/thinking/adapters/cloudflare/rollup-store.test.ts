@@ -82,11 +82,100 @@ describe('the rollup', () => {
 		]);
 	});
 
+	it("upserts each of a day's rows in place, with no duplicate or missing (model, task) row", () => {
+		store.report(report({ seq: 1, rows: [total()] }));
+		store.report(
+			report({
+				seq: 2,
+				rows: [
+					total({ calls: 2, answered: 1, refused: 1, costMicroUsd: 900 }),
+					total({ task: 'plan', model: null, calls: 1, costMicroUsd: 0 })
+				]
+			})
+		);
+		const later = store.report(
+			report({
+				seq: 3,
+				rows: [
+					total({ calls: 3, answered: 2, refused: 1, inputTokens: 2_000, costMicroUsd: 1_400 }),
+					total({ task: 'plan', model: null, calls: 1, costMicroUsd: 0 })
+				]
+			})
+		);
+		const rows = store.read('2026-12-09', '2026-12-09').totals;
+		expect(rows).toHaveLength(2);
+		expect(rows).toEqual(
+			expect.arrayContaining([
+				{
+					day: '2026-12-09',
+					agent: 'agent-1',
+					model: 'maker/fast',
+					task: 'reply',
+					calls: 3,
+					answered: 2,
+					failed: 0,
+					refused: 1,
+					inputTokens: 2_000,
+					outputTokens: 100,
+					cachedInputTokens: 0,
+					costMicroUsd: 1_400
+				},
+				expect.objectContaining({ model: null, task: 'plan', calls: 1 })
+			])
+		);
+		// Each held row is updated in place (agents stage 9), with the day's sequence and the agent:
+		// 4 changes, where deleting the day and inserting it again made 6.
+		expect(later).toEqual({
+			taken: true,
+			meter: { rowsWritten: 4, databaseSize: expect.any(Number) }
+		});
+	});
+
+	it('needs no migration: a day stage 6 wrote is updated in place by the next report', () => {
+		// What stage 6's delete-and-insert left for agent-1 on the day: one row per (model, task).
+		const run = (query: string, ...bindings: (string | number)[]) =>
+			storage.db.prepare(query).run(...bindings);
+		run(`INSERT INTO owner (id, organization_id) VALUES (1, 'org-1')`);
+		run(`INSERT INTO agent VALUES ('agent-1', 'Scout', 1000000, 4, 0)`);
+		run(`INSERT INTO agent_day VALUES ('agent-1', '2026-12-09', 4)`);
+		run(
+			`INSERT INTO daily_total VALUES ('2026-12-09', 'agent-1', 'maker/fast', 'reply', 1, 1, 0, 0,
+			 1000, 100, 0, 500)`
+		);
+		run(
+			`INSERT INTO daily_total VALUES ('2026-12-09', 'agent-1', '', 'plan', 1, 0, 0, 1, 0, 0, 0, 0)`
+		);
+		const before = store.read('2026-12-09', '2026-12-09');
+
+		store.report(
+			report({
+				seq: 5,
+				rows: [
+					total({ calls: 2, costMicroUsd: 800 }),
+					total({ model: null, task: 'plan', answered: 0, refused: 1, costMicroUsd: 0 })
+				]
+			})
+		);
+		const after = store.read('2026-12-09', '2026-12-09');
+		expect(after.agents).toEqual(
+			before.agents.map((agent) => ({ ...agent, reportedAt: expect.any(Date) }))
+		);
+		expect(
+			after.totals.map((row) => [row.model, row.task, row.calls, row.costMicroUsd]).sort()
+		).toEqual([
+			[null, 'plan', 1, 0],
+			['maker/fast', 'reply', 2, 800]
+		]);
+	});
+
 	it('ignores a report older than the one it holds', () => {
 		store.report(
 			report({ seq: 5, rows: [total({ costMicroUsd: 2_000 })], dailyBudgetMicroUsd: 3 })
 		);
-		expect(store.report(report({ seq: 4, rows: [total({ costMicroUsd: 1 })] }))).toBe(false);
+		expect(store.report(report({ seq: 4, rows: [total({ costMicroUsd: 1 })] }))).toEqual({
+			taken: false,
+			meter: { rowsWritten: 0, databaseSize: expect.any(Number) }
+		});
 		const snapshot = store.read('2026-12-09', '2026-12-09');
 		expect(snapshot.totals).toEqual([expect.objectContaining({ costMicroUsd: 2_000 })]);
 		expect(snapshot.agents[0].dailyBudgetMicroUsd).toBe(3);
@@ -94,7 +183,7 @@ describe('the rollup', () => {
 
 	it('keeps days apart, so a late report for yesterday lands on yesterday', () => {
 		store.report(report({ day: '2026-12-10', seq: 7, rows: [total({ day: '2026-12-10' })] }));
-		expect(store.report(report({ day: '2026-12-09', seq: 6 }))).toBe(true);
+		expect(store.report(report({ day: '2026-12-09', seq: 6 })).taken).toBe(true);
 		expect(store.read('2026-12-01', '2026-12-31').totals.map((row) => row.day)).toEqual([
 			'2026-12-09',
 			'2026-12-10'

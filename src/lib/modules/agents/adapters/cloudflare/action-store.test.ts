@@ -65,7 +65,7 @@ async function send(
 	return posted;
 }
 
-function strangerMail(minutes: number): void {
+async function strangerMail(minutes: number): Promise<void> {
 	const draft: ItemDraft = {
 		channel: 'email',
 		locale: 'email:<x@stranger.example>',
@@ -79,7 +79,7 @@ function strangerMail(minutes: number): void {
 		meta: null,
 		edges: []
 	};
-	store.arrive({ draft, at: at(minutes) });
+	await store.arrive({ draft, at: at(minutes) });
 }
 
 const createForum = (title = 'Allotment Swap', visibility?: 'public'): ResolvedProposal => ({
@@ -153,7 +153,7 @@ describe('what a turn reads', () => {
 
 	it('is tainted by content that arrived since the previous chat message', async () => {
 		await send('Hello', 1);
-		strangerMail(2);
+		await strangerMail(2);
 		const message = await send('Create a forum called Seed Library', 3);
 
 		const context = store.turnContext(message.message.id);
@@ -166,7 +166,7 @@ describe('what a turn reads', () => {
 	});
 
 	it('is not tainted by content that arrived before the previous chat message', async () => {
-		strangerMail(0);
+		await strangerMail(0);
 		await send('Hello', 1);
 		const message = await send('Create a forum called Seed Library', 3);
 
@@ -174,7 +174,7 @@ describe('what a turn reads', () => {
 	});
 
 	it('is tainted by a reply a tainted turn wrote', async () => {
-		strangerMail(0);
+		await strangerMail(0);
 		const tainted = await send('Summarise my mail', 1);
 		const settled = await store.settle(
 			tainted.message.id,
@@ -236,7 +236,7 @@ describe('proposing an action (ADR 0005 rule 5b)', () => {
 	});
 
 	it('holds a tainted forum for an approval, and tells the member an admin must approve it', async () => {
-		strangerMail(0);
+		await strangerMail(0);
 		const sent = await send('Create a forum called Seed Library', 1);
 
 		const proposed = await propose(sent.message.id, [createForum('Seed Library')]);
@@ -254,7 +254,7 @@ describe('proposing an action (ADR 0005 rule 5b)', () => {
 	});
 
 	it("ORs the consumer's taint with its own: a wrong false never removes it", async () => {
-		strangerMail(0);
+		await strangerMail(0);
 		const sent = await send('Create a forum called Seed Library', 1);
 
 		const proposed = await propose(sent.message.id, [createForum('Seed Library')], false);
@@ -280,10 +280,10 @@ describe('proposing an action (ADR 0005 rule 5b)', () => {
 			'Created.',
 			at(6)
 		);
-		strangerMail(7);
+		await strangerMail(7);
 		const known = await send('Post "Welcome!" in Allotment Swap', 8);
 		const knownPost = await propose(known.message.id, [postIn(forumId)]);
-		strangerMail(8.5);
+		await strangerMail(8.5);
 		const unknown = await send('Post "Hi" in Elsewhere', 9);
 		const unknownPost = await propose(unknown.message.id, [postIn(otherPlace)]);
 

@@ -3,6 +3,10 @@
 // outcome and per completed action, and `security`, one point per gate decision. `index1` is the
 // agent id. Blobs are short enums and opaque ids only: no names, no text, nothing a model wrote.
 //
+// A third stream, `report`, is written by each agent's thinking ledger, not here: the rows its
+// alarm writes after a turn (the rollup's report, its own cleanup, and the alarms), which no turn's
+// point can see (`thinking/adapters/cloudflare/ledger-reports.ts`, agents stage 9).
+//
 // Telemetry is fire-and-forget. Nothing is written to D1 or SQLite for it, and a meter that cannot
 // write never fails the turn it measures. Without the binding (`bun run dev`, unit tests) the writer
 // does nothing. Outside production every point is also printed as one `meter` log line, which is
