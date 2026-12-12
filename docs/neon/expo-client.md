@@ -99,18 +99,21 @@ can use it to drive forms rather than hard-coding them.
 Every endpoint needs a signed-in session with an active organisation: otherwise 401
 `unauthenticated` or 403 `no_organisation`. All of them act on the caller's organisation's agents.
 
-| Method | Path                                                | Body                                            | Success                                                        |
-| ------ | --------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------- |
-| GET    | `/api/agents?cursor=&limit=`                        | —                                               | `{ items: Agent[], next }`, newest first                       |
-| POST   | `/api/agents`                                       | `{ name, purpose, clientId? }`                  | 201 `{ agent: Agent, ownerAddress: Address, receipt }`         |
-| GET    | `/api/agents/<id>`                                  | —                                               | `{ profile: Profile }`                                         |
-| PATCH  | `/api/agents/<id>`                                  | `{ name?, purpose?, discoverable? }`            | `{ profile: Profile, receipt }`                                |
-| GET    | `/api/agents/<id>/trail?cursor=&limit=`             | —                                               | `{ items: Receipt[], next }`, newest first                     |
-| GET    | `/api/agents/<id>/addresses?cursor=&limit=`         | —                                               | `{ items: Address[], next }`, newest first                     |
-| POST   | `/api/agents/<id>/addresses`                        | `{ givenTo, label?, accept?, sender?, until? }` | 201 `{ address: Address, receipt }` (`grant`)                  |
-| DELETE | `/api/agents/<id>/addresses/<addressId>`            | —                                               | `{ address: Address, receipt }` (`revoke`, or null if already) |
-| GET    | `/api/agents/<id>/approvals?status=&cursor=&limit=` | —                                               | `{ items: Approval[], next }`, newest first                    |
-| POST   | `/api/agents/<id>/approvals/<approvalId>`           | `{ decision: "grant" \| "revoke" }`             | `{ approval, action }` (admins only)                           |
+| Method | Path                                                | Body                                                        | Success                                                        |
+| ------ | --------------------------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------- |
+| GET    | `/api/agents?cursor=&limit=`                        | —                                                           | `{ items: Agent[], next }`, newest first                       |
+| POST   | `/api/agents`                                       | `{ name, purpose, clientId? }`                              | 201 `{ agent: Agent, ownerAddress: Address, receipt }`         |
+| GET    | `/api/agents/<id>`                                  | —                                                           | `{ profile: Profile }`                                         |
+| PATCH  | `/api/agents/<id>`                                  | `{ name?, purpose?, discoverable? }`                        | `{ profile: Profile, receipt }`                                |
+| GET    | `/api/agents/<id>/trail?cursor=&limit=`             | —                                                           | `{ items: Receipt[], next }`, newest first                     |
+| GET    | `/api/agents/<id>/addresses?cursor=&limit=`         | —                                                           | `{ items: Address[], next }`, newest first                     |
+| POST   | `/api/agents/<id>/addresses`                        | `{ givenTo, label?, accept?, sender?, until? }`             | 201 `{ address: Address, receipt }` (`grant`)                  |
+| DELETE | `/api/agents/<id>/addresses/<addressId>`            | —                                                           | `{ address: Address, receipt }` (`revoke`, or null if already) |
+| GET    | `/api/agents/<id>/hooks?cursor=&limit=`             | —                                                           | `{ items: Hook[], next }`, newest first (stage 7)              |
+| POST   | `/api/agents/<id>/hooks`                            | `{ givenTo, label?, trust?, tools?, places?, dailyTurns? }` | 201 `{ hook: Hook, secret, receipt }` (`grant`; admins only)   |
+| DELETE | `/api/agents/<id>/hooks/<hookId>`                   | —                                                           | `{ hook: Hook, receipt }` (`revoke`, or null if already)       |
+| GET    | `/api/agents/<id>/approvals?status=&cursor=&limit=` | —                                                           | `{ items: Approval[], next }`, newest first                    |
+| POST   | `/api/agents/<id>/approvals/<approvalId>`           | `{ decision: "grant" \| "revoke" }`                         | `{ approval, action }` (admins only)                           |
 
 ```jsonc
 // Agent (list item, birth). Names are labels: two agents may share one.
@@ -133,8 +136,14 @@ Every endpoint needs a signed-in session with an active organisation: otherwise 
 { "id": "…", "status": "pending | granted | revoked", "reason": "public | new_destination",
   "tainted": false,
   "action": { "id": "…", "tool": "create_forum | post", "summary": "Create the public forum Seed Library",
-              "destination": "place:…", "initiator": "user:…" },
+              "destination": "place:…", "initiator": "user:… | person:<email> | hook:<hookId>" },
   "requestedAt": "…", "resolvedBy": null, "resolvedAt": null }
+// Hook (stage 7): a webhook the agent gave to one outside system. Never carries its secret.
+{ "id": "3kq9m2v7x4t8w1hc", "url": "https://…/hooks/agents/<agentId>/3kq9m2v7x4t8w1hc",
+  "givenTo": "Zapier: allotment form", "label": null, "trust": "content | instruction",
+  "scope": { "tools": ["post"], "places": ["place:…"] },   // null for content
+  "dailyTurns": 20, "turnsToday": 2,                         // dailyTurns null for content
+  "scheme": "v1 | legacy", "issuedAt": "…", "revokedAt": null, "lastDeliveryAt": "…" }
 ```
 
 - `limit` defaults to 50, max 200. Page with `next` until it is `null`.
@@ -151,6 +160,15 @@ Every endpoint needs a signed-in session with an active organisation: otherwise 
   agent, owner address, and birth receipt, even if the organisation is now at its cap. The same
   `clientId` with a different name or purpose is 409 `conflict`. Keys are scoped to you. Without a
   `clientId`, every request is a new agent.
+- **Webhooks (stage 7).** An agent gives each outside system its own hook, as it gives out mail
+  addresses: any member may list them; only an admin issues or revokes (a `user` member is 403
+  `forbidden`). `trust` is `content` unless you send `"instruction"`; an `instruction` hook needs
+  `tools` (`post`, `create_forum`) and, with `post`, one to ten `places` (labels or `place:<id>`,
+  in the organisation), and takes `dailyTurns` (1–100, default 20). A scope that cannot be kept, or
+  a place the organisation lacks, is 400 `invalid_hook`. **The issue answer is the only response
+  that ever carries `secret` (`whsec_…`)**: show it once, and tell the admin to copy it. There is
+  no rotation: issue a new hook, move the sender, revoke the old one. Revoking twice answers with
+  `receipt: null`; an unknown hook is 404 `hook_not_found`.
 - **Approvals (stage 6).** An action the agent proposed that publishes outside the organisation, or
   that a turn proposed after reading someone else's words, waits for an admin. Any member may list
   approvals (`status` is `pending`, `granted`, or `revoked`; omit it for all). Only an admin may
@@ -286,6 +304,7 @@ The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisati
 	"status": "delivered", // delivered | thinking | answered | refused | failed
 	"reason": null, // a sentence to show when refused or failed
 	"clientId": "6f1c…", // yours, echoed back; null on the agent's reply
+	"answering": null, // stage 7, on a reply to owner mail or a webhook: { channel: "email" | "webhook", label }
 	"cursor": "…" // opaque: where this message's latest change sits in the feed
 }
 ```
@@ -343,6 +362,13 @@ GET  /messages?after=c2   → items: [ { id: m1, status: answered, cursor: c3 },
                                        causeId: m1, status: delivered, cursor: c4 } ], next: null
 GET  /messages?after=c4   → items: [], next: null
 ```
+
+**Mail and webhooks start turns too (stage 7).** Owner mail (from a member's verified address,
+vouched for by Cloudflare) and a delivery to an `instruction` hook are answered by the same turn,
+and the reply appears in this feed like any other. Its `causeId` is the mail's or delivery's inbox
+item id, which is not in the feed (open it with `GET /inbox/<causeId>`). `answering` says where the
+instruction came from: render "Answering your email “<label>”" (the subject) or "Answering webhook
+<label>" (the hook's `givenTo`) above the reply. There is no outbound mail.
 
 The agent's reply always has `status: "delivered"` and never changes. Only your own messages move
 through `thinking`, `answered`, `refused`, and `failed`. In the trail, the reply's receipt is a
@@ -405,19 +431,19 @@ Channel status:
 | Channel   | Status                                                                                                                                                |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `chat`    | Built. Everything under "Chat" above.                                                                                                                 |
-| `webhook` | Built. `POST /hooks/agents/<id>`, signed with the agent's own secret (below).                                                                         |
+| `webhook` | Built. `POST /hooks/agents/<id>/<hookId>`, one URL and secret per issued hook, Standard Webhooks v1 (below).                                          |
 | `email`   | Built. Mail to an issued address at `agents.i-me.live`. Each item has a `via` edge to the address it came through (`agent:<id>/address/<addressId>`). |
 | `voice`   | Planned. The channel and its item shape exist (locale `call:<id>`, author `phone:<e164>`); no telephony provider sends anything yet.                  |
 
 Same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisation`, 404 `not_found`
 for a missing agent or another organisation's.
 
-| Method | Path                                                                | Body | Success                                       |
-| ------ | ------------------------------------------------------------------- | ---- | --------------------------------------------- |
-| GET    | `/api/agents/<id>/inbox?q=&channel=&author=&locale=&before=&limit=` | —    | `{ items: InboxEntry[], next }`, newest first |
-| GET    | `/api/agents/<id>/inbox/<id>`                                       | —    | `ItemView`                                    |
-| GET    | `/api/agents/<id>/hook`                                             | —    | `{ url, secret, createdAt }`                  |
-| POST   | `/api/agents/<id>/hook`                                             | `{}` | `{ url, secret, createdAt, receipt }`         |
+| Method | Path                                                                | Body | Success                                                              |
+| ------ | ------------------------------------------------------------------- | ---- | -------------------------------------------------------------------- |
+| GET    | `/api/agents/<id>/inbox?q=&channel=&author=&locale=&before=&limit=` | —    | `{ items: InboxEntry[], next }`, newest first                        |
+| GET    | `/api/agents/<id>/inbox/<id>`                                       | —    | `ItemView`                                                           |
+| GET    | `/api/agents/<id>/hook`                                             | —    | `{ url, secret, createdAt, trust, revokedAt }` (legacy hook; admins) |
+| POST   | `/api/agents/<id>/hook`                                             | —    | **410** `gone` (rotation is retired; use `/hooks`)                   |
 
 ```jsonc
 // InboxEntry (a list row: no full body, no metadata)
@@ -425,8 +451,8 @@ for a missing agent or another organisation's.
 	"id": "…",                         // opaque; a chat item's id is its message id
 	"agent": "agent:scout",
 	"channel": "email",                // chat | email | webhook | voice (open: show unknown ones as-is)
-	"locale": "email:m1@example.com",  // the thread: chat:owner | email:<root Message-ID> | hook:<source> | call:<id>
-	"author": "person:bob@example.com",// user:<id> | person:<email> | hook:<source> | agent:<id> | phone:<e164>
+	"locale": "email:m1@example.com",  // the thread: chat:owner | email:<root Message-ID> | hook:<hookId> (legacy: hook:<source>) | call:<id>
+	"author": "person:bob@example.com",// user:<id> | person:<email> | hook:<hookId> (legacy: hook:<source>) | agent:<id> | phone:<e164>
 	"trust": "content",                // instruction | content (see below)
 	"subject": "Allotment forum",      // null for chat
 	"contentHash": "sha256:…",
@@ -434,7 +460,7 @@ for a missing agent or another organisation's.
 	"attachments": [{ "key": "agents/…/files/…", "name": "plan.pdf", "type": "application/pdf", "size": 9120 }],
 	"receivedAt": "2026-12-09T10:00:00.000Z",
 	"causeId": null,                   // the item this answers (a chat reply)
-	"status": null,                    // chat only: delivered | thinking | answered | refused | failed
+	"status": null,                    // turn roots only (chat; since stage 7 owner mail and instruction-hook deliveries): delivered | thinking | answered | refused | failed
 	"reason": null,
 	"receiptId": "…",
 	"preview": "Please create a forum called…",   // one line, at most 280 characters
@@ -484,28 +510,52 @@ for a missing agent or another organisation's.
 
 **Trust.** `instruction` means the item may direct the agent; `content` means it may only be read,
 whatever it says. Show it, so the owner can see what the agent would act on. It's decided once, on
-arrival: your chat (your session) → `instruction`; email from an organisation member's address
-whose receiving server passed DMARC for that domain → `instruction`; a webhook signed with the
-agent's secret → `instruction`; the agent's own replies, everyone else's email, and everything else →
-`content`.
+arrival: your chat (your session) → `instruction`; email from an organisation member's verified
+address that Cloudflare vouched for (`dmarc=pass` in its own `Authentication-Results`, one `From`)
+→ `instruction`; a delivery to a hook issued with `instruction` trust → `instruction`; the agent's
+own replies, everyone else's email, a `content` hook's deliveries, and everything else → `content`.
+Trust is never upgraded: the same email arriving again through another of the agent's addresses
+keeps the first copy's trust (its item view shows each `via` path). An `instruction` item that
+arrived by mail or webhook starts a turn, and its reply appears in chat (see "Chat").
 
-**The agent's webhook.** The owner makes or rotates the secret with `POST /hook {}` (an `update`
-receipt on `agent:<id>/hook`; the old secret stops working at once) and reads it with `GET`
-(`secret: null` until made). Show it only on request. An outside system sends:
+**Webhooks (stage 7).** Issue a hook per outside system with `POST /api/agents/<id>/hooks` (see
+"Agents"). The sender signs each delivery as [Standard Webhooks](https://www.standardwebhooks.com/)
+v1, which the published libraries do:
 
 ```http
-POST /hooks/agents/<id>
+POST /hooks/agents/<agentId>/<hookId>
 Content-Type: application/json
-X-Webhook-Signature: <hex HMAC-SHA256 of the exact body, keyed with the secret>
+webhook-id: msg_2b7…                    // 1–128 visible characters, unique per delivery
+webhook-timestamp: 1765540800           // Unix seconds, within five minutes of now
+webhook-signature: v1,<base64 HMAC-SHA256 of "<id>.<timestamp>.<body>", keyed by the bytes after whsec_>
 
-{ "id": "evt_1", "source": "zapier", "subject": "Welcome", "text": "Post a welcome message", "type": "…" }
+{ "subject": "Welcome", "text": "Post \"Welcome to Allotment Swap!\" in Allotment Swap", "source": "zapier" }
 ```
 
-All fields are optional. `id` makes redelivery safe (same id → same item, 202 `duplicate: true`);
-`source` names the sender (`hook:<source>`, a lowercase slug, else `hook:default`); `text` is the
-body, else the whole payload is. Up to 64 KiB. Answers: 202 `{ id, receiptId, duplicate }`; 400
-`invalid_signature`, `hook_not_configured`, `invalid_arrival`; 413 `payload_too_large`; 404 for an
-unknown agent. Send JSON: a `text/plain` POST from a browser is refused by the CSRF check.
+All body fields are optional: `text` is the body, else the whole payload is; `source` and anything
+else is kept as metadata. The item's author is the hook (`hook:<hookId>`), whatever the payload
+says. Up to 64 KiB. `webhook-signature` may hold several space-separated signatures; one match is
+enough. Answers:
+
+| Status | Code                | When                                                                                             |
+| -----: | ------------------- | ------------------------------------------------------------------------------------------------ |
+|    202 | —                   | `{ id, receiptId, duplicate, trust }`; the same `webhook-id` and body again is `duplicate: true` |
+|    400 | `invalid_arrival`   | A missing or malformed header, or an empty body                                                  |
+|    401 | `invalid_signature` | Wrong secret, changed body, or the wrong scheme for the URL                                      |
+|    401 | `stale_signature`   | `webhook-timestamp` more than five minutes from now                                              |
+|    404 | `hook_not_found`    | No such hook                                                                                     |
+|    409 | `conflict`          | The same `webhook-id` with a different body; nothing stored                                      |
+|    410 | `hook_revoked`      | The hook was revoked                                                                             |
+|    413 | `too_large`         | Over 64 KiB                                                                                      |
+
+Every 4xx is permanent; a 5xx is safe to retry with the same `webhook-id`. An `instruction` hook's
+delivery starts a turn, within its scope and daily cap; over the cap it is stored, answered 202,
+and starts nothing.
+
+**The legacy webhook.** An agent that had a secret before stage 7 keeps it as the hook `legacy`, at
+`POST /hooks/agents/<agentId>` with the old scheme (`X-Webhook-Signature`: hex HMAC-SHA256 of the
+exact body, keyed with the secret's text), now as `content` only. `GET /api/agents/<id>/hook` shows
+its URL and secret to an admin (404 when there is none); `POST` to it is 410 `gone`.
 
 **Errors.** 400 `invalid_request` (unknown query field, including `cursor`), 400 `invalid_query`
 (malformed `author`/`locale`/`channel`, or a search with nothing searchable), 404 `not_found` (no

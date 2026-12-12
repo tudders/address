@@ -5,7 +5,6 @@ import { createAgentHomes, createTurnHomes } from './adapters/cloudflare/agent-h
 import { createKvMailRoutes } from './adapters/cloudflare/kv-mail-routes';
 import { createAgentDirectory } from './adapters/d1/agent-directory';
 import { createAttachmentStore } from './adapters/r2/attachment-store';
-import { hookVerifier } from './adapters/webhooks/hook-verifier';
 import { amendAgent, type AmendAgentInput, type AmendAgentResult } from './application/amend-agent';
 import { birthAgent, type BirthAgentInput, type BirthAgentResult } from './application/birth-agent';
 import {
@@ -21,6 +20,15 @@ import {
 	type RevokeAddressInput,
 	type RevokeAddressResult
 } from './application/manage-addresses';
+import {
+	issueHook,
+	revokeHook,
+	type HookPlaces,
+	type IssueHookInput,
+	type IssueHookResult,
+	type RevokeHookInput,
+	type RevokeHookResult
+} from './application/manage-hooks';
 import { openHome, type OpenedHome } from './application/open-home';
 import {
 	receiveEmail,
@@ -33,7 +41,6 @@ import {
 	type ReceiveHookResult
 } from './application/receive-hook';
 import { receiveTranscript } from './application/receive-transcript';
-import { rotateHook, type RotateHookInput, type RotateHookResult } from './application/rotate-hook';
 import {
 	sendMessage,
 	type SendMessageInput,
@@ -59,10 +66,12 @@ export {
 	ClientIdConflictError,
 	HomeUnavailableError,
 	HookNotConfiguredError,
+	HookNotFoundError,
 	InvalidAddressRequestError,
 	InvalidAmendmentError,
 	InvalidArrivalError,
 	InvalidBirthError,
+	InvalidHookRequestError,
 	InvalidInboxQueryError,
 	InvalidMessageError,
 	InvalidSignatureError,
@@ -78,14 +87,31 @@ export type {
 	RevokeAddressInput,
 	RevokeAddressResult
 } from './application/manage-addresses';
+export type {
+	HookPlaces,
+	IssueHookInput,
+	IssueHookResult,
+	RevokeHookInput,
+	RevokeHookResult
+} from './application/manage-hooks';
 export type { IssuedAddress } from './domain/mail-address';
+export type { HookScope, HookTrust, IssuedHook } from './domain/hook';
 export { isAgentId };
 export type { InboxRequest, OpenedHome } from './application/open-home';
-export type { ReceiveEmailInput, ReceiveEmailResult } from './application/receive-email';
-export type { ReceiveHookInput, ReceiveHookResult } from './application/receive-hook';
-export type { RotateHookInput, RotateHookResult } from './application/rotate-hook';
+export type {
+	MailArrival,
+	ReceiveEmailInput,
+	ReceiveEmailResult
+} from './application/receive-email';
+export {
+	hookRefusalStatus,
+	type DeliveryRefusal,
+	type HookArrival,
+	type ReceiveHookInput,
+	type ReceiveHookResult
+} from './application/receive-hook';
 export type { SendMessageInput, SendMessageResult } from './application/send-message';
-export type { Arrived, HookSecret, ItemView } from './ports/agent-homes';
+export type { Arrived, ItemView, LegacyHook, ListedHook } from './ports/agent-homes';
 export type { OwnerContacts } from './ports/arrivals';
 export type { TranscriptSegment } from './ports/voice';
 
@@ -131,6 +157,8 @@ export {
 	isTainted,
 	turnRules,
 	type HomeMeter,
+	type Initiator,
+	type TurnChannel,
 	type TurnAgent,
 	type TurnContext,
 	type TurnPart
@@ -144,7 +172,11 @@ export {
 	type TurnQueue
 } from './adapters/cloudflare/queue-turns';
 
-export { checkAuthority, type AuthorityDependencies } from './application/check-authority';
+export {
+	checkAuthority,
+	type AuthorityDependencies,
+	type AuthorityLost
+} from './application/check-authority';
 export type { Memberships } from './ports/memberships';
 
 /**
@@ -158,12 +190,18 @@ export function turnHomesFor(env: Env): TurnHomes {
 /** Nobody may instruct by email unless told who the owners are: without this, all mail is content. */
 const noOwners: OwnerContacts = { isOwnerAddress: async () => false };
 
+/** No hook may post anywhere unless told where the places are: without this, issuing one fails. */
+const noPlaces: HookPlaces = { resolve: async () => null };
+
 /** The configured agent mail domain, or null when email is switched off. */
 export function agentEmailDomain(env: Env): string | null {
 	return env.AGENT_EMAIL_DOMAIN?.trim().toLowerCase() || null;
 }
 
-export function createAgents(env: Env, options: { owners?: OwnerContacts } = {}) {
+export function createAgents(
+	env: Env,
+	options: { owners?: OwnerContacts; places?: HookPlaces } = {}
+) {
 	const directory = createAgentDirectory(env.DB);
 	const deps: ArrivalDependencies = {
 		directory,
@@ -175,7 +213,6 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		newLocalPart: (name) => localPartFor(name),
 		now: () => new Date(),
 		attachments: createAttachmentStore(env.FILES),
-		hookVerifier,
 		owners: options.owners ?? noOwners,
 		emailDomain: agentEmailDomain(env)
 	};
@@ -185,7 +222,10 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		amend: (input: AmendAgentInput): Promise<AmendAgentResult> => amendAgent(deps, input),
 		/** Stores the owner's message in the agent's home and returns; the reply arrives later. */
 		send: (input: SendMessageInput): Promise<SendMessageResult> => sendMessage(deps, input),
-		/** A signed delivery to the agent's own webhook. Verified, then stored; nothing thinks. */
+		/**
+		 * A signed delivery to one of the agent's hooks: verified and stored in one home call. An
+		 * `instruction` hook's delivery starts a turn from the home's alarm, as chat does.
+		 */
 		receiveHook: (input: ReceiveHookInput): Promise<ReceiveHookResult> => receiveHook(deps, input),
 		/** Mail to an issued address at the agent domain, from the Worker's `email` handler. */
 		receiveEmail: (input: ReceiveEmailInput): Promise<ReceiveEmailResult> =>
@@ -193,8 +233,11 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 		/** A voice transcript segment, for whichever telephony adapter is added. */
 		receiveTranscript: (segment: TranscriptSegment): Promise<Arrived> =>
 			receiveTranscript(deps, segment),
-		/** Makes a new webhook signing secret for the agent; the old one stops working at once. */
-		rotateHook: (input: RotateHookInput): Promise<RotateHookResult> => rotateHook(deps, input),
+		/** Gives a new webhook to one outside system, with a `grant` receipt. Its secret, once. */
+		issueHook: (input: IssueHookInput): Promise<IssueHookResult> =>
+			issueHook({ ...deps, places: options.places ?? noPlaces }, input),
+		/** Takes one webhook back; its deliveries and waiting actions are refused from then on. */
+		revokeHook: (input: RevokeHookInput): Promise<RevokeHookResult> => revokeHook(deps, input),
 		/** Gives out a new mail address for the agent, with a `grant` receipt. */
 		issueAddress: (input: IssueAddressInput): Promise<IssueAddressResult> =>
 			issueAddress(deps, input),

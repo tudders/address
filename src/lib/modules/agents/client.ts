@@ -17,6 +17,7 @@ export {
 	messageRules,
 	messageStatuses,
 	type Message,
+	type MessageAnswering,
 	type MessageStatus
 } from './domain/message';
 
@@ -34,7 +35,15 @@ export {
 	type SnippetPart,
 	type Trust
 } from './domain/item';
-export { hookRules } from './domain/hook';
+export {
+	hookRules,
+	hookTools,
+	legacyHookId,
+	type HookScope,
+	type HookTool,
+	type HookTrust,
+	type IssuedHook
+} from './domain/hook';
 export {
 	approvalReasonText,
 	approvalStatuses,

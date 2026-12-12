@@ -5,7 +5,7 @@ import { parseInboxQuery, type InboxEntry } from '../domain/item';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 import type { IssuedAddress } from '../domain/mail-address';
-import type { HomeKey, HookSecret, ItemView } from '../ports/agent-homes';
+import type { HomeKey, ItemView, LegacyHook, ListedHook } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
 
 /** An inbox read as a client asks for it: every filter optional, `before` a previous `next`. */
@@ -36,8 +36,10 @@ export interface OpenedHome {
 	inbox(request?: InboxRequest): Promise<Page<InboxEntry>>;
 	/** One item and the graph around it. Null when the inbox holds no such item. */
 	item(itemId: string): Promise<ItemView | null>;
-	/** The webhook signing secret, for the owner's eyes. Null until they make one. */
-	hookSecret(): Promise<HookSecret | null>;
+	/** Every hook the agent has issued, revoked ones included, newest first. Never a secret. */
+	hooks(cursor?: string | null, limit?: number): Promise<Page<ListedHook>>;
+	/** The hook made from the pre-stage-7 secret, for an admin's eyes. Null when there was none. */
+	legacyHook(): Promise<LegacyHook | null>;
 	/** Every mail address the agent has issued, revoked ones included, newest first. */
 	addresses(cursor?: string | null, limit?: number): Promise<Page<IssuedAddress>>;
 	/** Approvals newest first, optionally of one status. Any member may read them. */
@@ -74,7 +76,8 @@ export function openHome(
 			return deps.homes.inbox(key, query);
 		},
 		item: (itemId) => deps.homes.item(key, itemId),
-		hookSecret: () => deps.homes.hookSecret(key),
+		hooks: (cursor = null, limit) => deps.homes.hooks(key, cursor, pageLimit(limit)),
+		legacyHook: () => deps.homes.legacyHook(key),
 		addresses: (cursor = null, limit) => deps.homes.addresses(key, cursor, pageLimit(limit)),
 		approvals: (status = null, cursor = null, limit) =>
 			deps.homes.approvals(key, status, cursor, pageLimit(limit))

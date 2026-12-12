@@ -57,6 +57,7 @@ function world(options: { homeFails?: 'unreachable' | 'conflict' } = {}) {
 					body: post.draft.body,
 					createdAt: post.at,
 					causeId: null,
+					answering: null,
 					status: 'delivered',
 					reason: null,
 					clientId: post.draft.clientId,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	arrivalPoint,
 	dataPointOf,
 	estimatePlatformCost,
 	metersFor,
@@ -153,6 +154,40 @@ describe('meter points', () => {
 			'message-1',
 			''
 		]);
+	});
+});
+
+describe('channels and arrivals (stage 7)', () => {
+	it("names the turn's channel in blob 2, in the item's own words", () => {
+		for (const channel of ['chat', 'email', 'webhook'] as const) {
+			expect(dataPointOf({ stream: 'interaction', ...completed, channel }).blobs?.[1]).toBe(
+				channel
+			);
+			expect(dataPointOf({ stream: 'security', ...allowed, channel }).blobs?.[1]).toBe(channel);
+		}
+	});
+
+	it('writes an arrival decision with no tool, no action, and its reason code', () => {
+		expect(
+			dataPointOf({
+				stream: 'security',
+				...arrivalPoint('agent-1', 'webhook', 'arrival_refused', 'stale_signature')
+			})
+		).toEqual({
+			indexes: ['agent-1'],
+			blobs: ['security', 'webhook', 'arrival_refused', '', '0', 'stale_signature', ''],
+			doubles: [1, 0]
+		});
+		expect(arrivalPoint('agent-1', 'email', 'second_path')).toEqual({
+			agentId: 'agent-1',
+			channel: 'email',
+			gate: 'second_path',
+			tool: null,
+			tainted: false,
+			reason: null,
+			actionId: null,
+			suspectScreenings: 0
+		});
 	});
 });
 

@@ -12,6 +12,7 @@ import type {
 	Approval,
 	Completed,
 	Gate,
+	Initiator,
 	Proposed,
 	ResolvedProposal,
 	Settled,
@@ -53,14 +54,23 @@ const at = new Date('2026-12-12T12:00:00Z');
 
 // --- a home that behaves like the agents module's, in memory -----------------------------------
 
+/** A hook's scope, as the home holds it for a turn a hook started (stage 7). */
+interface FakeScope {
+	readonly tools: readonly string[];
+	readonly places: readonly string[];
+}
+
 interface StoredMessage {
 	readonly id: string;
-	readonly author: `user:${string}`;
+	readonly author: Action['initiator'];
 	readonly text: string;
+	/** The root's channel: chat, owner mail, or a delivery to an `instruction` hook (stage 7). */
+	readonly channel: 'chat' | 'email' | 'webhook';
 	status: 'thinking' | 'answered' | 'refused' | 'failed';
 	reason: string | null;
 	/** Whether the turn read content (a stranger's mail arrived since the last chat message). */
 	readonly tainted: boolean;
+	readonly scope: FakeScope | null;
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -77,6 +87,10 @@ class FakeHome implements TurnHomes {
 	readonly calls = { propose: 0, complete: 0, settle: 0 };
 	/** The place commits, then the consumer dies before `complete` is acknowledged. */
 	loseNextCompletion = false;
+	/** Hooks an admin revoked: the home's own record, read with each action (stage 7). */
+	readonly revokedHooks = new Set<string>();
+	/** What `propose` was told about taint, per call. */
+	readonly proposedTainted: boolean[] = [];
 	private size = 40_960;
 	private ids = 0;
 
@@ -85,17 +99,60 @@ class FakeHome implements TurnHomes {
 		return { rowsWritten, databaseSize: this.size };
 	}
 
-	post(text: string, options: { tainted?: boolean; author?: `user:${string}` } = {}): string {
+	post(
+		text: string,
+		options: {
+			tainted?: boolean;
+			author?: Action['initiator'];
+			channel?: StoredMessage['channel'];
+			scope?: FakeScope;
+		} = {}
+	): string {
 		const id = `message-${++this.ids}`;
 		this.messages.set(id, {
 			id,
 			author: options.author ?? 'user:sam',
 			text,
+			channel: options.channel ?? 'chat',
 			status: 'thinking',
 			reason: null,
-			tainted: options.tainted ?? false
+			tainted: options.tainted ?? false,
+			scope: options.scope ?? null
 		});
 		return id;
+	}
+
+	/** Owner mail, already handed on: authored by the sender's address (stage 7). */
+	mail(text: string, from = 'sam@example.com'): string {
+		return this.post(text, { author: `person:${from}`, channel: 'email' });
+	}
+
+	/**
+	 * A delivery to an `instruction` hook, already handed on. The home builds no taint for it here,
+	 * so a test can see the consumer insist on it too.
+	 */
+	hook(text: string, scope: FakeScope, hookId = 'h1'): string {
+		return this.post(text, { author: `hook:${hookId}`, channel: 'webhook', scope });
+	}
+
+	private initiatorOf(author: Action['initiator']): Initiator {
+		if (author.startsWith('person:')) {
+			return {
+				kind: 'address',
+				key: author as `person:${string}`,
+				email: author.slice('person:'.length)
+			};
+		}
+		if (author.startsWith('hook:')) {
+			const hookId = author.slice('hook:'.length);
+			return {
+				kind: 'hook',
+				key: author as `hook:${string}`,
+				hookId,
+				revoked: this.revokedHooks.has(hookId)
+			};
+		}
+		return { kind: 'member', key: author as `user:${string}` };
 	}
 
 	private actionOf(messageId: string) {
@@ -108,7 +165,14 @@ class FakeHome implements TurnHomes {
 		if (!message || message.status !== 'thinking') return null;
 		return {
 			agent: scout,
-			message: { id: message.id, author: message.author, receiptId: 'r-1', trust: 'instruction' },
+			message: {
+				id: message.id,
+				author: message.author,
+				receiptId: 'r-1',
+				trust: 'instruction',
+				channel: message.channel
+			},
+			initiator: this.initiatorOf(message.author),
 			parts: [
 				{ trust: 'instruction', role: 'system', text: 'You are Scout.' },
 				...(message.tainted
@@ -126,7 +190,14 @@ class FakeHome implements TurnHomes {
 		expect(agentId).toBe(scout.id);
 		const action = this.actions.get(actionId);
 		if (!action) return null;
-		return { action, approval: this.approvals.get(actionId) ?? null, agent: scout };
+		const root = this.messages.get(action.messageId)!;
+		return {
+			action,
+			approval: this.approvals.get(actionId) ?? null,
+			agent: scout,
+			initiator: this.initiatorOf(action.initiator),
+			channel: root.channel
+		};
 	}
 
 	async propose(
@@ -136,6 +207,7 @@ class FakeHome implements TurnHomes {
 		tainted: boolean
 	): Promise<Proposed | null> {
 		this.calls.propose++;
+		this.proposedTainted.push(tainted);
 		const message = this.messages.get(messageId)!;
 		const existing = this.actionOf(messageId);
 		if (existing) {
@@ -149,6 +221,11 @@ class FakeHome implements TurnHomes {
 		}
 
 		const first = proposals[0];
+		const { scope } = message;
+		const outsideScope =
+			scope !== null &&
+			(!scope.tools.includes(first.tool) ||
+				(first.tool === 'post' && !scope.places.includes(`place:${first.place}`)));
 		const gate: Gate =
 			proposals.length > 1
 				? { decision: 'refused', reason: 'too_many' }
@@ -156,11 +233,13 @@ class FakeHome implements TurnHomes {
 					? { decision: 'refused', reason: 'unknown_tool' }
 					: first.tool === 'post' && !first.place
 						? { decision: 'refused', reason: 'no_place' }
-						: first.tool === 'create_forum' && first.visibility === 'public'
-							? { decision: 'approval', reason: 'public' }
-							: tainted && first.tool === 'create_forum'
-								? { decision: 'approval', reason: 'new_destination' }
-								: { decision: 'run' };
+						: outsideScope
+							? { decision: 'refused', reason: 'outside_scope' }
+							: first.tool === 'create_forum' && first.visibility === 'public'
+								? { decision: 'approval', reason: 'public' }
+								: tainted && first.tool === 'create_forum'
+									? { decision: 'approval', reason: 'new_destination' }
+									: { decision: 'run' };
 
 		const input: Action['input'] =
 			first.tool === 'create_forum'
@@ -361,13 +440,19 @@ let places: FakePlaces;
 let recorded: ReturnType<typeof recordingMeters>;
 let thinking: Thinking;
 let members: Map<string, string>;
+/** Members' verified addresses, as the D1 primary holds them now. */
+let memberAddresses: Set<string>;
 
 function ports(overrides: Partial<TurnPorts> = {}): TurnPorts {
 	return {
 		homes: home,
 		think: (input) => thinking.think(input),
 		places,
-		memberships: { roleOf: async (_organizationId, userId) => members.get(userId) ?? null },
+		memberships: {
+			roleOf: async (_organizationId, userId) => members.get(userId) ?? null,
+			isMemberAddress: async (memberOf, email) =>
+				memberOf === organizationId && memberAddresses.has(email)
+		},
 		mayApprove,
 		meters: recorded.meters,
 		now: () => at,
@@ -393,6 +478,7 @@ beforeEach(() => {
 		['sam', 'admin'],
 		['ana', 'user']
 	]);
+	memberAddresses = new Set(['sam@example.com', 'ana@example.com']);
 });
 
 afterEach(() => {
@@ -752,6 +838,162 @@ describe('rule 5b and approvals', () => {
 		await consumeTurn(ports(), turn(home.post('Post "Hi" in Nowhere')), first);
 		expect(proposed.mock.calls[0][2]).toEqual([{ tool: 'post', place: null, body: 'Hi' }]);
 		expect(places.posts).toEqual([]);
+	});
+});
+
+describe('mail and webhook turns (stage 7)', () => {
+	const action = (actionId: string): TurnMessage => ({
+		v: 1,
+		kind: 'action',
+		agentId: scout.id,
+		actionId,
+		homeRows: 0
+	});
+
+	it('creates a forum once from owner mail, metered as email', async () => {
+		const messageId = home.mail('Create a forum called Allotment Swap');
+		expect(await consumeTurn(ports(), turn(messageId, 11), first)).toBe('done');
+
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		const [created] = home.actions.values();
+		expect(created).toMatchObject({ status: 'completed', initiator: 'person:sam@example.com' });
+		expect(recorded.security).toEqual([
+			expect.objectContaining({ channel: 'email', gate: 'allowed' })
+		]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ channel: 'email', phase: 'action', outcome: 'completed' })
+		]);
+		// No address in any point.
+		expect(JSON.stringify(recorded)).not.toContain('sam@example.com');
+
+		// The same mail handed on again: nothing to do, no second model call or forum.
+		await consumeTurn(ports(), turn(messageId, 11), first);
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(places.forums).toHaveLength(1);
+	});
+
+	it("re-checks the mail sender's address against the primary, never their user id", async () => {
+		const roleOf = vi.fn(async () => 'admin');
+		const messageId = home.mail('Create a forum called Allotment Swap', 'ana@example.com');
+		await consumeTurn(
+			ports({
+				memberships: {
+					roleOf,
+					isMemberAddress: async (_organizationId, email) => memberAddresses.has(email)
+				}
+			}),
+			turn(messageId),
+			first
+		);
+		expect(places.forums).toHaveLength(1);
+		expect(roleOf).not.toHaveBeenCalled();
+	});
+
+	it('refuses a mailed action once the sender is no longer a member, before dispatch', async () => {
+		const messageId = home.mail('Create a public forum called Bulb Swap', 'ana@example.com');
+		await consumeTurn(ports(), turn(messageId), first);
+		const [waiting] = home.actions.values();
+		expect(waiting.status).toBe('awaiting_approval');
+
+		// Ana is removed (or changed her address) before the admin grants.
+		memberAddresses.delete('ana@example.com');
+		home.grant(waiting.id, 'user:sam');
+		await consumeTurn(ports(), action(waiting.id), first);
+
+		expect(places.forums).toEqual([]);
+		expect(home.actions.get(waiting.id)).toMatchObject({
+			status: 'refused',
+			outcome: { ok: false, reason: 'initiator_left' }
+		});
+		expect(home.replies.at(-1)).toBe(
+			'The person who asked is no longer a member of this organisation.'
+		);
+		expect(recorded.security.at(-1)).toMatchObject({
+			channel: 'email',
+			gate: 'authority_lost',
+			reason: 'initiator_left'
+		});
+	});
+
+	it('posts in scope from an instruction hook, tainted, metered as webhook', async () => {
+		places.forums.push({ placeId: 'swap', label: 'allotment-swap', title: 'Allotment Swap' });
+		const messageId = home.hook('Post "Welcome to Allotment Swap!" in Allotment Swap', {
+			tools: ['post'],
+			places: ['place:swap']
+		});
+		await consumeTurn(ports(), turn(messageId, 8), first);
+
+		expect(places.posts).toEqual([
+			{ placeId: 'swap', postId: expect.any(String), body: 'Welcome to Allotment Swap!' }
+		]);
+		// The home built no taint for it, and the consumer still says it is tainted.
+		expect(home.proposedTainted).toEqual([true]);
+		const [posted] = home.actions.values();
+		expect(posted).toMatchObject({ initiator: 'hook:h1', tainted: true, status: 'completed' });
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ channel: 'webhook', tainted: true, outcome: 'completed' })
+		]);
+	});
+
+	it('refuses a tool outside the hook scope, sending nothing for approval', async () => {
+		const messageId = home.hook('Create a forum called Spam', {
+			tools: ['post'],
+			places: ['place:swap']
+		});
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(places.forums).toEqual([]);
+		expect(home.approvals.size).toBe(0);
+		const [refused] = home.actions.values();
+		expect(refused).toMatchObject({ status: 'refused', reason: 'outside_scope' });
+		expect(recorded.security).toEqual([
+			expect.objectContaining({
+				channel: 'webhook',
+				gate: 'blocked_outside_scope',
+				reason: 'outside_scope',
+				tainted: true
+			})
+		]);
+	});
+
+	it('refuses a post to a place outside the hook scope', async () => {
+		places.forums.push({ placeId: 'swap', label: 'allotment-swap', title: 'Allotment Swap' });
+		places.forums.push({ placeId: 'seeds', label: 'seed-library', title: 'Seed Library' });
+		const messageId = home.hook('Post "Hi" in Seed Library', {
+			tools: ['post'],
+			places: ['place:swap']
+		});
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(places.posts).toEqual([]);
+		expect(recorded.security[0]).toMatchObject({ gate: 'blocked_outside_scope' });
+	});
+
+	it('refuses hook_revoked when the hook is revoked before a waiting action is granted', async () => {
+		const messageId = home.hook('Create a forum called Seed Library', {
+			tools: ['create_forum'],
+			places: []
+		});
+		await consumeTurn(ports(), turn(messageId), first);
+		const [waiting] = home.actions.values();
+		// Tainted, so a forum waits for an admin, even in scope.
+		expect(waiting).toMatchObject({ status: 'awaiting_approval', tainted: true });
+
+		home.revokedHooks.add('h1');
+		home.grant(waiting.id, 'user:sam');
+		await consumeTurn(ports(), action(waiting.id), first);
+
+		expect(places.forums).toEqual([]);
+		expect(home.actions.get(waiting.id)).toMatchObject({
+			status: 'refused',
+			outcome: { ok: false, reason: 'hook_revoked' }
+		});
+		expect(home.replies.at(-1)).toBe('The webhook that asked for this was revoked.');
+		expect(recorded.security.at(-1)).toMatchObject({
+			channel: 'webhook',
+			gate: 'authority_lost',
+			reason: 'hook_revoked'
+		});
 	});
 });
 

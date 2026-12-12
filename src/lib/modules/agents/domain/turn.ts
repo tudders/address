@@ -1,16 +1,35 @@
 import type { Action } from './action';
 import type { Trust } from './item';
 
-// A turn is one member's chat message being answered (agents stage 6). The home builds what the
-// turn reads, because it knows where each part came from, and so it alone decides whether the turn is
-// tainted (ADR 0005 rule 5b).
+// A turn answers one turn root (agents stage 6, widened in stage 7): a member's chat message, owner
+// mail, or a delivery to an `instruction` hook. The home builds what the turn reads, because it knows
+// where each part came from, and so it alone decides whether the turn is tainted (ADR 0005 rule 5b).
 
 export const turnRules = {
 	/** Chat messages a turn reads, the message itself included. */
 	history: 10,
 	/** The newest inbox items that arrived since the previous chat message. */
-	inboxItems: 3
+	inboxItems: 3,
+	/** How far back a cold start looks for arrivals still waiting to be handed on. */
+	arrivalRecoveryMs: 24 * 60 * 60 * 1000
 } as const;
+
+/** The channels a turn can start from. */
+export type TurnChannel = 'chat' | 'email' | 'webhook';
+
+/**
+ * Who asked: the root's author. Checked again just before an action runs: a member by role, a
+ * member's address by verified membership, a hook by not being revoked.
+ */
+export type Initiator =
+	| { readonly kind: 'member'; readonly key: `user:${string}` }
+	| { readonly kind: 'address'; readonly key: `person:${string}`; readonly email: string }
+	| {
+			readonly kind: 'hook';
+			readonly key: `hook:${string}`;
+			readonly hookId: string;
+			readonly revoked: boolean;
+	  };
 
 export type TurnPart =
 	| { readonly trust: 'instruction'; readonly role: 'system' | 'user'; readonly text: string }
@@ -36,11 +55,14 @@ export interface TurnContext {
 	readonly agent: TurnAgent;
 	readonly message: {
 		readonly id: string;
-		readonly author: `user:${string}`;
+		/** `user:<id>`, `person:<email>`, or `hook:<hookId>`. */
+		readonly author: string;
 		readonly receiptId: string;
 		readonly trust: Trust;
+		readonly channel: TurnChannel;
 	};
-	/** Oldest first; starts with the constitution and ends with the message. */
+	readonly initiator: Initiator;
+	/** Oldest first; starts with the constitution, and ends with the root (and any quoted part). */
 	readonly parts: readonly TurnPart[];
 	readonly tainted: boolean;
 	/** Already proposed for this message: resume it, don't think again. */
@@ -51,4 +73,33 @@ export interface TurnContext {
 /** A turn is tainted when it reads content, or a reply a tainted turn wrote. */
 export function isTainted(parts: readonly TurnPart[]): boolean {
 	return parts.some((part) => part.trust === 'content' || (part.trust === 'self' && part.tainted));
+}
+
+/**
+ * Stage 6's rule, plus: a webhook root is always tainted, because a hook's words usually relay
+ * someone else's (a form, an issue title).
+ */
+export function turnTaint(root: { readonly channel: string }, parts: readonly TurnPart[]): boolean {
+	return root.channel === 'webhook' || isTainted(parts);
+}
+
+/** The initiator a root's author names. Null for an author that can never ask for an action. */
+export function initiatorOf(author: string, hookRevoked = false): Initiator | null {
+	if (author.startsWith('user:')) return { kind: 'member', key: author as `user:${string}` };
+	if (author.startsWith('person:')) {
+		return {
+			kind: 'address',
+			key: author as `person:${string}`,
+			email: author.slice('person:'.length)
+		};
+	}
+	if (author.startsWith('hook:')) {
+		return {
+			kind: 'hook',
+			key: author as `hook:${string}`,
+			hookId: author.slice('hook:'.length),
+			revoked: hookRevoked
+		};
+	}
+	return null;
 }

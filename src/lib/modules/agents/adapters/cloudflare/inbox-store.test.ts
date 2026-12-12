@@ -354,27 +354,6 @@ describe('an item and the graph around it', () => {
 	});
 });
 
-describe('the webhook secret', () => {
-	it('is absent until made, and each rotation replaces it with an update receipt', async () => {
-		expect(store.hookSecret()).toBeNull();
-
-		const first = await store.rotateHookSecret({ actor: 'user:alice', at: at(1) });
-		const second = await store.rotateHookSecret({ actor: 'user:alice', at: at(2) });
-
-		expect(first?.hook.secret).toMatch(/^[0-9a-f]{64}$/);
-		expect(second?.hook.secret).not.toBe(first?.hook.secret);
-		expect(store.hookSecret()).toEqual({ secret: second?.hook.secret, createdAt: at(2) });
-		expect(second?.receipt).toMatchObject({
-			actor: 'user:alice',
-			verb: 'update',
-			target: 'agent:agent-1/hook',
-			contentHash: expect.stringMatching(/^sha256:/)
-		});
-		// The receipt proves which secret was in force without holding it.
-		expect(second?.receipt.contentHash).not.toContain(second?.hook.secret ?? '');
-	});
-});
-
 describe('the interpret seam', () => {
 	it('costs an arrival nothing and hands each item on once, oldest first', async () => {
 		await arrived(email(), 1);

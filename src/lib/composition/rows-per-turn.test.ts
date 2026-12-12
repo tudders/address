@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AgentStore, type AgentStorage } from '$lib/modules/agents/adapters/cloudflare/agent-store';
 import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
+import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/hook-signature';
+import { placeIdOf } from '$lib/modules/agents/domain/action';
 import type { ItemDraft } from '$lib/modules/agents/domain/item';
 import type { ResolvedProposal } from '$lib/modules/agents/domain/proposal';
 import type { LedgerScope } from '$lib/modules/thinking/domain/agent';
@@ -505,4 +507,305 @@ Bytes per plain turn over ${turns} turns: home ${perTurn('home')}, ledger ${perT
 		);
 		expect(perAction('home')).toBeGreaterThan(0);
 	}, 20_000); // 160 turns replayed in Miniflare: about 5 s alone, more under a full parallel run
+});
+
+// --- stage 7: mail and webhooks instruct ---------------------------------------------------------
+//
+// The same turn as chat, started by owner mail or by a delivery to an `instruction` hook. Later turns
+// with the sender already known, as stage 9's targets are (features/agents/stage7/docs/plan.md,
+// "Rows per turn"). The trigger is 31 rows a plain turn and 40 an action, home and ledger.
+
+const owner = { addressId: 'addr-owner', sender: 'sam@example.com', authenticated: true };
+
+function ownerMail(second: number, overrides: Partial<ItemDraft> = {}): ItemDraft {
+	return {
+		channel: 'email',
+		locale: `email:<t-${second}@example.com>`,
+		author: 'person:sam@example.com',
+		authorLabel: 'Sam',
+		trust: 'instruction',
+		subject: 'Create a forum',
+		body: 'Create a forum called Allotment Swap',
+		contentHash: `sha256:owner-${second}`,
+		externalId: `<o-${second}@example.com>`,
+		attachments: [],
+		meta: null,
+		edges: [],
+		...overrides
+	};
+}
+
+/** Owner mail arrives (`arrive`, via the owner address), then the alarm hands its turn on. */
+async function ownerMails({ meter, home }: Agent, second: number, draft = ownerMail(second)) {
+	const arrived = await meter.phase('home', 'arrive', () =>
+		home.arrive({ draft, at: at(second), via: owner })
+	);
+	if (!arrived || !('item' in arrived)) throw new Error('expected a stored mail');
+	await meter.phase('home', 'deliver', () =>
+		deliverOutbox(home, {
+			directory: { project: async () => {} },
+			turns: { begin: async () => null, act: async () => {} },
+			now: () => at(second)
+		})
+	);
+	await meter.phase('home', 'turnContext', () => home.turnContext(arrived.item.id));
+	return arrived.item.id;
+}
+
+const zapier = {
+	id: 'hookzapier000001',
+	givenTo: 'Zapier: allotment form',
+	label: null,
+	trust: 'instruction' as const,
+	tools: ['post' as const],
+	places: ['place:00000000-0000-4000-8000-000000009999'],
+	dailyTurns: 20,
+	secret: newHookSecret(),
+	actor: 'user:sam',
+	at: t0
+};
+
+/** A signed delivery to a hook (one home call), then the alarm hands its turn on. */
+async function hookDelivers(
+	{ meter, home }: Agent,
+	second: number,
+	hook: { id: string; secret: string },
+	text: string,
+	handOn = true
+) {
+	const body = JSON.stringify({ subject: 'Welcome', text });
+	const timestamp = Math.floor(at(second).getTime() / 1000);
+	const id = `msg_${second}`;
+	const signature = await signV1(hook.secret, id, timestamp, body);
+	const received = await meter.phase('home', 'arrive', () =>
+		home.receiveHook(
+			{
+				hookId: hook.id,
+				delivery: { scheme: 'v1', id, timestamp, signatures: [signature], body },
+				at: at(second)
+			},
+			at(second)
+		)
+	);
+	if (!received.ok) throw new Error(`expected a stored delivery: ${received.reason}`);
+	if (!handOn) return received.arrived.item.id;
+	await meter.phase('home', 'deliver', () =>
+		deliverOutbox(home, {
+			directory: { project: async () => {} },
+			turns: { begin: async () => null, act: async () => {} },
+			now: () => at(second)
+		})
+	);
+	await meter.phase('home', 'turnContext', () => home.turnContext(received.arrived.item.id));
+	return received.arrived.item.id;
+}
+
+const arrivalTurn = ['home:arrive', 'home:deliver', 'home:turnContext'];
+
+describe('rows written per turn (stage 7)', () => {
+	it('counts owner mail with a plain reply, and one that creates a forum', async () => {
+		const subject = await agent();
+		const first = await ownerMails(subject, 10);
+		await think(subject, 11);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(first, { kind: 'answered', body: 'Hello.' }, at(13))
+		);
+		subject.meter.counted.length = 0;
+
+		const plain = await ownerMails(subject, 60, ownerMail(60, { body: 'What can you do?' }));
+		await think(subject, 61);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(plain, { kind: 'answered', body: 'Happy to help.' }, at(63))
+		);
+		subject.meter.print('Owner mail, plain reply, a later one');
+		const plainRows = {
+			arrive: subject.meter.total('home:arrive'),
+			handOn: subject.meter.total('home:deliver', 'home:turnContext'),
+			settle: subject.meter.total('home:settle'),
+			home: subject.meter.total(...arrivalTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		subject.meter.counted.length = 0;
+
+		const forum = await ownerMails(subject, 120);
+		await think(subject, 121);
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				forum,
+				[{ tool: 'create_forum', title: 'Allotment Swap' }],
+				false,
+				at(123)
+			)
+		);
+		await complete(subject, proposed!.action.id, 'Allotment Swap', 130);
+		subject.meter.print('Owner mail that creates a forum');
+		const forumRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+
+		expect({ plainRows, forumRows }).toEqual({
+			plainRows: { arrive: 11, handOn: 1, settle: 12, home: 24, ledger: 7 },
+			forumRows: { home: 33, ledger: 7 }
+		});
+		expect(plainRows.home + plainRows.ledger).toBeLessThanOrEqual(31);
+		expect(forumRows.home + forumRows.ledger).toBeLessThanOrEqual(40);
+	});
+
+	it('counts owner mail copied to one other person: each recipient adds its edge', async () => {
+		const subject = await agent();
+		const first = await ownerMails(subject, 10);
+		await subject.meter.phase('home', 'setup', () =>
+			subject.home.settle(first, { kind: 'answered', body: 'Hello.' }, at(13))
+		);
+		subject.meter.counted.length = 0;
+
+		const copied = await ownerMails(
+			subject,
+			60,
+			ownerMail(60, { edges: [{ kind: 'sent-to', to: 'person:friend@example.com' }] })
+		);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(copied, { kind: 'answered', body: 'Happy to help.' }, at(63))
+		);
+		// Reported, not held to the trigger: the plan accepts 2 rows a recipient, and 1 at first sight.
+		expect(subject.meter.total(...arrivalTurn, 'home:settle')).toBe(27);
+	});
+
+	it('counts an instruction webhook with a plain reply, and one that posts', async () => {
+		const subject = await agent();
+		// Every write goes through a phase, so the replayed object holds what the store's does.
+		const setup = <T>(work: () => T | Promise<T>) => subject.meter.phase('home', 'setup', work);
+		await setup(() => subject.home.issueHook(zapier));
+		// The first delivery posts to the place and waits for an admin, who grants it: the place is
+		// then one the agent acted on, so a later tainted post there runs.
+		const first = await hookDelivers(subject, 10, zapier, 'Post the welcome');
+		await think(subject, 11);
+		const waiting = await setup(() =>
+			subject.home.propose(
+				first,
+				[{ tool: 'post', place: zapier.places[0], body: 'Welcome!' }],
+				false,
+				at(12)
+			)
+		);
+		await setup(() => {
+			subject.home.resolveApproval(waiting!.approval!.id, {
+				decision: 'grant',
+				actor: 'user:sam',
+				at: at(13)
+			});
+			subject.home.delivered(subject.home.pending(1)[0].id);
+		});
+		const posted = (second: number) => ({
+			ok: true as const,
+			result: {
+				kind: 'posted' as const,
+				placeId: placeIdOf(zapier.places[0]),
+				threadId: 'thread-1',
+				postId: `post-${second}`,
+				placeReceiptId: 'place-receipt'
+			}
+		});
+		await setup(() => subject.home.complete(waiting!.action.id, posted(14), 'Posted.', at(14)));
+		subject.meter.counted.length = 0;
+
+		const plain = await hookDelivers(subject, 60, zapier, 'Say hello');
+		await think(subject, 61);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(plain, { kind: 'answered', body: 'Hello.' }, at(63))
+		);
+		subject.meter.print('Instruction webhook, plain reply');
+		const plainRows = {
+			arrive: subject.meter.total('home:arrive'),
+			home: subject.meter.total(...arrivalTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		subject.meter.counted.length = 0;
+
+		const post = await hookDelivers(subject, 120, zapier, 'Post again');
+		await think(subject, 121);
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				post,
+				[{ tool: 'post', place: zapier.places[0], body: 'Again!' }],
+				false,
+				at(123)
+			)
+		);
+		expect(proposed?.action.status).toBe('ready');
+		await subject.meter.phase('home', 'complete', () =>
+			subject.home.complete(proposed!.action.id, posted(130), 'Posted.', at(130))
+		);
+		subject.meter.print('Instruction webhook that posts');
+		const postRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+
+		expect({ plainRows, postRows }).toEqual({
+			plainRows: { arrive: 8, home: 21, ledger: 7 },
+			postRows: { home: 30, ledger: 7 }
+		});
+	});
+
+	it('counts what starts no turn: a content webhook, a second path, a redelivery, a replay', async () => {
+		const subject = await agent();
+		const setup = <T>(work: () => T | Promise<T>) => subject.meter.phase('home', 'setup', work);
+		const content = { ...zapier, id: 'hookcontent00001', trust: 'content' as const };
+		await setup(() =>
+			subject.home.issueHook({ ...content, tools: [], places: [], dailyTurns: null })
+		);
+		await hookDelivers(subject, 10, content, 'First', false);
+		subject.meter.counted.length = 0;
+		await hookDelivers(subject, 20, content, 'Create a forum called Spam', false);
+		const contentHook = subject.meter.total('home:arrive');
+		subject.meter.counted.length = 0;
+
+		const mail = await ownerMails(subject, 30);
+		await setup(() => subject.home.settle(mail, { kind: 'answered', body: 'Hello.' }, at(31)));
+		await setup(() =>
+			subject.home.issueAddress({
+				...birth.ownerAddress,
+				id: 'addr-list',
+				localPart: 'scout.1111111111111111',
+				givenTo: 'list:gardening'
+			})
+		);
+		subject.meter.counted.length = 0;
+		const seen = {
+			author: 'person:sam@example.com',
+			externalId: '<o-30@example.com>',
+			sender: 'sam@example.com',
+			authenticated: false,
+			at: at(40)
+		};
+		await subject.meter.phase('home', 'admit', () => subject.home.admit('addr-list', seen));
+		const secondPath = subject.meter.total('home:admit');
+		subject.meter.counted.length = 0;
+
+		await subject.meter.phase('home', 'admit', () => subject.home.admit('addr-list', seen));
+		await subject.meter.phase('home', 'arrive', () =>
+			subject.home.arrive({ draft: ownerMail(30), at: at(41), via: owner })
+		);
+		await hookDelivers(subject, 20, content, 'Create a forum called Spam', false);
+		const again = subject.meter.total('home:admit', 'home:arrive');
+
+		expect({ contentHook, secondPath, again }).toEqual({ contentHook: 8, secondPath: 3, again: 0 });
+	});
+
+	it('leaves the chat turns where stage 9 left them', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+		await plainTurn(subject, 'And what else?', 60);
+		const plain = subject.meter.total(...homeTurn, 'home:settle');
+		subject.meter.counted.length = 0;
+		const proposed = await forumTurn(subject, 'Allotment Swap', 120);
+		await complete(subject, proposed.action.id, 'Allotment Swap', 130);
+		expect({
+			plain,
+			forum: subject.meter.total(...homeTurn, 'home:propose', 'home:complete')
+		}).toEqual({ plain: 24, forum: 33 });
+	});
 });

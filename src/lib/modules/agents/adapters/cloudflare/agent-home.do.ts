@@ -11,7 +11,10 @@ import type {
 	HomeAmendment,
 	HomeArrival,
 	HomeBirth,
-	HomePost
+	HomePost,
+	HookDeliveryInput,
+	HookIssue,
+	MailSeen
 } from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
 import type { Interpreter } from '../../ports/interpreter';
@@ -35,9 +38,11 @@ export type HomeRefusal = 'not_found' | 'unowned';
 //
 // The SQL lives in `AgentStore` so it runs and is tested without the Workers runtime. This class is
 // the RPC surface plus the one thing only a Durable Object can do: deliver on an alarm — profile
-// changes to the directory and granted actions from the outbox, and stored messages to `Turns` by
-// the turn watermark (stage 9). The alarm is retried with backoff by the platform, re-armed on the
-// next wake if it ever gives up, and nothing is forgotten until it has been handed on.
+// changes to the directory and granted actions from the outbox, stored messages to `Turns` by the
+// turn watermark (stage 9), and arrivals that start turns (owner mail, a delivery to an
+// `instruction` hook) by the arrival watermark (stage 7). The alarm is retried with backoff by the
+// platform, re-armed on the next wake if it ever gives up, and nothing is forgotten until it has
+// been handed on.
 export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
@@ -63,9 +68,15 @@ export class AgentHome extends DurableObject<Env> {
 		this.turns = queue ? queueTurns(queue) : placeholderTurns;
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.wake();
-			// An outbox left behind by a delivery that exhausted its retries, or a message the turn
-			// watermark has not yet handed on (stage 9), is picked up again here.
-			if (this.born && (this.store.pending(1).length > 0 || this.store.turnWaiting())) {
+			// An outbox left behind by a delivery that exhausted its retries, a message the turn
+			// watermark has not yet handed on (stage 9), or an arrival the arrival watermark has not
+			// (stage 7), is picked up again here.
+			if (
+				this.born &&
+				(this.store.pending(1).length > 0 ||
+					this.store.turnWaiting() ||
+					this.store.arrivalWaiting(new Date()))
+			) {
 				await this.armDelivery();
 			}
 		});
@@ -125,12 +136,35 @@ export class AgentHome extends DurableObject<Env> {
 		return this.refusal(organizationId) ?? this.store.messages(after, limit);
 	}
 
-	/** Stores an email, webhook, or voice item and returns at once. Nothing thinks about it here. */
+	/**
+	 * Stores an email or voice item and returns at once. Nothing thinks about it here; owner mail is
+	 * stored `delivered`, and the alarm hands its turn on. With `via`, the address is checked again
+	 * inside the store's transaction: `{ refused }` stored nothing.
+	 */
 	async arrive(arrival: HomeArrival) {
 		if (!this.born) return 'not_found' as const;
 		const arrived = await this.store.arrive(arrival);
-		if (arrived && !arrived.duplicate && this.interpreter) await this.armDelivery();
-		return arrived ?? ('not_found' as const);
+		if (!arrived) return 'not_found' as const;
+		if ('item' in arrived && !arrived.duplicate) {
+			if (arrived.item.status === 'delivered' || this.interpreter) await this.armDelivery();
+		}
+		return arrived;
+	}
+
+	/**
+	 * A delivery to one of this agent's hooks: the hook, the window (against this object's clock),
+	 * the signature, and the item, in one call. The route never sees a secret. An unborn agent is
+	 * `hook_not_found`, and nothing is written.
+	 */
+	async receiveHook(input: HookDeliveryInput) {
+		if (!this.born) return { ok: false, reason: 'hook_not_found' } as const;
+		const received = await this.store.receiveHook(input, new Date());
+		if (received.ok && !received.arrived.duplicate) {
+			if (received.arrived.item.status === 'delivered' || this.interpreter) {
+				await this.armDelivery();
+			}
+		}
+		return received;
 	}
 
 	async inbox(organizationId: string, query: InboxQuery) {
@@ -141,20 +175,21 @@ export class AgentHome extends DurableObject<Env> {
 		return this.refusal(organizationId) ?? this.store.item(itemId);
 	}
 
-	async hookSecret(organizationId: string) {
-		return this.refusal(organizationId) ?? this.store.hookSecret();
+	async issueHook(organizationId: string, issue: HookIssue) {
+		return this.refusal(organizationId) ?? (await this.store.issueHook(issue)) ?? 'not_found';
 	}
 
-	/** The webhook secret, for checking a delivery addressed to this agent. */
-	async signingSecret() {
-		if (!this.born || !this.store.profile()) return 'not_found' as const;
-		return this.store.hookSecret();
+	async hooks(organizationId: string, cursor: string | null, limit: number) {
+		return this.refusal(organizationId) ?? this.store.hooks(cursor, limit, new Date());
 	}
 
-	async rotateHookSecret(organizationId: string, change: { actor: string; at: Date }) {
-		return (
-			this.refusal(organizationId) ?? (await this.store.rotateHookSecret(change)) ?? 'not_found'
-		);
+	/** Null: no such hook. */
+	async revokeHook(organizationId: string, hookId: string, change: { actor: string; at: Date }) {
+		return this.refusal(organizationId) ?? (await this.store.revokeHook(hookId, change));
+	}
+
+	async legacyHook(organizationId: string) {
+		return this.refusal(organizationId) ?? this.store.legacyHook();
 	}
 
 	async issueAddress(organizationId: string, issue: AddressIssue) {
@@ -166,18 +201,13 @@ export class AgentHome extends DurableObject<Env> {
 	}
 
 	/**
-	 * For mail to one of this agent's addresses: the address, who owns the home, and, when `seen`
-	 * names a message, the arrival it already made. One call decides whether to read the rest.
+	 * For mail to one of this agent's addresses: whether the address takes it, who owns the home,
+	 * and the arrival the message already made, recording a second path's `via` edge. One call
+	 * decides whether to read the rest.
 	 */
-	async admission(addressId: string, seen?: { author: string; externalId: string }) {
+	async admit(addressId: string, seen: MailSeen) {
 		if (!this.born) return null;
-		const owner = this.store.owner();
-		if (owner === null) return null;
-		if (owner === 'unowned') return 'unowned' as const;
-		const address = this.store.address(addressId);
-		if (!address) return null;
-		const earlier = seen ? await this.store.arrivedAs(seen.externalId, seen.author) : null;
-		return { address, organizationId: owner.organizationId, earlier };
+		return this.store.admit(addressId, seen);
 	}
 
 	async revokeAddress(

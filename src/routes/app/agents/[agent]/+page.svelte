@@ -12,8 +12,7 @@
 	profile={data.profile}
 	messages={data.messages}
 	inbox={data.inbox}
-	hook={data.hook}
-	hookUrl={data.hookUrl}
+	hooks={data.hooks}
 	emailDomain={data.emailDomain}
 	addresses={data.addresses}
 	trail={data.trail}

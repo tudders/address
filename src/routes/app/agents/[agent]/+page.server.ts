@@ -1,12 +1,17 @@
-import { resolve } from '$app/paths';
-import { adminOnly, mayChangeAgents, meterDecision } from '$lib/composition/agents-api';
+import {
+	adminOnly,
+	agentsFor,
+	hookView,
+	mayChangeAgents,
+	meterDecision
+} from '$lib/composition/agents-api';
 import {
 	AgentNotFoundError,
 	agentEmailDomain,
 	createAgents,
 	statusOf
 } from '$lib/modules/agents/server';
-import { mailAddressRules, messageRules } from '$lib/modules/agents/client';
+import { hookRules, mailAddressRules, messageRules } from '$lib/modules/agents/client';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
@@ -32,9 +37,9 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	// Unawaited: profile, chat, inbox, addresses, and trail are sections and each streams on its own
 	// (ADR 0003). The trail is the newest page; older receipts are paged through the API. The chat
 	// starts from the first page of the conversation and catches up through the API; the inbox starts
-	// from its newest page and searches through the API. The webhook secret is never in the page.
-	// Any member may talk to the agent and read it; its webhook and addresses are an admin's to
-	// manage (agents stage 5), so a member's page neither offers those controls nor reads the hook.
+	// from its newest page and searches through the API. No hook secret is ever in the page: an
+	// issued hook's is shown once, in the answer that issued it. Any member may talk to the agent and
+	// read it, its addresses, and its hooks; changing them is an admin's (agents stages 5 and 7).
 	const emailDomain = agentEmailDomain(platform.env);
 	const canManage = await mayChangeAgents(locals, 'manage');
 	return {
@@ -43,10 +48,9 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 		profile: Promise.resolve(profile),
 		messages: home.messages(),
 		inbox: home.inbox({ limit: 25 }),
-		hook: canManage
-			? home.hookSecret().then((hook) => (hook ? { createdAt: hook.createdAt } : null))
-			: Promise.resolve(null),
-		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.agentId }), url.origin).href,
+		hooks: home
+			.hooks()
+			.then((page) => page.items.map((hook) => hookView(hook, url.origin, home.agentId))),
 		emailDomain,
 		addresses: home.addresses().then((page) => page.items),
 		trail: home.trail().then((page) => page.items),
@@ -97,6 +101,50 @@ const decideForm = createValidator<{ approvalId: string; decision: 'grant' | 're
 	additionalProperties: false,
 	errorMessage: 'Grant or revoke one approval.'
 });
+
+// Shape only; trust, scope, and the cap are checked by the domain. `tools` arrives as one value per
+// ticked box and is joined before this; `places` is typed as labels, comma separated.
+const issueHookForm = createValidator<{
+	givenTo: string;
+	label?: string;
+	trust?: string;
+	tools?: string;
+	places?: string;
+	dailyTurns?: string;
+}>({
+	type: 'object',
+	properties: {
+		givenTo: { type: 'string', maxLength: hookRules.givenToMax * 2 },
+		label: { type: 'string', maxLength: hookRules.labelMax * 2 },
+		trust: { type: 'string', enum: ['content', 'instruction'] },
+		tools: { type: 'string', maxLength: 64 },
+		places: { type: 'string', maxLength: 2000 },
+		dailyTurns: { type: 'string', pattern: '^[0-9]{1,4}$' }
+	},
+	required: ['givenTo'],
+	additionalProperties: false,
+	errorMessage: 'Say who the webhook is for.'
+});
+
+const revokeHookForm = createValidator<{ hookId: string }>({
+	type: 'object',
+	properties: { hookId: { type: 'string', maxLength: 64 } },
+	required: ['hookId'],
+	additionalProperties: false,
+	errorMessage: 'Name the webhook to revoke.'
+});
+
+/** A form's fields, with each empty one left out and each repeated one joined by commas. */
+function formFields(form: FormData): Record<string, string> {
+	const fields: Record<string, string> = {};
+	for (const key of new Set(form.keys())) {
+		const values = form
+			.getAll(key)
+			.filter((value): value is string => typeof value === 'string' && value.trim() !== '');
+		if (values.length) fields[key] = values.join(',');
+	}
+	return fields;
+}
 
 const revokeForm = createValidator<{ addressId: string }>({
 	type: 'object',
@@ -153,21 +201,52 @@ export const actions: Actions = {
 		return { sent: sent.value.message };
 	},
 
-	/** A new webhook secret, shown once in the response; the old one stops working at once. */
-	async rotateHook({ locals, params, platform }) {
+	/**
+	 * Gives a webhook to one outside system (agents stage 7). Its secret is in this answer and in no
+	 * other: the section shows it once.
+	 */
+	async issueHook({ request, locals, params, platform, url }) {
 		if (!locals.user) redirect(303, '/login');
 		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
 		const organizationId = locals.session?.activeOrganizationId;
 		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
 		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
 
-		const rotated = await createAgents(platform.env).rotateHook({
+		const parsed = issueHookForm.parse(formFields(await request.formData()));
+		if (!parsed.ok) return fail(400, { message: parsed.message });
+
+		const issued = await agentsFor(platform.env).issueHook({
+			...parsed.value,
 			agentId: params.agent,
 			organizationId,
 			userId: locals.user.id
 		});
-		if (!rotated.ok) return fail(statusOf(rotated.error), { message: rotated.error.message });
-		return { hook: rotated.value.hook };
+		if (!issued.ok) return fail(statusOf(issued.error), { message: issued.error.message });
+		return {
+			issuedHook: hookView(issued.value.hook, url.origin, params.agent),
+			secret: issued.value.secret
+		};
+	},
+
+	/** Takes one webhook back. Its deliveries are refused from this moment; the others still work. */
+	async revokeHook({ request, locals, params, platform, url }) {
+		if (!locals.user) redirect(303, '/login');
+		if (!platform) return fail(503, { message: 'Platform bindings are unavailable.' });
+		const organizationId = locals.session?.activeOrganizationId;
+		if (!organizationId) return fail(403, { message: 'Choose an organisation first.' });
+		if (!(await mayChangeAgents(locals, 'manage'))) return fail(403, { message: adminOnly });
+
+		const parsed = revokeHookForm.parse(formDataToObject(await request.formData()));
+		if (!parsed.ok) return fail(400, { message: parsed.message });
+
+		const revoked = await createAgents(platform.env).revokeHook({
+			hookId: parsed.value.hookId,
+			agentId: params.agent,
+			organizationId,
+			userId: locals.user.id
+		});
+		if (!revoked.ok) return fail(statusOf(revoked.error), { message: revoked.error.message });
+		return { revokedHook: hookView(revoked.value.hook, url.origin, params.agent) };
 	},
 
 	/** Gives out a new mail address for the agent (ADR 0007). The domain rules apply in the use case. */

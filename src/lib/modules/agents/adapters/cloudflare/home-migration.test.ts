@@ -143,7 +143,7 @@ describe('home migration 8, from production (migration 5)', () => {
 		expect(store.wake()).toBe(true);
 
 		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-		expect(schemaVersion).toBe(8);
+		expect(schemaVersion).toBe(9);
 		expect(snapshot(db)).toEqual({
 			...before,
 			// Migration 7: the agent's own words are `self`.
@@ -428,7 +428,7 @@ describe('home migration 8, interrupted', () => {
 
 		fail = false;
 		new AgentStore(flaky).wake();
-		expect(metaValue(db, 'schema_version')).toBe(8);
+		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
 		expect(metaValue(db, 'legacy_items_through')).toBe(2);
 	});
 });
@@ -466,5 +466,190 @@ describe('a home born after stage 9', () => {
 		const lookups = storage.statements.filter((s) => /^\s*SELECT\b/.test(s.query));
 		expect(lookups.some((s) => /FROM item\s+WHERE id = \?/.test(s.query))).toBe(true);
 		expect(lookups.filter((s) => /\bn <= /.test(s.query))).toEqual([]);
+	});
+});
+
+// Home migration 9 (agents stage 7): issued hooks. The secret every agent could have before stage 7
+// becomes hook `legacy`, with content trust and the old scheme; nothing else is rewritten.
+
+/** A webhook secret as stage 3–9 left it: the `secret` row and each rotation's `update` receipt. */
+function withSecret(db: Db, rotations: { id: string; at: number; secret: string }[]) {
+	for (const rotation of rotations) {
+		db.prepare(
+			`INSERT INTO receipt (${receiptColumns}) VALUES (?, 'user:sam', 'update',
+			 'agent:agent-1/hook', 1, 'ok', 'sha256:x', ?, NULL, ?, 0, 'platform', NULL)`
+		).run(rotation.id, rotation.at, rotation.id);
+		db.prepare(
+			`INSERT INTO secret (name, value, created_at) VALUES ('hook', ?, ?)
+			 ON CONFLICT (name) DO UPDATE SET value = excluded.value, created_at = excluded.created_at`
+		).run(rotation.secret, rotation.at);
+	}
+}
+
+const legacySecret = 'ab'.repeat(32);
+const hookRow = (db: Db) =>
+	db.prepare(`SELECT * FROM hook`).all() as {
+		id: string;
+		given_to: string;
+		trust: string;
+		scheme: string;
+		secret: string;
+		issued_at: number;
+		revoked_at: number | null;
+		receipt_id: string;
+		scope: string | null;
+		daily_turns: number | null;
+	}[];
+
+async function legacySignature(body: string): Promise<string> {
+	const key = await crypto.subtle.importKey(
+		'raw',
+		new TextEncoder().encode(legacySecret),
+		{ name: 'HMAC', hash: 'SHA-256' },
+		false,
+		['sign']
+	);
+	const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body));
+	return Buffer.from(mac).toString('hex');
+}
+
+describe('home migration 9', () => {
+	it.each([5, 7, 8])(
+		'copies the secret of a home at version %i into hook legacy, content, citing its last rotation',
+		async (version) => {
+			const { storage, db } = version === 7 ? await stage6Home() : await productionHome();
+			if (version === 8) new AgentStore(storage).migrate(8);
+			withSecret(db, [
+				{ id: 'r-rot1', at: 6000, secret: 'cd'.repeat(32) },
+				{ id: 'r-rot2', at: 7000, secret: legacySecret }
+			]);
+			const before = snapshot(db);
+
+			new AgentStore(storage).wake();
+
+			expect(metaValue(db, 'schema_version')).toBe(9);
+			expect(hookRow(db)).toEqual([
+				{
+					id: 'legacy',
+					given_to: 'legacy',
+					label: 'Webhook from before stage 7',
+					trust: 'content',
+					scope: null,
+					daily_turns: null,
+					scheme: 'legacy',
+					secret: legacySecret,
+					issued_at: 7000,
+					revoked_at: null,
+					receipt_id: 'r-rot2'
+				}
+			]);
+			// Nothing is rewritten, and the old secret row stays for a rollback to read.
+			const after = snapshot(db);
+			expect(after.receipt).toEqual(before.receipt);
+			expect(after.edge).toEqual(before.edge);
+			expect(
+				db.prepare(`SELECT value FROM secret WHERE name = 'hook'`).get() as { value: string }
+			).toEqual({ value: legacySecret });
+		}
+	);
+
+	it.each([5, 7, 8])(
+		'adds an empty hook table to a home at version %i with no secret',
+		async (v) => {
+			const { storage, db } = v === 7 ? await stage6Home() : await productionHome();
+			if (v === 8) new AgentStore(storage).migrate(8);
+			new AgentStore(storage).wake();
+			expect(metaValue(db, 'schema_version')).toBe(9);
+			expect(hookRow(db)).toEqual([]);
+		}
+	);
+
+	it('keeps the items the old secret stored as they were: instruction, and never a turn', async () => {
+		const { storage, db } = await productionHome();
+		withSecret(db, [{ id: 'r-rot1', at: 6000, secret: legacySecret }]);
+		const store = new AgentStore(storage);
+		store.wake();
+
+		const w1 = store.item('w1')!.item;
+		expect([w1.trust, w1.status]).toEqual(['instruction', null]);
+		const { begun, turns } = recordingTurns();
+		await deliverOutbox(store, { directory, turns, now });
+		expect(begun).toEqual(['m3']); // the waiting chat message; never the webhook item
+	});
+
+	it('takes a delivery at the old URL signed the old way as content, and a redelivery as the same item', async () => {
+		const { storage, db } = await productionHome();
+		withSecret(db, [{ id: 'r-rot1', at: 6000, secret: legacySecret }]);
+		const store = new AgentStore(storage);
+		store.wake();
+		const legacy = async (body: string) =>
+			store.receiveHook(
+				{
+					hookId: null,
+					delivery: { scheme: 'legacy', signature: await legacySignature(body), body },
+					at: new Date(9000)
+				},
+				new Date(9000)
+			);
+
+		// The same id and source as the item stored before the deploy: the same item, nothing written.
+		const written = store.rowsWritten;
+		const again = await legacy(JSON.stringify({ id: 'evt_1', source: 'zapier', text: 'Hi' }));
+		expect(again).toMatchObject({ ok: true, arrived: { item: { id: 'w1' }, duplicate: true } });
+		expect(store.rowsWritten).toBe(written);
+
+		const fresh = await legacy(JSON.stringify({ id: 'evt_2', source: 'zapier', text: 'Hi' }));
+		expect(fresh).toMatchObject({
+			ok: true,
+			capped: false,
+			hook: { id: 'legacy', trust: 'content' },
+			arrived: {
+				duplicate: false,
+				item: { author: 'hook:zapier', trust: 'content', status: null, channel: 'webhook' }
+			}
+		});
+	});
+
+	it('answers the old URL with not found when the home never had a secret', async () => {
+		const { storage } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		expect(
+			await store.receiveHook(
+				{
+					hookId: null,
+					delivery: { scheme: 'legacy', signature: 'aa', body: '{}' },
+					at: new Date(9000)
+				},
+				new Date(9000)
+			)
+		).toEqual({ ok: false, reason: 'hook_not_found' });
+	});
+
+	it('keeps nothing when it fails partway, and the next wake runs it again', async () => {
+		const { storage, db } = await productionHome();
+		withSecret(db, [{ id: 'r-rot1', at: 6000, secret: legacySecret }]);
+		new AgentStore(storage).migrate(8);
+		let fail = true;
+		const flaky: AgentStorage = {
+			sql: {
+				exec(query, ...bindings) {
+					if (fail && /INSERT INTO hook/.test(query)) throw new Error('the object was reset');
+					return storage.sql.exec(query, ...bindings);
+				}
+			},
+			transactionSync: (closure) => storage.transactionSync(closure)
+		};
+
+		expect(() => new AgentStore(flaky).wake()).toThrow('the object was reset');
+		expect(metaValue(db, 'schema_version')).toBe(8);
+		expect(
+			db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hook'`).all()
+		).toEqual([]);
+
+		fail = false;
+		new AgentStore(flaky).wake();
+		expect(metaValue(db, 'schema_version')).toBe(9);
+		expect(hookRow(db).map((row) => row.id)).toEqual(['legacy']);
 	});
 });

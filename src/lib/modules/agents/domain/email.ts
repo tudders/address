@@ -368,3 +368,26 @@ export function localPartAt(
 	if (!match || match[2] !== domain) return null;
 	return match[1].split('+')[0] || null;
 }
+
+/** Lines that start what an owner quoted or forwarded, each read at the start of a line. */
+const quoteMarkers: readonly RegExp[] = [
+	/^>/,
+	/^On .+ wrote:\s*$/,
+	/-{2,}\s*Forwarded message/i,
+	/^Begin forwarded message:/i,
+	/-{2,}\s*Original Message/i
+];
+
+/**
+ * The owner's words, and what they quoted or forwarded, split at the first marker (agents stage 7).
+ * What follows the marker is someone else's, read as `content`. Cut conservatively: a false cut only
+ * taints a turn, and a missed one would let someone else's words instruct. `quoted` is null when
+ * there is no marker, or nothing after it.
+ */
+export function splitQuoted(body: string): { own: string; quoted: string | null } {
+	const lines = body.replace(/\r\n/g, '\n').split('\n');
+	const at = lines.findIndex((line) => quoteMarkers.some((marker) => marker.test(line.trim())));
+	if (at === -1) return { own: body.trim(), quoted: null };
+	const quoted = lines.slice(at).join('\n').trim();
+	return { own: lines.slice(0, at).join('\n').trim(), quoted: quoted || null };
+}

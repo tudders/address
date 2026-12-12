@@ -1,5 +1,6 @@
-// The turns consumer (agents stage 6): where an owner's chat message becomes, at most, one
-// accountable action. `queue()` in worker.js hands each `address-turns` message to the internal
+// The turns consumer (agents stage 6): where a turn root becomes, at most, one accountable action. A
+// root is a member's chat message, or, since stage 7, owner mail or a delivery to an `instruction`
+// hook; the consumer is the same for each, and only the meters' `channel` tells them apart. `queue()` in worker.js hands each `address-turns` message to the internal
 // `/hooks/turns` route, which calls `consumeTurn` here. Composition, because a turn joins four
 // modules: the agent's home (agents), the model call (thinking), the place (places), and the
 // authority re-check (auth).
@@ -12,7 +13,8 @@
 //      settles the message `refused`.
 //   3. Parse the answer. A plain reply settles the message. Proposals go to `home.propose`, which
 //      gates them (rule 5b) and records the action before anything happens.
-//   4. For a `ready` action: re-check the initiator (and an approver) against the D1 primary, then
+//   4. For a `ready` action: re-check the initiator (a member by role, a mail sender by verified
+//      address, both on the D1 primary; a hook by not being revoked) and any approver, then
 //      dispatch to the place with the action id and input hash.
 //   5. `home.complete` records the result, its receipt, and the reply, once.
 //   6. Write the `interaction` point, and a `security` point for each gate decision.
@@ -36,6 +38,7 @@ import {
 	type ActionTool,
 	type HomeMeter,
 	type Memberships,
+	type TurnChannel,
 	type ResolvedProposal,
 	type TurnAgent,
 	type TurnHomes,
@@ -51,7 +54,13 @@ import { labelFrom } from '$lib/modules/places/client';
 import { createPlaces, type Result } from '$lib/modules/places/server';
 import type { PromptPart } from '$lib/modules/thinking/client';
 import type { AgentRef, ThinkInput, Thought } from '$lib/modules/thinking/server';
-import { estimatePlatformCost, metersFor, type InteractionPoint, type Meters } from './meters';
+import {
+	estimatePlatformCost,
+	metersFor,
+	type InteractionPoint,
+	type MeterChannel,
+	type Meters
+} from './meters';
 import { thinkingFor } from './thinking';
 
 // --- the place's side (places) -----------------------------------------------------------------
@@ -129,6 +138,8 @@ class Tally {
 	suspect = 0;
 	tainted = false;
 	tool: ActionTool | null = null;
+	/** Which channel started the turn: chat until the home says otherwise. */
+	channel: MeterChannel = 'chat';
 
 	constructor(
 		homeRows: number,
@@ -173,7 +184,7 @@ class Tally {
 	): InteractionPoint {
 		return {
 			...fields,
-			channel: 'chat',
+			channel: this.channel,
 			tainted: this.tainted,
 			tool: this.tool,
 			model: this.model,
@@ -252,6 +263,11 @@ export async function consumeTurn(
 	}
 }
 
+/** The meters' channel for a root's: the same words (stage 7, decision 9), and chat if unknown. */
+function channelOf(channel: TurnChannel | undefined): MeterChannel {
+	return channel === 'email' || channel === 'webhook' ? channel : 'chat';
+}
+
 /** Only the shape of a bad message, never its contents. */
 function describeRaw(raw: unknown): string {
 	if (typeof raw !== 'object' || raw === null) return typeof raw;
@@ -268,16 +284,27 @@ async function runTurn(
 	const { agentId, messageId } = message;
 	const context = await homes.turnContext(agentId, messageId, delivery.attempt);
 	tally.home(context?.meter);
-	// Settled, unknown, or already being answered by another delivery: nothing to do.
+	// Settled, unknown, not a turn root, or already being answered by another delivery: nothing to do.
 	if (!context) return;
-	tally.tainted = context.tainted;
+	const channel = channelOf(context.message.channel);
+	tally.channel = channel;
+	// A webhook's words usually relay someone else's, so its turn is always tainted (rule 5b). The
+	// home decides this too; saying it again here costs nothing and never loosens it.
+	const tainted = context.tainted || channel === 'webhook';
+	tally.tainted = tainted;
+	const resumable = (action: Action): ActionContext => ({
+		action,
+		approval: null,
+		agent: context.agent,
+		initiator: context.initiator,
+		channel
+	});
 
 	// Already proposed: resume the action, never think or propose again.
 	if (context.action) {
 		tally.action(context.action);
 		if (context.action.status === 'ready') {
-			const resumed = { action: context.action, approval: null, agent: context.agent };
-			await execute(ports, resumed, message, delivery, tally);
+			await execute(ports, resumable(context.action), message, delivery, tally);
 		}
 		return;
 	}
@@ -331,7 +358,7 @@ async function runTurn(
 			return { ...proposal, place: placeId };
 		})
 	);
-	const proposed = await homes.propose(agentId, messageId, resolved, context.tainted);
+	const proposed = await homes.propose(agentId, messageId, resolved, tainted);
 	tally.home(proposed?.meter);
 	if (!proposed) return; // settled meanwhile, with no action
 
@@ -339,7 +366,7 @@ async function runTurn(
 	tally.action(action);
 	ports.meters.security({
 		agentId,
-		channel: 'chat',
+		channel,
 		gate: gateResultOf(gate),
 		tool: tally.tool,
 		tainted: action.tainted,
@@ -356,15 +383,7 @@ async function runTurn(
 		point('refused', gate.reason, action.id);
 		return;
 	}
-	if (action.status === 'ready') {
-		await execute(
-			ports,
-			{ action, approval: null, agent: context.agent },
-			message,
-			delivery,
-			tally
-		);
-	}
+	if (action.status === 'ready') await execute(ports, resumable(action), message, delivery, tally);
 }
 
 async function runAction(
@@ -376,6 +395,7 @@ async function runAction(
 	const context = await ports.homes.actionContext(message.agentId, message.actionId);
 	tally.home(undefined);
 	if (!context || context.action.status !== 'ready') return; // done, refused, or unknown
+	tally.channel = channelOf(context.channel);
 	tally.action(context.action);
 	await execute(ports, context, message, delivery, tally);
 }
@@ -389,6 +409,7 @@ async function execute(
 	tally: Tally
 ): Promise<void> {
 	const { action, agent } = context;
+	// Whoever asked must still be able to: the action's own initiator, re-read just now.
 	const lost = await checkAuthority(
 		{ memberships: ports.memberships, mayApprove: ports.mayApprove },
 		context
@@ -406,7 +427,7 @@ async function execute(
 	if (lost) {
 		ports.meters.security({
 			agentId: agent.id,
-			channel: 'chat',
+			channel: tally.channel,
 			gate: 'authority_lost',
 			tool: tally.tool,
 			tainted: action.tainted,
@@ -597,11 +618,16 @@ export function turnPlacesFor(env: Env): TurnPlaces {
 
 /**
  * Membership for the authority re-check, on the D1 primary (`first-primary`): one member row, so
- * neither KV lag nor replica lag can let a removed member's request run (stage 6 decision 13).
+ * neither KV lag nor replica lag can let a removed member's request run (stage 6 decision 13). For
+ * mail (stage 7), the sender's address is checked against the members' verified addresses on the
+ * same primary, never through the KV copy `organisationOwners` reads, which can lag by a minute.
  */
 export function membershipsFor(primary: D1Database | D1DatabaseSession): Memberships {
 	const members = createMembershipReader(primary);
-	return { roleOf: (organizationId, userId) => members.roleOf(organizationId, userId) };
+	return {
+		roleOf: (organizationId, userId) => members.roleOf(organizationId, userId),
+		isMemberAddress: (organizationId, email) => members.isVerifiedMember(organizationId, email)
+	};
 }
 
 /** An admin may approve: `agent: manage` (stage 6 decision 2). */

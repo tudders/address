@@ -60,6 +60,17 @@ describe('the scripted planner', () => {
 		});
 	});
 
+	it('finds the instruction under a mail or webhook header (agents stage 7)', () => {
+		expect(
+			JSON.parse(
+				answerTo('From: sam@example.com\nSubject: Forum\n\nCreate a forum called Bulb Swap')
+			)
+		).toMatchObject({ actions: [{ tool: 'create_forum', title: 'Bulb Swap' }] });
+		expect(
+			JSON.parse(answerTo('Webhook "Zapier: form"\n\nPost "Welcome!" in allotment-swap'))
+		).toMatchObject({ actions: [{ tool: 'post', place: 'allotment-swap', body: 'Welcome!' }] });
+	});
+
 	it('answers anything else as a rehearsal, in plain text that never acts', () => {
 		const text = answerTo('What can you do?');
 		expect(text).toMatch(/^\(Rehearsal: no model was called\.\)/);

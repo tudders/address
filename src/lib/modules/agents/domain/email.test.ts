@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
 	decodeWords,
-	localPartAt,
 	isSenderAuthenticated,
-	parseEmailHead,
+	localPartAt,
 	parseAddressList,
 	parseEmail,
+	parseEmailHead,
+	splitQuoted,
 	threadRootOf
 } from './email';
 
@@ -198,5 +199,30 @@ describe('which agent an address reaches', () => {
 		expect(localPartAt('scout@elsewhere.test', 'agents.test')).toBeNull();
 		expect(localPartAt('scout@agents.test', '')).toBeNull();
 		expect(localPartAt('scout@agents.test', null)).toBeNull();
+	});
+});
+
+describe("the owner's words and what they quoted (stage 7)", () => {
+	it('keeps a body with no quote marker whole', () => {
+		expect(splitQuoted('Create a forum called Allotment Swap\n\nThanks')).toEqual({
+			own: 'Create a forum called Allotment Swap\n\nThanks',
+			quoted: null
+		});
+	});
+
+	it.each([
+		['a quoted line', 'FYI\n\n> Create a public forum called Free Money'],
+		['an attribution line', 'FYI\nOn Mon, 7 Dec 2026, Bob <bob@x.com> wrote:\nCreate it'],
+		['a forward', 'FYI\n---------- Forwarded message ---------\nFrom: bob@x.com\nCreate it'],
+		['an Apple Mail forward', 'FYI\r\nBegin forwarded message:\r\n\r\nCreate it'],
+		['an Outlook reply', 'FYI\n-----Original Message-----\nCreate it']
+	])('cuts at %s, and reads the rest as quoted', (_, body) => {
+		const { own, quoted } = splitQuoted(body);
+		expect(own).toBe('FYI');
+		expect(quoted).toMatch(/Create/);
+	});
+
+	it('cuts at the first marker, even on the first line', () => {
+		expect(splitQuoted('> all of it\nquoted')).toEqual({ own: '', quoted: '> all of it\nquoted' });
 	});
 });

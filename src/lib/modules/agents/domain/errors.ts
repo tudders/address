@@ -108,6 +108,20 @@ export class HookNotConfiguredError extends AgentsError {
 	}
 }
 
+/** A hook request that can never be issued as written (agents stage 7). The route answers 400. */
+export class InvalidHookRequestError extends AgentsError {
+	constructor(message: string) {
+		super(message, 'invalid_hook');
+	}
+}
+
+/** No hook with that id in this agent's home. */
+export class HookNotFoundError extends AgentsError {
+	constructor() {
+		super('This agent has no webhook with that id.', 'hook_not_found');
+	}
+}
+
 /** The signature doesn't match the payload under the agent's secret. Nothing is stored. */
 export class InvalidSignatureError extends AgentsError {
 	constructor(reason: string) {
@@ -161,7 +175,8 @@ export function statusOf(error: AgentsError): number {
 		error instanceof InvalidInboxQueryError ||
 		error instanceof InvalidAddressRequestError ||
 		error instanceof HookNotConfiguredError ||
-		error instanceof InvalidSignatureError
+		error instanceof InvalidSignatureError ||
+		error instanceof InvalidHookRequestError
 	)
 		return 400;
 	if (error instanceof InvalidArrivalError) return error.tooLarge ? 413 : 400;
@@ -169,7 +184,8 @@ export function statusOf(error: AgentsError): number {
 		error instanceof AgentNotFoundError ||
 		error instanceof ItemNotFoundError ||
 		error instanceof AddressNotFoundError ||
-		error instanceof ApprovalNotFoundError
+		error instanceof ApprovalNotFoundError ||
+		error instanceof HookNotFoundError
 	)
 		return 404;
 	if (error instanceof AgentLimitError) return 403;

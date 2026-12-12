@@ -14,8 +14,8 @@ export interface OutboxTargets {
 /**
  * Hands on everything the home still owes the world, oldest first, until nothing is left:
  * profile changes to the directory and granted actions to `Turns` (the outbox), then stored
- * messages to `Turns` (the turn watermark), and, once an interpreter is plugged in, new items to be
- * interpreted. Nothing is forgotten until it was handed on, so delivery is at-least-once; every
+ * messages to `Turns` (the turn watermark), then arrivals that start turns (the arrival watermark,
+ * stage 7), and, once an interpreter is plugged in, new items to be interpreted. Nothing is forgotten until it was handed on, so delivery is at-least-once; every
  * receiver is idempotent. A failure throws, and the Durable Object's alarm retries with backoff.
  */
 export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): Promise<void> {
@@ -36,6 +36,7 @@ export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): 
 		}
 	}
 	await handOnTurns(store, targets);
+	await handOnArrivals(store, targets);
 	if (targets.interpreter) await interpretPending(store, targets.interpreter);
 }
 
@@ -51,6 +52,24 @@ async function handOnTurns(store: AgentStore, targets: OutboxTargets): Promise<v
 		for (const row of rows) {
 			if (row.starts) await beginTurn(store, targets, row.id, store.takePostRows(row.id));
 			store.passedTurn(row.n);
+		}
+		if (rows.length < page) return;
+	}
+}
+
+/**
+ * The arrival watermark (stage 7): every non-chat item past the position, oldest first, and each
+ * one still `delivered` (owner mail, a delivery to an `instruction` hook under its cap) handed on
+ * once, as chat is: send first, mark second. It reads rows and writes none but the marks, so stranger
+ * mail costs reads only. A throw stops the pass where it is, and the alarm's retry sends it.
+ */
+async function handOnArrivals(store: AgentStore, targets: OutboxTargets): Promise<void> {
+	const page = 50;
+	for (;;) {
+		const rows = store.arrivalsPending(targets.now(), page);
+		for (const row of rows) {
+			if (row.starts) await beginTurn(store, targets, row.id, store.takeArriveRows(row.id));
+			store.passedArrival(row.n);
 		}
 		if (rows.length < page) return;
 	}

@@ -11,28 +11,32 @@ const notUsed = async (): Promise<never> => {
 export const inboxNotUsed: Pick<
 	AgentHomes,
 	| 'arrive'
+	| 'receiveHook'
 	| 'inbox'
 	| 'item'
-	| 'hookSecret'
-	| 'signingSecret'
-	| 'rotateHookSecret'
+	| 'issueHook'
+	| 'hooks'
+	| 'revokeHook'
+	| 'legacyHook'
 	| 'issueAddress'
 	| 'addresses'
-	| 'admission'
+	| 'admit'
 	| 'revokeAddress'
 	| 'approvals'
 	| 'resolveApproval'
 	| 'birthOf'
 > = {
 	arrive: notUsed,
+	receiveHook: notUsed,
 	inbox: notUsed,
 	item: notUsed,
-	hookSecret: notUsed,
-	signingSecret: notUsed,
-	rotateHookSecret: notUsed,
+	issueHook: notUsed,
+	hooks: notUsed,
+	revokeHook: notUsed,
+	legacyHook: notUsed,
 	issueAddress: notUsed,
 	addresses: notUsed,
-	admission: notUsed,
+	admit: notUsed,
 	revokeAddress: notUsed,
 	approvals: notUsed,
 	resolveApproval: notUsed,

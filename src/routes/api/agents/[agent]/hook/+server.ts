@@ -1,61 +1,47 @@
 import {
+	hookUrl,
 	openOwned,
 	ownerOf,
 	requireAgentPermission,
-	respond,
-	unwrap
+	respond
 } from '$lib/composition/agents-api';
-import { readBody } from '$lib/composition/json-api';
-import { createValidator } from '$lib/shared/validation';
+import { apiError } from '$lib/composition/json-api';
+import { legacyHookId } from '$lib/modules/agents/client';
 import { resolve } from '$app/paths';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 
-// The agent's own webhook: where outside systems send it signed instructions, and the secret they
-// sign with. Only the owner sees the secret; rotating it stops the old one at once.
-
-function hookUrl(url: URL, agentId: string): string {
-	return new URL(resolve('/hooks/agents/[agent]', { agent: agentId }), url.origin).href;
-}
+// The webhook from before stage 7, now the hook `legacy`: content only, at its old URL. An admin can
+// still read its secret here, to move a sender off it. Hooks are issued, listed, and revoked at
+// `/api/agents/<id>/hooks`; nothing rotates in place any more.
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
 		const owner = ownerOf(platform, locals);
 		await requireAgentPermission(locals, 'manage');
 		const home = openOwned(owner, params.agent);
-		const hook = await home.hookSecret();
+		const legacy = await home.legacyHook();
+		if (!legacy) {
+			return apiError(404, 'not_found', 'This agent has no webhook from before stage 7.');
+		}
 		return json({
-			url: hookUrl(url, home.agentId),
-			secret: hook?.secret ?? null,
-			createdAt: hook?.createdAt ?? null
+			url: hookUrl(url.origin, home.agentId, legacyHookId),
+			secret: legacy.secret,
+			createdAt: legacy.createdAt,
+			trust: 'content',
+			revokedAt: legacy.revokedAt
 		});
 	});
 
-// The body is `{}`: a rotation has nothing to say but "now". It must still be JSON, which is these
-// endpoints' CSRF line (`readBody`).
-const rotateBody = createValidator<Record<string, never>>({
-	type: 'object',
-	properties: {},
-	additionalProperties: false,
-	errorMessage: 'Rotating takes an empty JSON object, {}.'
-});
-
-export const POST: RequestHandler = ({ params, request, url, locals, platform }) =>
-	respond(async () => {
-		const owner = ownerOf(platform, locals);
-		await requireAgentPermission(locals, 'manage');
-		await readBody(request, rotateBody);
-		const rotated = unwrap(
-			await owner.agents.rotateHook({
-				agentId: params.agent,
-				organizationId: owner.organizationId,
-				userId: owner.userId
-			})
-		);
-		return json({
-			url: hookUrl(url, params.agent),
-			secret: rotated.hook.secret,
-			createdAt: rotated.hook.createdAt,
-			receipt: rotated.receipt
-		});
-	});
+/** Rotation is retired (stage 7): issue a new hook, move the sender, then revoke the old one. */
+export const POST: RequestHandler = ({ params }) =>
+	Promise.resolve(
+		apiError(
+			410,
+			'gone',
+			`Webhook secrets are no longer rotated. Issue a new hook at ${resolve(
+				'/api/agents/[agent]/hooks',
+				{ agent: params.agent }
+			)}, move the sender to it, then revoke the old one.`
+		)
+	);

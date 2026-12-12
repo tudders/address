@@ -52,7 +52,8 @@ export function estimatePlatformCost(usage: PlatformUsage): number {
 	);
 }
 
-export type MeterChannel = 'chat';
+/** Which channel started the turn, in `Item.channel`'s own words (agents stage 7, decision 9). */
+export type MeterChannel = 'chat' | 'email' | 'webhook';
 export type MeterTool = 'create_forum' | 'post';
 
 /** One per turn outcome (`phase: turn`), and one per completed action (`phase: action`). */
@@ -89,9 +90,32 @@ export type SecurityGate =
 	| 'approval_requested'
 	| 'blocked_tainted_policy'
 	| 'blocked_content_root'
+	/** A proposal outside the scope of the hook that started the turn (stage 7). */
+	| 'blocked_outside_scope'
 	| 'approval_granted'
 	| 'approval_revoked'
-	| 'authority_lost';
+	/** Reason `initiator_left`, `approver_lost`, or `hook_revoked`. */
+	| 'authority_lost'
+	/**
+	 * An arrival turned away before anything was stored (stage 7). Reason `invalid_signature`,
+	 * `stale_signature`, `hook_revoked`, `hook_not_found`, `conflict`, or `address_refused`.
+	 */
+	| 'arrival_refused'
+	/** A delivery stored `refused`: its hook had started its turns for the day. */
+	| 'hook_cap'
+	/** A message already stored arrived again through another of the agent's addresses. */
+	| 'second_path'
+	/** …and its own evidence would have made it an instruction, but the item stays content. */
+	| 'trust_not_upgraded';
+
+/** Why an arrival was turned away, as `arrival_refused` reports it. */
+export type ArrivalRefusal =
+	| 'invalid_signature'
+	| 'stale_signature'
+	| 'hook_revoked'
+	| 'hook_not_found'
+	| 'conflict'
+	| 'address_refused';
 
 /** One per gate decision. */
 export interface SecurityPoint {
@@ -113,6 +137,32 @@ export type MeterPoint =
 export interface Meters {
 	interaction(point: InteractionPoint): void;
 	security(point: SecurityPoint): void;
+}
+
+/**
+ * The `security` point for an arrival decision (stage 7): written by the routes that take mail and
+ * webhooks, before any turn exists, so it names no tool and no action. Never a body, a subject, an
+ * address, a `webhook-id`, or a secret: only the agent, the channel, and a reason code.
+ */
+export function arrivalPoint(
+	agentId: string,
+	channel: Exclude<MeterChannel, 'chat'>,
+	gate: Extract<
+		SecurityGate,
+		'arrival_refused' | 'hook_cap' | 'second_path' | 'trust_not_upgraded'
+	>,
+	reason: ArrivalRefusal | null = null
+): SecurityPoint {
+	return {
+		agentId,
+		channel,
+		gate,
+		tool: null,
+		tainted: false,
+		reason,
+		actionId: null,
+		suspectScreenings: 0
+	};
 }
 
 /** The parts of `Env` the meters read. `METRICS` is absent under `bun run dev` and in tests. */

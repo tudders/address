@@ -20,7 +20,7 @@ export async function receiveTranscript(
 	const text = segment.text.trim();
 	if (!text) throw new InvalidArrivalError('A transcript segment needs some words.');
 	// The home answers not found for an agent that was never born.
-	return deps.homes.arrive(segment.agentId, {
+	const arrived = await deps.homes.arrive(segment.agentId, {
 		at: segment.spokenAt,
 		draft: {
 			channel: 'voice',
@@ -38,4 +38,7 @@ export async function receiveTranscript(
 			edges: mentionsIn(text).map((to) => ({ kind: 'mentions', to }))
 		}
 	});
+	// Only mail that came `via` an address is re-checked, and so only mail can be refused here.
+	if ('refused' in arrived) throw new InvalidArrivalError('The agent refused this segment.');
+	return arrived;
 }

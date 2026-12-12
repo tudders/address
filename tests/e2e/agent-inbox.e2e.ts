@@ -1,5 +1,7 @@
 // Agents stage 3: the unified inbox. Chat and a signed webhook land in one item store, searchable
 // and graphed. See features/agents/stage3/docs/E2E.md for the journeys and what each one proves.
+// Stage 7 moved the webhook from the agent's single secret to an issued `content` hook, signed as
+// Standard Webhooks v1 (features/agents/stage7/docs/E2E.md, "Updated suite").
 
 import { createHmac } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
@@ -30,15 +32,35 @@ async function birth(api: APIRequestContext): Promise<string> {
 	return (await born.json()).agent.id;
 }
 
-/** What an outside system does: sign the exact bytes, send them. */
-function hook(api: APIRequestContext, agentId: string, payload: string, secret: string) {
-	return api.post(`/hooks/agents/${agentId}`, {
+/** What an outside system does: sign the exact bytes as Standard Webhooks v1, send them. */
+function hook(api: APIRequestContext, path: string, payload: string, secret: string, id = 'evt_1') {
+	const timestamp = Math.floor(Date.now() / 1000);
+	const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+	const signature = createHmac('sha256', key)
+		.update(`${id}.${timestamp}.${payload}`)
+		.digest('base64');
+	return api.post(path, {
 		headers: {
 			'content-type': 'application/json',
-			'x-webhook-signature': createHmac('sha256', secret).update(payload).digest('hex')
+			'webhook-id': id,
+			'webhook-timestamp': String(timestamp),
+			'webhook-signature': `v1,${signature}`
 		},
 		data: payload
 	});
+}
+
+/** Issues a `content` hook and returns its path and its secret, shown this once. */
+async function issueHook(api: APIRequestContext, agentId: string) {
+	const issued = await api.post(`/api/agents/${agentId}/hooks`, { data: { givenTo: 'Zapier' } });
+	expect(issued.status()).toBe(201);
+	const { hook: made, secret, receipt } = await issued.json();
+	return {
+		id: made.id as string,
+		path: new URL(made.url).pathname,
+		secret: secret as string,
+		receipt
+	};
 }
 
 const welcome = JSON.stringify({
@@ -64,35 +86,46 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 	const api = page.request;
 	const agentId = await birth(api);
 
-	// No secret yet: the agent refuses every delivery until its owner makes one.
-	const early = await hook(api, agentId, welcome, 'guess');
-	expect(early.status()).toBe(400);
-	expect((await early.json()).error.code).toBe('hook_not_configured');
+	// An agent born after stage 7 has no legacy secret: its old URL finds no hook, and rotating is
+	// retired.
+	const legacyPath = `/hooks/agents/${agentId}`;
+	const early = await hook(api, legacyPath, welcome, 'whsec_Z3Vlc3M=');
+	expect(early.status()).toBe(404);
+	expect((await early.json()).error.code).toBe('hook_not_found');
+	const rotate = await api.post(`/api/agents/${agentId}/hook`, { data: {} });
+	expect(rotate.status()).toBe(410);
+	expect((await rotate.json()).error.code).toBe('gone');
+	expect((await api.get(`/api/agents/${agentId}/hook`)).status()).toBe(404);
 
-	const made = await api.post(`/api/agents/${agentId}/hook`, { data: {} });
-	expect(made.status()).toBe(200);
-	const { secret, url, receipt } = await made.json();
-	expect(secret).toMatch(/^[0-9a-f]{64}$/);
-	expect(url).toMatch(new RegExp(`/hooks/agents/${agentId}$`));
-	expect(receipt).toMatchObject({ verb: 'update', target: `agent:${agentId}/hook` });
-	expect((await (await api.get(`/api/agents/${agentId}/hook`)).json()).secret).toBe(secret);
+	const { id: hookId, path, secret, receipt } = await issueHook(api, agentId);
+	const author = `hook:${hookId}`;
+	expect(secret).toMatch(/^whsec_/);
+	expect(path).toBe(`/hooks/agents/${agentId}/${hookId}`);
+	expect(receipt).toMatchObject({ verb: 'grant', target: `agent:${agentId}/hook/${hookId}` });
 
-	const delivered = await hook(api, agentId, welcome, secret);
+	const delivered = await hook(api, path, welcome, secret);
 	expect(delivered.status()).toBe(202);
 	const first = await delivered.json();
 	expect(first).toEqual({
 		id: expect.any(String),
 		receiptId: expect.any(String),
-		duplicate: false
+		duplicate: false,
+		trust: 'content'
 	});
 
 	// A redelivery is the same item; a wrong signature stores nothing.
-	expect(await (await hook(api, agentId, welcome, secret)).json()).toEqual({
+	expect(await (await hook(api, path, welcome, secret)).json()).toEqual({
 		...first,
 		duplicate: true
 	});
-	const forged = await hook(api, agentId, welcome.replace('welcome', 'goodbye'), 'not-the-secret');
-	expect(forged.status()).toBe(400);
+	const forged = await hook(
+		api,
+		path,
+		welcome.replace('welcome', 'goodbye'),
+		'whsec_bm90LXRoZS1zZWNyZXQ=',
+		'evt_2'
+	);
+	expect(forged.status()).toBe(401);
 	expect((await forged.json()).error.code).toBe('invalid_signature');
 
 	// Chat is an item too, and its contract is unchanged.
@@ -113,7 +146,7 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 	expect(inbox.items.map((item: WireEntry) => [item.channel, item.author, item.trust])).toEqual([
 		['chat', `agent:${agentId}`, 'self'],
 		['chat', message.author, 'instruction'],
-		['webhook', 'hook:zapier', 'instruction']
+		['webhook', author, 'content']
 	]);
 
 	const found = await (await api.get(`/api/agents/${agentId}/inbox?q=welcom`)).json();
@@ -122,7 +155,7 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 	expect(hits.length).toBeGreaterThan(0);
 	for (const part of hits) expect(part.text).toMatch(/^welcome$/i);
 	expect(
-		(await (await api.get(`/api/agents/${agentId}/inbox?author=hook:zapier`)).json()).items
+		(await (await api.get(`/api/agents/${agentId}/inbox?author=${author}`)).json()).items
 	).toHaveLength(1);
 	expect(
 		(await (await api.get(`/api/agents/${agentId}/inbox?channel=chat&limit=1`)).json()).next
@@ -133,7 +166,7 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 	expect(item.item).toMatchObject({ channel: 'webhook', body: expect.stringMatching(/welcome/) });
 	expect(item.edges).toEqual(
 		expect.arrayContaining([
-			expect.objectContaining({ kind: 'from', to: 'hook:zapier' }),
+			expect.objectContaining({ kind: 'from', to: author }),
 			expect.objectContaining({ kind: 'mentions', to: 'place:allotment-swap' })
 		])
 	);
@@ -147,7 +180,7 @@ test('the inbox API: a signed webhook and chat in one store, searched and graphe
 		expect.arrayContaining([
 			expect.objectContaining({
 				verb: 'post',
-				actor: 'hook:zapier',
+				actor: author,
 				target: `agent:${agentId}/inbox/${first.id}`
 			})
 		])
@@ -178,8 +211,11 @@ test('the inbox API refuses what it must, in the documented shape', async ({ pag
 		data: 'From: x@y.z\r\n\r\nhi'
 	});
 	expect(smuggled.status()).toBe(404);
-	// An unknown agent's webhook is not found.
-	expect((await hook(api, 'nobody-here', welcome, 'x')).status()).toBe(404);
+	// An unknown agent's webhook is not found, at the old URL and at an issued hook's.
+	expect((await hook(api, '/hooks/agents/nobody-here', welcome, 'whsec_eA==')).status()).toBe(404);
+	expect(
+		(await hook(api, '/hooks/agents/nobody-here/aaaaaaaaaaaaaaaa', welcome, 'whsec_eA==')).status()
+	).toBe(404);
 
 	// Another organisation sees the same 404 as for an agent that does not exist.
 	const stranger = await (await browser.newContext()).newPage();
@@ -187,29 +223,37 @@ test('the inbox API refuses what it must, in the documented shape', async ({ pag
 	for (const response of [
 		await stranger.request.get(base),
 		await stranger.request.get(`/api/agents/${agentId}/hook`),
-		await stranger.request.post(`/api/agents/${agentId}/hook`, { data: {} })
+		await stranger.request.get(`/api/agents/${agentId}/hooks`),
+		await stranger.request.post(`/api/agents/${agentId}/hooks`, { data: { givenTo: 'Mine' } })
 	]) {
 		expect(response.status()).toBe(404);
 	}
 });
 
-test('an owner makes a webhook secret, then finds and opens what arrived', async ({ page }) => {
+test('an owner gives out a webhook, then finds and opens what arrived', async ({ page }) => {
 	await signInFresh(page);
 	const agentId = await birth(page.request);
 
 	await page.goto(`/app/agents/${agentId}`);
 	await expect(page.getByText('Nothing has arrived yet.')).toBeVisible();
-	await expect(page.getByTestId('hook-url')).toContainText(`/hooks/agents/${agentId}`);
+	await expect(page.getByText('No webhooks given out yet.')).toBeVisible();
 	await page.evaluate(() => {
 		(window as unknown as { __alive?: boolean }).__alive = true;
 	});
 
-	await page.getByRole('button', { name: 'Make a secret' }).click();
+	await page.getByLabel('Give a webhook to').fill('Zapier');
+	await page.getByRole('button', { name: 'Give out a webhook' }).click();
 	const secret = (await page.getByTestId('hook-secret').textContent())?.trim() ?? '';
-	expect(secret).toMatch(/^[0-9a-f]{64}$/);
-	await expect(page.getByRole('button', { name: 'Rotate secret' })).toBeVisible();
+	expect(secret).toMatch(/^whsec_/);
+	const issued = page.getByTestId('hook');
+	await expect(issued).toHaveCount(1);
+	const hookId = (await issued.getAttribute('data-hook-id')) ?? '';
+	await expect(issued.getByTestId('hook-url')).toContainText(`/hooks/agents/${agentId}/${hookId}`);
+	await expect(issued.getByTestId('hook-trust')).toHaveText('content');
 
-	expect((await hook(page.request, agentId, welcome, secret)).status()).toBe(202);
+	expect(
+		(await hook(page.request, `/hooks/agents/${agentId}/${hookId}`, welcome, secret)).status()
+	).toBe(202);
 	await page.getByRole('button', { name: 'Refresh' }).click();
 	const entries = page.getByTestId('inbox-entry');
 	await expect(entries).toHaveCount(1);
@@ -225,7 +269,7 @@ test('an owner makes a webhook secret, then finds and opens what arrived', async
 	);
 	await expect(page.getByTestId('edge')).toContainText('place:allotment-swap');
 	await page.getByTestId('edge-from').click();
-	await expect(page.getByTestId('inbox-filter')).toContainText('hook:zapier');
+	await expect(page.getByTestId('inbox-filter')).toContainText(`hook:${hookId}`);
 	await expect(entries).toHaveCount(1);
 
 	expect(await page.evaluate(() => (window as unknown as { __alive?: boolean }).__alive)).toBe(

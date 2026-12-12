@@ -1,0 +1,228 @@
+# Agents — stage 8 end-to-end proof
+
+Files: new `tests/e2e/agent-live.e2e.ts`. `agent-chat.e2e.ts` and `agent-actions.e2e.ts` keep their
+journeys and read replies from the page as before. They must pass with the socket open and with it
+blocked. Stage 1–7 and stage 9 suites are otherwise unchanged. All run against `bun run preview:e2e`
+(`wrangler.local.jsonc`, `APP_ENV=test`, `DEV_OTP=111111`), where the turns Queue and its consumer
+run locally, an agent with no key gets the fake model, and `REHEARSAL_STREAM_MS=40` paces the fake
+model's words so tokens can be seen.
+
+## How WebSockets are tested in Playwright
+
+Playwright 1.60 gives three tools. Each journey below uses the one that fits:
+
+1. **Observe the page's own socket.** `page.on('websocket', ws => …)` fires when the page opens
+   `/live`. `ws.on('framereceived', ({ payload }) => …)` sees every frame, and `ws.on('close')`
+   sees the close. A helper collects frames, parsed as JSON, into an array per socket, and
+   `expect.poll(() => frames.filter(…))` waits for a frame without a fixed sleep. This proves what the
+   page actually receives and renders.
+2. **Open a socket by hand, in the page.** `page.evaluate` runs
+   `new WebSocket(location.origin.replace('http', 'ws') + '/api/agents/<id>/live?after=…')` in the
+   signed-in page, so the browser sends the session cookie exactly as the app does. It resolves with
+   the frames and the close event (`code`, `reason`). It is used for:
+   - close codes: `4401` from a signed-out context, `4403`, `4404`, and `4400` for a bad `after`;
+   - `receive_only`;
+   - the per-viewer and per-home limits;
+   - the `ping` and `pong`.
+
+   The browser API exposes the close code, which is why refusals are accepted and closed rather than
+   rejected with HTTP.
+
+3. **Stand in for the server.** `page.routeWebSocket('**/api/agents/*/live**', route => …)`:
+   - `route.connectToServer()` passes frames through, and lets the test close the page's side with a
+     chosen code (`route.close({ code: 1006 })` is not allowed by the API, so use `1012`, "service
+     restart", which the client treats like 1006);
+   - not connecting at all, then `route.close({ code: 1011 })`, makes the socket fail every time.
+
+   This simulates a deploy reset and a network that blocks sockets, so reconnect, catch-up, and the
+   polling fallback can be proved without restarting the server.
+
+Turns are asynchronous. Tests wait with `expect.poll` or `expect(locator).toHaveText`, never a fixed
+sleep. To prove that **nothing** arrived (no frame after removal, no `stream` call when unwatched),
+a test uses a fence: another socket, or another member's page, that does see a later frame, which
+orders the check after the event. Requests are counted with `page.on('request')`, filtered to
+`/api/agents/<id>/messages`.
+
+The fake model's answers are known: "What can you do?" gets the rehearsal text (plain, about twenty
+words), and "Create a forum called <X>" gets `{"say":"Creating the forum <X>.","actions":[…]}`.
+
+| Journey                             | Definition of done | Acceptance examples                                                                                            | States covered                       |
+| ----------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Open on the latest messages         | 2                  | One home call; Scroll back; No replay on open                                                                  | Long history, paging, end of history |
+| Live reply with tokens              | 1, 3               | Connected; Status pushed; Tokens; A plain-text answer                                                          | Streaming, settled                   |
+| Forum turn: words, not JSON         | 1                  | Only the reply's words                                                                                         | Streaming JSON, replacement          |
+| Approval pushed to two members      | 3                  | Watched by two; Approval pushed                                                                                | Two viewers, admin and member        |
+| Dropped socket, deploy-like close   | 3                  | Dropped and caught up; Backoff                                                                                 | Reconnect, catch-up                  |
+| Sockets blocked: polling fallback   | 3                  | Backoff; Never a full reload                                                                                   | Fallback                             |
+| Socket auth                         | 4                  | Signed out; Another organisation's agent; Not a member                                                         | Refusals                             |
+| Removed mid-connection              | 4                  | Removed mid-connection                                                                                         | Membership lost                      |
+| Cursors refuse                      | 5                  | Unreadable `after`; Another agent's cursor; A cursor from the future; The wrong kind; On the socket; No cursor | Errors                               |
+| The socket only listens, and limits | 6                  | The socket only listens; Too many                                                                              | Protocol                             |
+
+## Journey: open on the latest messages
+
+Sam births Scout. The test posts 120 chat messages through `POST /api/agents/<id>/messages` (each
+with its own `clientId`; the fake model answers each, so there are about 240 messages). Sam opens
+Scout's page. The chat shows the latest 50, oldest at the top, and the newest is the last reply. The
+request log shows no `GET /messages` without `after`. Sam presses "Load earlier messages" four
+times. Each press adds the 50 before, in order, with no duplicate ids. On the fifth press the button
+disappears. A unit test (`+page.server.ts` with a counting fake home) asserts that the page load
+makes one home call. E2E cannot count Durable Object calls.
+
+## Journey: live reply with tokens
+
+Sam opens Scout's page. The page's socket's first frame is `ready`. Sam sends "What can you do?".
+The frame log shows, in order:
+
+- `message` with his message `delivered`, then `thinking`;
+- two or more `token` frames for `causeId = <his message id>`, attempt 1, seq 0, 1, …;
+- `message` with his message `answered`;
+- `message` with the reply, `causeId` his message.
+
+While the tokens arrive, the page shows an agent bubble whose text grows and which is marked as being
+written (`aria-busy="true"`). After the reply frame there is exactly one agent bubble for that
+message, and its text equals the stored reply's body (checked against
+`GET /messages/latest`). Between sending and the reply, the request log shows no `GET /messages`.
+
+## Journey: forum turn, words not JSON
+
+Sam sends "Create a forum called <unique>". Every `token` frame's text, joined, equals "Creating the
+forum <unique>.", and none contains `{`, `"say"`, or `create_forum`. The settled reply "Created the
+forum <unique> (place:<id>)" replaces the preview. The place exists once (`GET /api/places/<id>`).
+
+## Journey: approval pushed to two members
+
+The admin invites Ana as a `user`. Both have Scout's page open, in two browser contexts. Ana sends
+"Create a public forum called <unique>". Both sockets receive the same `message` frames in the same
+order. Both receive an `approval` frame with status `pending`. Sam's page shows the card with Grant
+and Revoke, and Ana's without them. Sam grants. Both receive `approval` with status `granted`, then
+the follow-up reply as a `message` frame. Neither page reloads.
+
+## Journey: dropped socket, deploy-like close
+
+The test routes `/live` through `page.routeWebSocket` with `connectToServer()`. After `ready`, it
+closes the page's side with `1012`. Then it posts a chat message for Sam through the API, and the
+fake model answers it. The page must:
+
+- poll while disconnected;
+- reconnect with `after=<its last cursor>&resume=1012&gap=<ms>`;
+- receive `ready` and the missed `message` frames;
+- show the message and the reply once each.
+
+The `meter` log on preview shows a `live` point with `resumeCode: 1012`.
+
+## Journey: sockets blocked, polling fallback
+
+The test routes `/live` and closes every attempt with `1011` without connecting. Sam sends "What can
+you do?". The reply appears through polling (`GET /messages?after=` requests are seen at about 1 s
+while it is owed). Reconnect attempts are spaced further apart each time (at least 1 s, then 2 s,
+then 4 s). The document never reloads (`page.on('framenavigated')` sees only the first navigation).
+
+## Journey: socket auth
+
+- From a new browser context with no session, an in-page socket to Scout's `/live` closes `4401`
+  with a `closing` frame `unauthenticated`.
+- Bob, signed in to his own organisation, opens a socket to Scout. It closes `4404`.
+- An agent id that was never born closes `4404`. Rule 11: the home stores nothing, and its row
+  counts are checked in `agent-store.test.ts`, not here.
+
+## Journey: removed mid-connection
+
+Ana and Sam both have Scout's page open. The admin removes Ana through the organisation settings.
+Ana's socket closes `4403` (`not_a_member`). Her page says she is no longer a member, and the request
+log shows no further `/live` or `/messages` request from her page. Sam then sends a message (the
+fence). Sam's socket receives its frames, and Ana's socket, already closed, received nothing after
+the close. A second agent of the organisation, open in a third tab of Ana's, closes the same way.
+
+## Journey: cursors refuse
+
+Through `request` (API context, signed in as Sam):
+
+- `GET /messages?after=garbage` → `400 invalid_cursor`.
+- A cursor taken from Wren's `GET /messages` (a second agent of the same organisation), used on
+  Scout → `400`.
+- Scout's head cursor with its number raised by a thousand (re-encoded by the test) → `400`.
+- A history `older` cursor as `after` → `400`. A feed cursor as `before` → `400`.
+- `GET /messages` with no `after` → `200`, starting from the first message.
+- An in-page socket with `after=garbage` closes `4400` (`invalid_cursor`).
+
+## Journey: the socket only listens, and limits
+
+An in-page socket sends `ping` and receives `pong`. It then sends `hello` and is closed `4400`
+(`receive_only`). Sam opens six in-page sockets to Scout: the first closes `4002` (`replaced`) when
+the sixth opens. The 100-socket home limit is proved in `agent-store.test.ts` with a fake socket set,
+not in E2E.
+
+## Manual browser check
+
+On `bun run preview` with a fresh local database and `REHEARSAL_STREAM_MS=60` (slow enough to see),
+signed in as an admin, in a desktop and a 390 px wide window, light and dark:
+
+1. Birth Scout and send twenty messages. Reload the page once by hand to see the first read: the
+   latest messages at once, scrolled to the bottom, with no flash of the oldest. Load earlier messages
+   until the start. Scroll position stays where it was after each load.
+2. Open DevTools → Network → WS. One `/live` socket, with frames listed under Messages. The Fetch/XHR
+   filter shows no `/messages` polling while it is open.
+3. Send "What can you do?". Watch the reply stream in, then settle. The bubble does not jump or
+   flicker when the stored reply replaces the preview. The status line goes `delivered`, `thinking`,
+   `answered`.
+4. Send "Create a forum called Allotment Swap". The preview never shows JSON.
+5. With a screen reader (NVDA or VoiceOver), confirm that the streaming bubble is not announced
+   token by token, and that the settled reply is announced once (`aria-live="polite"` on the list,
+   `aria-busy="true"` on the bubble while it streams).
+6. In a second browser, sign in as a `user` member and open Scout. Ask for a public forum. The
+   approval card appears in both windows, with buttons only for the admin. Grant it from the admin
+   window by keyboard alone.
+7. Toggle DevTools "Offline" for ten seconds, then back. The page shows that it is reconnecting,
+   polls nothing while offline, reconnects, and catches up.
+8. Stop and restart `bun run preview` while the page is open (a stand-in for a reset by deploy). The
+   page backs off, falls back to polling when the server is back, reconnects, and misses nothing.
+9. Remove the member from the second browser's organisation. Their page says so within a second.
+10. Watch the console: no errors from the app, and no full-page reload at any step.
+11. Copy the `meter` lines for steps 3, 4, and 7 into the measurement table in
+    [`plan.md`](plan.md): `liveCalls`, `firstTokenMs`, the rows, and the `live` points.
+
+## Not covered by E2E
+
+- **Rows.** `rows-per-turn.test.ts` replays a plain and a forum turn with a fake socket open and with
+  none, and asserts 31 and 40 combined in both cases. It also asserts 0 rows for `latest`, `opening`,
+  the upgrade, `stream`, `publish`, and `dropViewer`.
+- **The executor's streaming rule.** `execute-operation.test.ts`:
+  - partials only for an operation with `streams`, and only with `onPartial`;
+  - the whole output validated after partials;
+  - a stream that disagrees with its output fails `provider-error`;
+  - a throw mid-stream maps to a failure.
+- **OpenRouter SSE.** The provider's tests replay a recorded stream (comments, deltas, a usage chunk,
+  `[DONE]`), a mid-stream `error` chunk, and an unstreamed JSON body (Guardrails on).
+- **Attempts.** `think` tests: a first model that streams then fails, and a second that answers. Every
+  delta is tagged with its attempt.
+- **`sayStream()`.** `say-stream.test.ts` covers:
+  - `say` first, last, or absent;
+  - escapes split across deltas, and unicode escapes;
+  - a nested `"say"` inside an action, which is never emitted;
+  - plain text;
+  - the length cap.
+- **The relay's bounds.** `live-relay.test.ts` with a fake clock covers:
+  - one call in flight;
+  - 250 ms pacing;
+  - the 16-call budget across attempts;
+  - stopping on `watching: 0` and on a throw;
+  - `close()` awaiting the last call;
+  - an unwatched turn (`live: false`) making no call.
+- **Publish after commit.** `agent-store.test.ts`:
+  - a rolled-back transaction publishes nothing;
+  - a retried `post` publishes nothing;
+  - `settle` publishes the root and then the reply;
+  - the queue empties with no sockets.
+- **The lease and `dropViewer`.** `agent-home` tests with a fake socket set and clock: a send past
+  `until` becomes `4001`; `dropViewer` closes only that viewer's sockets.
+- **Upgrade auth in the route.** Route tests:
+  - the member row is read even when the session's cookie cache carries a role;
+  - each refusal's close code;
+  - `426` for a plain GET;
+  - `503` when the home is unreachable.
+- **The membership hook.** `create-auth` and `composition/live.ts` tests: `afterRemoveMember` calls
+  `closeLiveViewer` once, with the organisation and user, and a failure there does not fail the
+  removal.
+- **A real deploy against open sockets.** It cannot be reproduced locally. The `live` stream's
+  `resumeCode` after the first production deploy is the measurement (plan, Needs Sam's OK item 5).

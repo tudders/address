@@ -122,6 +122,14 @@
 				data-testid="chat-message"
 				data-author={mine ? 'owner' : 'agent'}
 			>
+				{#if message.answering}
+					<!-- A reply to owner mail or a webhook (stage 7): where its instruction came from. -->
+					<span class="text-xs text-muted-foreground" data-testid="chat-answering"
+						>{message.answering.channel === 'email'
+							? `Answering your email “${message.answering.label}”`
+							: `Answering webhook ${message.answering.label}`}</span
+					>
+				{/if}
 				<p
 					class="max-w-[85%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap {mine
 						? 'bg-primary text-primary-foreground'

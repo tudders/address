@@ -15,7 +15,8 @@
 		Brain,
 		Inbox,
 		MessagesSquare,
-		Receipt as ReceiptIcon
+		Receipt as ReceiptIcon,
+		Webhook
 	} from '@lucide/svelte';
 	import type { AgentProfile } from '../domain/agent';
 	import type { ApprovalView } from '../domain/approval';
@@ -26,6 +27,7 @@
 	import AgentAddresses from './agent-addresses.svelte';
 	import AgentApprovals from './agent-approvals.svelte';
 	import AgentChat from './agent-chat.svelte';
+	import AgentHooks, { type HookEntry } from './agent-hooks.svelte';
 	import AgentInbox from './agent-inbox.svelte';
 
 	let {
@@ -33,8 +35,7 @@
 		profile,
 		messages,
 		inbox,
-		hook,
-		hookUrl,
+		hooks,
 		emailDomain,
 		addresses,
 		trail,
@@ -48,9 +49,8 @@
 		messages: Promise<Page<Message>>;
 		/** The newest page of the inbox. The inbox section searches and pages from there on its own. */
 		inbox: Promise<Page<InboxEntry>>;
-		/** Whether the agent has a webhook secret, and since when. Never the secret. */
-		hook: Promise<{ createdAt: Date } | null>;
-		hookUrl: string;
+		/** The newest page of the webhooks the agent has issued (stage 7). Never a secret. */
+		hooks: Promise<readonly HookEntry[]>;
 		/** The agent mail domain, or null when agent email is off. */
 		emailDomain: string | null;
 		/** The newest page of the mail addresses the agent has issued. */
@@ -59,7 +59,7 @@
 		/** Actions waiting for an admin (stage 6). Every member sees them; only an admin decides. */
 		approvals: Promise<readonly ApprovalView[]>;
 		/**
-		 * Whether this member may manage the agent's addresses and webhook (an admin, stage 5), and
+		 * Whether this member may manage the agent's addresses and webhooks (an admin, stages 5 and 7), and
 		 * grant or revoke its waiting actions (stage 6).
 		 */
 		canManage?: boolean;
@@ -169,22 +169,35 @@
 		</h2>
 		<Card>
 			<CardContent>
-				{#await Promise.all([hook, addresses])}
+				{#await addresses}
 					<div
 						class="h-16 animate-pulse rounded-lg bg-muted/40"
 						aria-label="Loading addresses"
 					></div>
-				{:then [current, issued]}
-					<AgentAddresses
-						agentId={agent.agentId}
-						{hookUrl}
-						{emailDomain}
-						addresses={issued}
-						hook={current}
-						{canManage}
-					/>
+				{:then issued}
+					<AgentAddresses {emailDomain} addresses={issued} {canManage} />
 				{:catch}
 					<p role="alert" class="text-sm text-destructive">The addresses could not be read.</p>
+				{/await}
+			</CardContent>
+		</Card>
+	</section>
+
+	<section aria-labelledby="hooks-heading" class="space-y-3">
+		<h2 id="hooks-heading" class="flex items-center gap-2 text-lg font-semibold">
+			<Webhook class="size-5" aria-hidden="true" /> Webhooks
+		</h2>
+		<Card>
+			<CardContent>
+				{#await hooks}
+					<div
+						class="h-16 animate-pulse rounded-lg bg-muted/40"
+						aria-label="Loading webhooks"
+					></div>
+				{:then issued}
+					<AgentHooks agentId={agent.agentId} hooks={issued} {canManage} />
+				{:catch}
+					<p role="alert" class="text-sm text-destructive">The webhooks could not be read.</p>
 				{/await}
 			</CardContent>
 		</Card>

@@ -5,7 +5,8 @@ import {
 	AgentNotFoundError,
 	ApprovalConflictError,
 	ApprovalNotFoundError,
-	ClientIdConflictError
+	ClientIdConflictError,
+	HookNotFoundError
 } from '../../domain/errors';
 import type { AgentHomes, HomeKey } from '../../ports/agent-homes';
 import type { TurnHomes } from '../../ports/turn-homes';
@@ -91,23 +92,29 @@ export function createAgentHomes(
 		},
 		inbox: (key, query) => owned(key, async (stub) => await stub.inbox(key.organizationId, query)),
 		item: (key, itemId) => owned(key, async (stub) => await stub.item(key.organizationId, itemId)),
-		hookSecret: (key) => owned(key, async (stub) => await stub.hookSecret(key.organizationId)),
-		async signingSecret(agentId) {
-			const secret = await home(agentId).signingSecret();
-			if (secret === 'not_found') throw new AgentNotFoundError();
-			return secret;
+		receiveHook: async (agentId, input) => await home(agentId).receiveHook(input),
+		issueHook: (key, issue) =>
+			owned(key, async (stub) => await stub.issueHook(key.organizationId, issue)),
+		hooks: (key, cursor, limit) =>
+			owned(key, async (stub) => await stub.hooks(key.organizationId, cursor, limit)),
+		async revokeHook(key, hookId, change) {
+			const revoked = await owned(
+				key,
+				async (stub) => await stub.revokeHook(key.organizationId, hookId, change)
+			);
+			if (!revoked) throw new HookNotFoundError();
+			return revoked;
 		},
-		rotateHookSecret: (key, change) =>
-			owned(key, async (stub) => await stub.rotateHookSecret(key.organizationId, change)),
+		legacyHook: (key) => owned(key, async (stub) => await stub.legacyHook(key.organizationId)),
 		issueAddress: (key, issue) =>
 			owned(key, async (stub) => await stub.issueAddress(key.organizationId, issue)),
 		addresses: (key, cursor, limit) =>
 			owned(key, async (stub) => await stub.addresses(key.organizationId, cursor, limit)),
-		async admission(agentId, addressId, seen) {
+		async admit(agentId, addressId, seen) {
 			const stub = home(agentId);
-			let admitted = await stub.admission(addressId, seen);
+			let admitted = await stub.admit(addressId, seen);
 			if (admitted === 'unowned' && (await adopt(agentId, stub))) {
-				admitted = await stub.admission(addressId, seen);
+				admitted = await stub.admit(addressId, seen);
 			}
 			return admitted === 'unowned' ? null : admitted;
 		},

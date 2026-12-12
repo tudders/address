@@ -42,9 +42,11 @@ does not exist.
 content hash), with its receipt, edges, and entities, in one transaction and with no model call.
 Meaning is worked out later through the interpret seam (`ports/interpreter.ts`).
 
-**Only the owner instructs.** The owner's session, the owner's verified address on authenticated
-mail, and the agent's own webhook secret. Everything else is content. See
-`features/agents/stage3/docs/plan.md`.
+**Only the owner instructs.** The owner's session, a member's verified address on mail Cloudflare
+vouched for, and a hook an admin issued with `instruction` trust (within its scope and daily cap).
+Everything else is content. Owner mail and an `instruction` hook's deliveries start the same turn as
+chat; the reply goes to chat. See `features/agents/stage3/docs/plan.md` and
+`features/agents/stage7/docs/plan.md`.
 
 ## Runtime
 

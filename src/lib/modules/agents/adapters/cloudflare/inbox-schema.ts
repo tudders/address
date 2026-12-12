@@ -11,7 +11,7 @@ import {
 	type SnippetPart,
 	type Trust
 } from '../../domain/item';
-import type { Message, MessageStatus } from '../../domain/message';
+import type { Message, MessageAnswering, MessageStatus } from '../../domain/message';
 
 // The inbox's tables inside one agent's home, and how their rows become domain values. Migration 4
 // in `agent-store.ts` creates them; this file is their one description.
@@ -275,7 +275,10 @@ export function toEntry(row: EntryRow, agentId: AgentId): InboxEntry {
 	};
 }
 
-/** A chat item, as the chat contract has always shown it (docs/neon/expo-client.md, "Chat"). */
+/**
+ * A chat item, as the chat contract has always shown it (docs/neon/expo-client.md, "Chat"), with
+ * `answering` on a reply to a mail or a webhook (stage 7).
+ */
 export function toMessage(row: ItemRow, agentId: AgentId): Message {
 	return {
 		id: row.id,
@@ -287,6 +290,7 @@ export function toMessage(row: ItemRow, agentId: AgentId): Message {
 		status: (row.status ?? 'delivered') as MessageStatus,
 		reason: row.reason,
 		clientId: row.external_id,
+		answering: json<{ answering?: MessageAnswering }>(row.meta, {}).answering ?? null,
 		cursor: encodeSeq(row.seq ?? 0)
 	};
 }

@@ -67,6 +67,8 @@ test('the chat API: send, retry, and catch up on the reply by polling', async ({
 		status: 'delivered',
 		reason: null,
 		clientId,
+		// Stage 7: where a reply's instruction came from when it was not chat; null for chat.
+		answering: null,
 		cursor: expect.any(String)
 	});
 	expect(receipt).toMatchObject({

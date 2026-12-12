@@ -6,4 +6,9 @@
 export interface Memberships {
 	/** The member's role in the organisation, or null when they are not a member. */
 	roleOf(organizationId: string, userId: string): Promise<string | null>;
+	/**
+	 * Whether this address is a member's verified email now (agents stage 7), for an action owner
+	 * mail asked for. From the database's primary.
+	 */
+	isMemberAddress(organizationId: string, email: string): Promise<boolean>;
 }

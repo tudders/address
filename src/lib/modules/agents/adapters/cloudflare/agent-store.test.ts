@@ -271,6 +271,7 @@ describe('a conversation', () => {
 			status: 'delivered',
 			reason: null,
 			clientId: 'c-1',
+			answering: null,
 			cursor: expect.any(String)
 		});
 		expect(sent.receipt).toMatchObject({

@@ -41,11 +41,22 @@ export interface Message {
 	/** The sender's own id for it, used to recognise a retry. Null for an agent's reply. */
 	readonly clientId: string | null;
 	/**
+	 * On the agent's reply to a mail or a webhook (agents stage 7): where the instruction came from.
+	 * `label` is the mail's subject (or "(no subject)"), or the hook's `givenTo`. Null otherwise.
+	 */
+	readonly answering: MessageAnswering | null;
+	/**
 	 * Where the message's latest change sits in the home's change feed. Opaque. Passing it back as
 	 * `after` returns only what was stored or changed since, including this message's own later
 	 * status changes.
 	 */
 	readonly cursor: string;
+}
+
+/** Where a reply's instruction came from, when it was not chat. */
+export interface MessageAnswering {
+	readonly channel: 'email' | 'webhook';
+	readonly label: string;
 }
 
 export interface MessageDraft {

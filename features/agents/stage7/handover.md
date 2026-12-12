@@ -128,6 +128,11 @@ stage 7 builds on; read [`stage9/docs/`](../stage9/docs/plan.md) for the detail.
   must not push a mail- or webhook-started turn past it: check `rows-per-turn.test.ts` and add a
   mail-turn case there. The cursor's `rowsWritten` counts index entries, so every new index costs a
   row per write.
+- **The authserv-id: resolved (2026-12-12).** The coordinator read the one production email stored
+  so far (read-only). Cloudflare's `Authentication-Results` names `mx.cloudflare.net`, which matches
+  `cloudflareAuthServId` in `domain/email.ts`, so production owner mail can be vouched for. The same
+  message also carries a sender-side `Authentication-Results` from `mx.microsoft.com`; the code
+  reads only the topmost header and only when Cloudflare wrote it, so that one is correctly ignored.
 - **Approvals are not polled on the page.** The list is read when the agent page loads; a new
   approval appears only after the next navigation. Chat does poll. Stage 8 pushes both live.
 - **The wire carries reason codes.** A revoked action's `reason` on the approvals API is

@@ -26,8 +26,14 @@ function fakeHome(state: { owner: HomeOwner | 'unowned' | null }) {
 				if (state.owner === 'unowned') state.owner = owner;
 				return null;
 			},
-			async signingSecret() {
-				return state.owner === null ? ('not_found' as const) : null;
+			async receiveHook() {
+				return { ok: false, reason: 'hook_not_found' } as const;
+			},
+			async admit() {
+				calls.push('admit');
+				if (state.owner === null) return null;
+				if (state.owner === 'unowned') return 'unowned' as const;
+				return { ok: false, reason: 'revoked' } as const;
 			}
 		}
 	};
@@ -78,9 +84,35 @@ describe('agent homes adapter', () => {
 		await expect(homes({ owner: null }, null).adapter.profile(key)).rejects.toBeInstanceOf(
 			AgentNotFoundError
 		);
-		await expect(
-			homes({ owner: null }, null).adapter.signingSecret('agent-1')
-		).rejects.toBeInstanceOf(AgentNotFoundError);
+	});
+
+	it('answers a delivery to an unborn agent with hook_not_found, never a throw', async () => {
+		const delivery = { scheme: 'legacy' as const, signature: 'aa', body: '{}' };
+		expect(
+			await homes({ owner: null }, null).adapter.receiveHook('agent-1', {
+				hookId: null,
+				delivery,
+				at: new Date(0)
+			})
+		).toEqual({ ok: false, reason: 'hook_not_found' });
+	});
+
+	it('adopts a pre-stage-4 home before admitting mail, and answers null for an unborn one', async () => {
+		const seen = {
+			author: 'person:a@example.com',
+			externalId: '<m@example.com>',
+			sender: 'a@example.com',
+			authenticated: true,
+			at: new Date(0)
+		};
+		const state = { owner: 'unowned' as HomeOwner | 'unowned' | null };
+		const { adapter, calls } = homes(state, listing);
+		expect(await adapter.admit('agent-1', 'addr-1', seen)).toEqual({
+			ok: false,
+			reason: 'revoked'
+		});
+		expect(calls).toEqual(['admit', 'adopt:org-a', 'admit']);
+		expect(await homes({ owner: null }, null).adapter.admit('agent-1', 'addr-1', seen)).toBeNull();
 	});
 
 	it('adopts a pre-stage-4 home from its listing once, then answers', async () => {

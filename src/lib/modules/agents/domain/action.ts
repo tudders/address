@@ -66,7 +66,9 @@ export const actionReasons = [
 	'initiator_left',
 	'approver_lost',
 	'conflict',
-	'no_place'
+	'no_place',
+	'outside_scope',
+	'hook_revoked'
 ] as const;
 export type ActionReason = (typeof actionReasons)[number];
 
@@ -74,8 +76,11 @@ export interface Action {
 	readonly id: string;
 	/** The instruction being answered. */
 	readonly messageId: string;
-	/** The member whose message caused it. */
-	readonly initiator: `user:${string}`;
+	/**
+	 * Who asked: the root's author. A member (`user:`), a member's address (`person:`, owner mail),
+	 * or a hook (`hook:`, stage 7). Never changed.
+	 */
+	readonly initiator: `user:${string}` | `person:${string}` | `hook:${string}`;
 	readonly tool: RecordedTool;
 	/**
 	 * Where it acts. Allocated by the home for `create_forum`, so every attempt names one place. Null
@@ -222,6 +227,10 @@ export function actionReasonText(reason: ActionReason, name: string): string {
 			return 'This action was already done with different details.';
 		case 'no_place':
 			return 'There is no place with that name here.';
+		case 'outside_scope':
+			return 'That is outside what this webhook may ask for.';
+		case 'hook_revoked':
+			return 'The webhook that asked for this was revoked.';
 	}
 }
 

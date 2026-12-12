@@ -316,13 +316,18 @@ test("an agent's home refuses another organisation and a never-born id, with no 
 		['hook', api.get(`/api/agents/${id}/hook`)],
 		['send', api.post(`/api/agents/${id}/messages`, { data: { body: 'hi', clientId: 'c-1' } })],
 		['amend', api.patch(`/api/agents/${id}`, { data: { name: 'Mine now' } })],
-		['rotate', api.post(`/api/agents/${id}/hook`, { data: {} })],
+		['hooks', api.get(`/api/agents/${id}/hooks`)],
+		['issue hook', api.post(`/api/agents/${id}/hooks`, { data: { givenTo: 'x' } })],
 		['issue', api.post(`/api/agents/${id}/addresses`, { data: { givenTo: 'x' } })]
 	] as const) {
 		const response = await pending;
 		expect(response.status(), label).toBe(404);
 		expect((await response.json()).error.code, label).toBe('not_found');
 	}
+	// Rotation is retired for everyone (stage 7): the same 410 whoever asks, naming no agent.
+	const rotate = await api.post(`/api/agents/${id}/hook`, { data: {} });
+	expect(rotate.status()).toBe(410);
+	expect((await rotate.json()).error.code).toBe('gone');
 
 	// The owner still sees their agent, untouched by any of that.
 	const profile = await (await page.request.get(`/api/agents/${id}`)).json();
@@ -331,7 +336,14 @@ test("an agent's home refuses another organisation and a never-born id, with no 
 	for (const [label, pending] of [
 		['profile', page.request.get(`/api/agents/${unborn}`)],
 		['messages', page.request.get(`/api/agents/${unborn}/messages`)],
-		['webhook', page.request.post(`/hooks/agents/${unborn}`, { data: '{}' })]
+		// Signed, so the edge passes it on (stage 7 refuses an unsigned request 400 before any home).
+		[
+			'webhook',
+			page.request.post(`/hooks/agents/${unborn}`, {
+				headers: { 'x-webhook-signature': '00' },
+				data: '{}'
+			})
+		]
 	] as const) {
 		expect((await pending).status(), label).toBe(404);
 	}
@@ -409,7 +421,7 @@ test('a member who is not an admin can talk to an agent but not change it', asyn
 		['birth', as.post('/api/agents', { data: { name: 'Mine', purpose: 'P' } })],
 		['amend', as.patch(`/api/agents/${id}`, { data: { name: 'Renamed' } })],
 		['hook', as.get(`/api/agents/${id}/hook`)],
-		['rotate', as.post(`/api/agents/${id}/hook`, { data: {} })],
+		['issue hook', as.post(`/api/agents/${id}/hooks`, { data: { givenTo: 'x' } })],
 		['issue', as.post(`/api/agents/${id}/addresses`, { data: { givenTo: 'x' } })],
 		['revoke', as.delete(`/api/agents/${id}/addresses/${ownerAddress}`)]
 	] as const) {
@@ -420,6 +432,9 @@ test('a member who is not an admin can talk to an agent but not change it', asyn
 			message: 'Only an organisation admin can do that.'
 		});
 	}
+
+	// Rotation is retired (stage 7): 410 for her as for an admin.
+	expect((await as.post(`/api/agents/${id}/hook`, { data: {} })).status()).toBe(410);
 
 	// Her pages offer none of it.
 	await member.goto(`/app/agents/${id}`);

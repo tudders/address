@@ -1,18 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-	AgentNotFoundError,
-	HookNotConfiguredError,
-	InvalidArrivalError,
-	InvalidSignatureError
-} from '../domain/errors';
+import { AgentNotFoundError } from '../domain/errors';
+import type { Trust } from '../domain/item';
+import { admits, type IssuedAddress, type MailRefusal } from '../domain/mail-address';
 import { chainReceipt } from '../domain/receipt';
-import type { IssuedAddress } from '../domain/mail-address';
-import type { AgentHomes, Arrived, HomeArrival, HookSecret } from '../ports/agent-homes';
+import type { AgentHomes, Arrived, HomeArrival, MailSeen } from '../ports/agent-homes';
 import type { ArrivalDependencies } from './dependencies';
 import { directoryNotRead, inboxNotUsed, testIds } from './not-used.testing';
 import { receiveEmail } from './receive-email';
-import { receiveHook } from './receive-hook';
 import { receiveTranscript } from './receive-transcript';
 
 const at = new Date('2026-12-09T10:00:00Z');
@@ -36,14 +31,21 @@ function issued(overrides: Partial<IssuedAddress> = {}): IssuedAddress {
 
 function world(
 	options: {
-		secret?: HookSecret | null;
 		emailDomain?: string | null;
 		address?: Partial<IssuedAddress>;
 		/** What the home already stored from this author under this id, for a redelivery. */
 		earlier?: (author: string, externalId: string) => Omit<Arrived, 'duplicate'> | null;
+		/** Whether `admit` wrote this address's `via` edge for a known message just now. */
+		newPath?: boolean;
+		/** The address changed between `admit` and `arrive`: `arrive`'s re-check refuses. */
+		recheck?: MailRefusal;
+		/** Another copy was stored between `admit` and `arrive`, with this trust. */
+		raced?: Trust;
 	} = {}
 ) {
 	const arrivals: { agentId: string; arrival: HomeArrival }[] = [];
+	/** What `admit` was asked, in order. */
+	const admitted: MailSeen[] = [];
 	const stored: { agentId: string; type: string; size: number }[] = [];
 	/** Each organisation the owners' addresses were asked for. */
 	const ownerLookups: string[] = [];
@@ -67,25 +69,25 @@ function world(
 		post: async () => {
 			throw new Error('Not used.');
 		},
-		async signingSecret(agentId) {
-			born(agentId);
-			return options.secret === undefined
-				? { secret: 'top-secret', createdAt: at }
-				: options.secret;
+		// As the home does since stage 7: `admits` is decided in the home, in the same call.
+		async admit(agentId, addressId, seen) {
+			admitted.push(seen);
+			if (agentId !== scout.agentId || addressId !== 'addr-1') return null;
+			const address = issued(options.address);
+			const decision = admits(address, seen.sender, seen.at, seen.authenticated);
+			if (!decision.ok) return decision;
+			const earlier = options.earlier?.(seen.author, seen.externalId) ?? null;
+			return {
+				ok: true,
+				address,
+				organizationId: scout.organizationId,
+				earlier: earlier ? { ...earlier, duplicate: true } : null,
+				newPath: earlier !== null && (options.newPath ?? false)
+			};
 		},
-		admission: async (agentId, addressId, seen) =>
-			agentId === scout.agentId && addressId === 'addr-1'
-				? {
-						address: issued(options.address),
-						organizationId: scout.organizationId,
-						earlier:
-							seen && options.earlier?.(seen.author, seen.externalId)
-								? { ...options.earlier(seen.author, seen.externalId)!, duplicate: true }
-								: null
-					}
-				: null,
 		async arrive(agentId, arrival) {
 			born(agentId);
+			if (options.recheck && arrival.via) return { refused: options.recheck };
 			arrivals.push({ agentId, arrival });
 			const receipt = chainReceipt(
 				{
@@ -101,6 +103,7 @@ function world(
 			return {
 				item: {
 					...arrival.draft,
+					...(options.raced ? { trust: options.raced } : {}),
 					id: 'i1',
 					agent: scout.address,
 					receivedAt: arrival.at,
@@ -110,7 +113,7 @@ function world(
 					receiptId: receipt.id
 				},
 				receipt,
-				duplicate: false
+				duplicate: options.raced !== undefined
 			};
 		}
 	};
@@ -131,9 +134,6 @@ function world(
 				return `agents/${agentId}/files/${stored.length}`;
 			}
 		},
-		hookVerifier: {
-			verify: async (secret, payload, signature) => signature === `${secret}:${payload.length}`
-		},
 		owners: {
 			async isOwnerAddress(organizationId, email) {
 				ownerLookups.push(organizationId);
@@ -142,7 +142,7 @@ function world(
 		},
 		emailDomain: options.emailDomain === undefined ? 'agents.test' : options.emailDomain
 	};
-	return { deps, arrivals, stored, ownerLookups };
+	return { deps, arrivals, stored, ownerLookups, admitted };
 }
 
 function raw(lines: string[]): Uint8Array {
@@ -220,9 +220,10 @@ describe('receiving an email', () => {
 			}),
 			labels: { 'person:carol@example.org': 'Carol' }
 		});
-		// The agent's own address is not an edge: everything in its home was sent to it.
+		// The agent's own address is not an edge: everything in its home was sent to it. The path it
+		// came by is `via`, for the home to write with the item.
+		expect(arrivals[0].arrival.via).toMatchObject({ addressId: 'addr-1' });
 		expect(draft.edges).toEqual([
-			{ kind: 'via', to: 'agent:agent-1/address/addr-1' },
 			{ kind: 'reply-to', to: 'email:m1@example.com' },
 			{ kind: 'sent-to', to: 'person:carol@example.org' },
 			{ kind: 'mentions', to: 'agent:01m9dg51rbfpnpkgmptc3wxkxv' }
@@ -383,64 +384,128 @@ describe('receiving an email', () => {
 	});
 });
 
-describe("receiving a webhook on the agent's own endpoint", () => {
-	const payload = JSON.stringify({
-		id: 'evt_1',
-		type: 'instruction',
-		source: 'zapier',
-		text: 'Post a welcome message in place:allotment-swap'
+describe('receiving an email through more than one path (stage 7)', () => {
+	const toScout = (from: string, authenticated: boolean) => ({
+		to: 'scout@agents.test',
+		from,
+		raw: mail(from, authenticated)
 	});
-	const signed = `top-secret:${payload.length}`;
 
-	it('stores a correctly signed delivery as an instruction by hook:<source>', async () => {
-		const { deps, arrivals } = world();
+	/** The message as its first arrival stored it, with the trust that arrival fixed. */
+	function storedAs(trust: Trust) {
+		return (author: string, externalId: string) =>
+			author === 'person:owner@example.com' && externalId === 'm2@example.com'
+				? {
+						item: {
+							id: 'i1',
+							agent: scout.address,
+							channel: 'email' as const,
+							locale: 'email:m1@example.com',
+							author,
+							authorLabel: null,
+							trust,
+							subject: 'Allotment forum',
+							body: '…',
+							contentHash: 'sha256:0',
+							externalId,
+							attachments: [],
+							meta: {},
+							receivedAt: at,
+							causeId: null,
+							status: null,
+							reason: null,
+							receiptId: 'r1'
+						},
+						receipt: chainReceipt(
+							{
+								actor: author,
+								verb: 'post',
+								target: 'agent:scout/inbox/i1',
+								targetVersion: 1,
+								result: 'ok',
+								contentHash: 'sha256:0'
+							},
+							{ id: 'r1', occurredAt: at, cause: null }
+						)
+					}
+				: null;
+	}
 
-		const result = await receiveHook(deps, { agentId: 'agent-1', payload, signature: signed });
-
-		expect(result.ok).toBe(true);
-		expect(arrivals[0].arrival.draft).toMatchObject({
-			channel: 'webhook',
-			locale: 'hook:zapier',
-			author: 'hook:zapier',
-			trust: 'instruction',
-			body: 'Post a welcome message in place:allotment-swap',
-			externalId: 'evt_1',
-			meta: { type: 'instruction' },
-			edges: [{ kind: 'mentions', to: 'place:allotment-swap' }]
+	it('tells the home who sent it and how, so admission is decided there, before any body is read', async () => {
+		const { deps, admitted, arrivals } = world();
+		await receiveEmail(deps, toScout('owner@example.com', true));
+		expect(admitted).toEqual([
+			{
+				author: 'person:owner@example.com',
+				externalId: 'm2@example.com',
+				sender: 'owner@example.com',
+				authenticated: true,
+				at
+			}
+		]);
+		// And again inside `arrive`, which re-checks the address in the transaction that stores it.
+		expect(arrivals[0].arrival.via).toEqual({
+			addressId: 'addr-1',
+			sender: 'owner@example.com',
+			authenticated: true
 		});
 	});
 
-	it('refuses, and stores nothing, for a wrong or missing signature', async () => {
-		const { deps, arrivals } = world();
-		for (const signature of ['wrong', null]) {
-			const result = await receiveHook(deps, { agentId: 'agent-1', payload, signature });
-			expect(result.ok === false && result.error).toBeInstanceOf(InvalidSignatureError);
-		}
+	it('keeps a second path as a path and nothing else: no body read, no file stored', async () => {
+		const { deps, arrivals, stored } = world({ earlier: storedAs('instruction'), newPath: true });
+		const result = await receiveEmail(deps, toScout('owner@example.com', true));
+		expect(result).toMatchObject({
+			ok: true,
+			value: { duplicate: true, secondPath: true, trustNotUpgraded: false, agentId: 'agent-1' }
+		});
+		expect(arrivals).toEqual([]);
+		expect(stored).toEqual([]);
+	});
+
+	it('says trust was not upgraded when a vouched-for copy finds the item stored as content', async () => {
+		const { deps, ownerLookups } = world({ earlier: storedAs('content'), newPath: true });
+		const result = await receiveEmail(deps, toScout('owner@example.com', true));
+		expect(result).toMatchObject({
+			ok: true,
+			value: { duplicate: true, secondPath: true, trustNotUpgraded: true }
+		});
+		expect(result.ok && result.value.item.trust).toBe('content');
+		expect(ownerLookups).toEqual(['org-a']);
+	});
+
+	it("never asks about owners for a second copy that could not instruct, or isn't new", async () => {
+		const unvouched = world({ earlier: storedAs('content'), newPath: true });
+		const result = await receiveEmail(unvouched.deps, toScout('owner@example.com', false));
+		expect(result).toMatchObject({ ok: true, value: { trustNotUpgraded: false } });
+		expect(unvouched.ownerLookups).toEqual([]);
+
+		const samePath = world({ earlier: storedAs('content'), newPath: false });
+		expect(await receiveEmail(samePath.deps, toScout('owner@example.com', true))).toMatchObject({
+			ok: true,
+			value: { secondPath: false, trustNotUpgraded: false }
+		});
+		expect(samePath.ownerLookups).toEqual([]);
+	});
+
+	it('bounces mail whose address was revoked between admit and arrive, storing no item', async () => {
+		const { deps, arrivals } = world({ recheck: 'revoked' });
+		expect(await receiveEmail(deps, toScout('owner@example.com', true))).toEqual({
+			ok: false,
+			reason: 'revoked',
+			message: 'This address is no longer in use.',
+			agentId: 'agent-1',
+			rechecked: true
+		});
 		expect(arrivals).toEqual([]);
 	});
 
-	it('refuses an agent with no secret yet, an unknown agent, and an oversized payload', async () => {
-		const unset = world({ secret: null });
-		const notConfigured = await receiveHook(unset.deps, {
-			agentId: 'agent-1',
-			payload,
-			signature: signed
+	it('reports a copy that raced past admit as a second path, keeping the first trust', async () => {
+		const { deps } = world({ raced: 'content' });
+		const result = await receiveEmail(deps, toScout('owner@example.com', true));
+		expect(result).toMatchObject({
+			ok: true,
+			value: { duplicate: true, secondPath: true, trustNotUpgraded: true }
 		});
-		expect(notConfigured.ok === false && notConfigured.error).toBeInstanceOf(
-			HookNotConfiguredError
-		);
-
-		const { deps } = world();
-		const unknown = await receiveHook(deps, { agentId: 'nobody', payload, signature: signed });
-		expect(unknown.ok === false && unknown.error).toBeInstanceOf(AgentNotFoundError);
-
-		const huge = await receiveHook(deps, {
-			agentId: 'agent-1',
-			payload: 'x'.repeat(64 * 1024 + 1),
-			signature: signed
-		});
-		expect(huge.ok === false && huge.error).toBeInstanceOf(InvalidArrivalError);
-		expect(huge.ok === false && huge.error.code).toBe('payload_too_large');
 	});
 });
 

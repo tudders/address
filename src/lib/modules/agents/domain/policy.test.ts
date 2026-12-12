@@ -11,9 +11,11 @@ const forum: GateInput = {
 	visibility: 'organisation',
 	tainted: false,
 	placeFound: true,
-	knownDestination: false
+	knownDestination: false,
+	scope: null,
+	place: null
 };
-const post: GateInput = { ...forum, tool: 'post', visibility: null };
+const post: GateInput = { ...forum, tool: 'post', visibility: null, place: 'place:p1' };
 
 describe('the gate for a proposed action', () => {
 	it.each([
@@ -63,6 +65,46 @@ describe('the gate for a proposed action', () => {
 			'a post to no place in the organisation',
 			{ ...post, placeFound: false },
 			{ decision: 'refused', reason: 'no_place' }
+		],
+		[
+			"a hook's post to a place its scope names, known",
+			{
+				...post,
+				tainted: true,
+				knownDestination: true,
+				scope: { tools: ['post'], places: ['p1'] }
+			},
+			{ decision: 'run' }
+		],
+		[
+			"a hook's post to a place its scope names, never acted on",
+			{ ...post, tainted: true, scope: { tools: ['post'], places: ['place:p1'] } },
+			{ decision: 'approval', reason: 'new_destination' }
+		],
+		[
+			"a hook's post to a place its scope does not name",
+			{ ...post, tainted: true, scope: { tools: ['post'], places: ['place:p2'] } },
+			{ decision: 'refused', reason: 'outside_scope' }
+		],
+		[
+			'a forum from a hook that may only post',
+			{ ...forum, tainted: true, scope: { tools: ['post'], places: ['place:p1'] } },
+			{ decision: 'refused', reason: 'outside_scope' }
+		],
+		[
+			'a forum from a hook that may create one still waits',
+			{ ...forum, tainted: true, scope: { tools: ['create_forum'], places: [] } },
+			{ decision: 'approval', reason: 'new_destination' }
+		],
+		[
+			'a public forum from a hook that may create one',
+			{
+				...forum,
+				visibility: 'public',
+				tainted: true,
+				scope: { tools: ['create_forum'], places: [] }
+			},
+			{ decision: 'approval', reason: 'public' }
 		]
 	] as const)('%s', (_, input, gate) => {
 		expect(gateFor(input as GateInput)).toEqual(gate);
@@ -82,6 +124,9 @@ describe('the gate for a proposed action', () => {
 		);
 		expect(gateResultOf({ decision: 'refused', reason: 'too_many' })).toBe(
 			'blocked_tainted_policy'
+		);
+		expect(gateResultOf({ decision: 'refused', reason: 'outside_scope' })).toBe(
+			'blocked_outside_scope'
 		);
 	});
 });

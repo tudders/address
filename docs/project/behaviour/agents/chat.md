@@ -20,6 +20,11 @@ model as its own earlier words, never wrapped as untrusted content and never the
 A reply written by a turn that read someone else's words is marked tainted, and so is any later turn
 that reads it. A turn may propose one action (see `actions.md`).
 
+Owner mail and an `instruction` hook's deliveries start the same turn (stage 7). The agent replies in
+chat, never by email, and the reply says where the instruction came from: "Answering your email
+“Create a forum”", or "Answering webhook Zapier: allotment form". A mail turn reads the nine chat
+messages before it; a webhook turn reads none of them.
+
 Under `bun run dev` there is no Queue, and every message is answered "received".
 
 ## Examples
@@ -37,4 +42,5 @@ Under `bun run dev` there is no Queue, and every message is answered "received".
   exist.
 
 Source: `features/agents/stage2/docs/behavioural.md`, `features/agents/stage6/docs/behavioural.md`,
+`features/agents/stage7/docs/behavioural.md`,
 contract `docs/neon/expo-client.md` ("Chat").

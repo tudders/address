@@ -1,8 +1,15 @@
 import type { Page } from '$lib/shared/keyset-cursor';
 import type { AgentAmendment, AgentProfile, HomeOwner } from '../domain/agent';
 import type { ApprovalDecision, ApprovalStatus, ApprovalView, Resolved } from '../domain/approval';
+import type {
+	HookIssueRequest,
+	HookRefusal,
+	HookScope,
+	IssuedHook,
+	SignedDelivery
+} from '../domain/hook';
 import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
-import type { IssueRequest, IssuedAddress } from '../domain/mail-address';
+import type { IssueRequest, IssuedAddress, MailRefusal } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 
@@ -54,10 +61,23 @@ export interface HomePost {
 	readonly at: Date;
 }
 
-/** An item arriving on any channel but chat (chat arrives through `post`, which also starts a turn). */
+/**
+ * An item arriving on any channel but chat (chat arrives through `post`) or a hook (`receiveHook`).
+ * An `instruction` email that came `via` an issued address is stored `delivered`, and starts a turn.
+ */
 export interface HomeArrival {
 	readonly draft: ItemDraft;
 	readonly at: Date;
+	/**
+	 * Email only (agents stage 7). The home re-runs `admits(address, sender, at, authenticated)`
+	 * inside its transaction, and records the `via` edge to the address. Without it, nothing is
+	 * re-checked and the item never starts a turn.
+	 */
+	readonly via?: {
+		readonly addressId: string;
+		readonly sender: string | null;
+		readonly authenticated: boolean;
+	};
 }
 
 /**
@@ -86,19 +106,83 @@ export interface ItemView {
 	readonly caused: { readonly items: readonly InboxEntry[]; readonly receipts: readonly Receipt[] };
 }
 
-/** What mail to an issued address needs from the home before anything is stored. */
-export interface Admission {
-	readonly address: IssuedAddress;
-	/** The home's owner, whose members' addresses may instruct it. */
-	readonly organizationId: string;
-	/** The arrival this message already made, when the caller named it and it did. */
-	readonly earlier: Arrived | null;
+/** Who sent a mail, and which message it is: what `admit` decides on before the body is read. */
+export interface MailSeen {
+	/** `person:<email>`. */
+	readonly author: string;
+	/** The `Message-ID`, or the raw message's content hash when it has none. */
+	readonly externalId: string;
+	readonly sender: string | null;
+	/** The receiving server vouched for the sender (`isSenderAuthenticated`). */
+	readonly authenticated: boolean;
+	readonly at: Date;
 }
 
-/** The agent's webhook signing secret. Only its owner and its home ever see it. */
-export interface HookSecret {
+/**
+ * What mail to an issued address needs from the home before anything is stored (stage 7: the
+ * address's `admits` is decided in the home). `earlier` is the arrival this message already made;
+ * `newPath` says this address's `via` edge was written for it just now (a second delivery path).
+ */
+export type Admission =
+	| {
+			readonly ok: true;
+			readonly address: IssuedAddress;
+			/** The home's owner, whose members' addresses may instruct it. */
+			readonly organizationId: string;
+			readonly earlier: Arrived | null;
+			readonly newPath: boolean;
+	  }
+	| { readonly ok: false; readonly reason: MailRefusal };
+
+/** What `arrive` answers: the item, or why the address no longer takes this mail. */
+export type ArriveResult = Arrived | { readonly refused: MailRefusal };
+
+/** A delivery to one of the agent's hooks, as the route received it. */
+export interface HookDeliveryInput {
+	/** Null: the legacy URL, `/hooks/agents/<agentId>`. */
+	readonly hookId: string | null;
+	readonly delivery: SignedDelivery;
+	readonly at: Date;
+}
+
+/**
+ * What `receiveHook` decided, in one home call. `capped`: stored `refused`, over the hook's daily
+ * cap, and starts nothing. A refusal stores nothing.
+ */
+export type HookReceived =
+	| {
+			readonly ok: true;
+			readonly arrived: Arrived;
+			readonly hook: Pick<IssuedHook, 'id' | 'trust' | 'givenTo'>;
+			readonly capped: boolean;
+	  }
+	| { readonly ok: false; readonly reason: HookRefusal };
+
+/**
+ * A hook the home is to record as issued: the request with its places resolved to `place:<id>`,
+ * and the id and secret made by the caller. It mirrors `AddressIssue`.
+ */
+export interface HookIssue extends Omit<HookIssueRequest, 'places'> {
+	readonly id: string;
+	/** `whsec_…`. Stored in the home, returned once, never again. */
+	readonly secret: string;
+	readonly places: HookScope['places'];
+	/** `user:<id>` of the admin. */
+	readonly actor: string;
+	readonly at: Date;
+}
+
+/** A hook as the list shows it: no secret, with what it did today, read from the item index. */
+export interface ListedHook extends IssuedHook {
+	readonly turnsToday: number;
+	readonly lastDeliveryAt: Date | null;
+}
+
+/** The legacy hook's secret, for its admin (`GET /api/agents/<id>/hook`). */
+export interface LegacyHook {
 	readonly secret: string;
 	readonly createdAt: Date;
+	readonly revokedAt: Date | null;
 }
 
 /**
@@ -162,24 +246,42 @@ export interface AgentHomes {
 	 */
 	messages(key: HomeKey, after: string | null, limit: number): Promise<Page<Message>>;
 	/**
-	 * Stores an item that arrived by email, webhook, voice, or any channel but chat: the item once,
+	 * Stores an item that arrived by email, voice, or any channel but chat and hooks: the item once,
 	 * its `post` receipt, its entities, and its structural edges, in one transaction, with no model
-	 * call. A redelivery returns the first arrival with `duplicate: true`.
+	 * call. A redelivery returns the first arrival with `duplicate: true`, and records a new `via`
+	 * path. With `via`, the address is checked again first: `{ refused }` stores nothing.
 	 */
-	arrive(agentId: string, arrival: HomeArrival): Promise<Arrived>;
+	arrive(agentId: string, arrival: HomeArrival): Promise<ArriveResult>;
+	/**
+	 * A delivery to one of the agent's hooks, in one call: find the hook, check the window and the
+	 * signature, and store it. Never throws for an unborn agent: that is `hook_not_found`.
+	 */
+	receiveHook(agentId: string, input: HookDeliveryInput): Promise<HookReceived>;
 	/** Every channel, newest first, filtered and searched. One page at a time. */
 	inbox(key: HomeKey, query: InboxQuery): Promise<Page<InboxEntry>>;
 	/** Null when the home holds no item with that id. */
 	item(key: HomeKey, itemId: string): Promise<ItemView | null>;
-	/** For the owner's eyes. Null until the owner makes one. */
-	hookSecret(key: HomeKey): Promise<HookSecret | null>;
-	/** For checking a delivery to the agent's webhook. Null until the owner makes one. */
-	signingSecret(agentId: string): Promise<HookSecret | null>;
-	/** Makes a new secret, replacing any old one at once, and writes an `update` receipt. */
-	rotateHookSecret(
+	/**
+	 * Records an issued hook with its `grant` receipt. Idempotent by hook id. The only answer that
+	 * ever carries the secret.
+	 */
+	issueHook(
 		key: HomeKey,
+		issue: HookIssue
+	): Promise<{ hook: IssuedHook; secret: string; receipt: Receipt }>;
+	/** Every hook, revoked ones included, newest first, with no secret. */
+	hooks(key: HomeKey, cursor: string | null, limit: number): Promise<Page<ListedHook>>;
+	/**
+	 * Revokes a hook at once, with its `revoke` receipt. Throws `HookNotFoundError` when there is no
+	 * such hook. Revoking twice answers with no new receipt. Revoking `legacy` deletes the old secret.
+	 */
+	revokeHook(
+		key: HomeKey,
+		hookId: string,
 		change: { actor: string; at: Date }
-	): Promise<{ hook: HookSecret; receipt: Receipt }>;
+	): Promise<{ hook: IssuedHook; receipt: Receipt | null }>;
+	/** The hook migration 9 made from the pre-stage-7 secret. Null when there was none. */
+	legacyHook(key: HomeKey): Promise<LegacyHook | null>;
 	/** Newest first, one page at a time. */
 	trail(key: HomeKey, cursor: string | null, limit: number): Promise<Page<Receipt>>;
 	/** Records an issued address with its `grant` receipt. Idempotent by address id. */
@@ -190,15 +292,13 @@ export interface AgentHomes {
 	/** Every address the agent has issued, revoked ones included, newest first. */
 	addresses(key: HomeKey, cursor: string | null, limit: number): Promise<Page<IssuedAddress>>;
 	/**
-	 * For mail arriving at an issued address: the address and the home's owner, and, when `seen`
-	 * names the message, the arrival it already made. Null when the home issued no address with that
-	 * id, or was never born. One call, so a redelivery stops before its body is read or stored.
+	 * For mail arriving at an issued address: whether the address takes it (`admits`), the address
+	 * and the home's owner, and the arrival this message already made. A known message arriving
+	 * through a new address records that address's `via` edge, and nothing else. Null when the home
+	 * issued no address with that id, or was never born. One call, so a redelivery stops before its
+	 * body is read or stored.
 	 */
-	admission(
-		agentId: string,
-		addressId: string,
-		seen?: { readonly author: string; readonly externalId: string }
-	): Promise<Admission | null>;
+	admit(agentId: string, addressId: string, seen: MailSeen): Promise<Admission | null>;
 	/**
 	 * Revokes an address at once, with its `revoke` receipt. Throws `AddressNotFoundError` when there
 	 * is no such address. Revoking twice changes nothing and answers with no new receipt.

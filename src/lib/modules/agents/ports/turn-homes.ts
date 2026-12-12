@@ -4,7 +4,7 @@ import type { TurnOutcome, Message } from '../domain/message';
 import type { Gate } from '../domain/policy';
 import type { ResolvedProposal } from '../domain/proposal';
 import type { Receipt } from '../domain/receipt';
-import type { HomeMeter, TurnContext } from '../domain/turn';
+import type { HomeMeter, Initiator, TurnChannel, TurnContext } from '../domain/turn';
 
 // The home as the turns consumer sees it (agents stage 6). Internal: addressed by the agent id the
 // consumer read off the Queue, never by an owner, and never reachable from a route a person calls.
@@ -16,6 +16,10 @@ export interface ActionContext {
 	readonly action: Action;
 	readonly approval: Approval | null;
 	readonly agent: TurnContext['agent'];
+	/** Who asked, read just now: a hook's `revoked` is the home's own record (stage 7). */
+	readonly initiator: Initiator;
+	/** The channel of the action's root, for the meters. */
+	readonly channel: TurnChannel;
 }
 
 /** What `propose` recorded. `reply` is written only when the action waits for an admin. */
@@ -45,7 +49,9 @@ export interface Settled {
 export interface TurnHomes {
 	/**
 	 * What the turn reads, whether it is tainted, and any action already proposed for the message.
-	 * Null when there is nothing to answer: the message is settled, unknown, or the agent's own.
+	 * `messageId` names the turn root: a member's chat message, or an arrival that starts a turn
+	 * (stage 7). Null when there is nothing to answer: the root is settled, unknown, or the agent's
+	 * own, or the item is not a turn root.
 	 * Reads only. With the Queue `attempt` (stage 9), it also takes the turn for that delivery: a
 	 * duplicate delivery at the same or an earlier attempt, while one runs, gets null, so a message
 	 * the watermark sent twice is thought about once.

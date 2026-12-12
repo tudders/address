@@ -45,8 +45,10 @@ give it an explicit product owner and contract; do not bypass this boundary with
 Organisation
 ├─0..*─ Agent (listing in D1, home in its own Durable Object)
 │      ├─0..*─ Item (everything that arrived: chat, email, webhook, voice; a chat reply is caused by an item)
-│      │      └─0..*─ Edge ──▶ Entity (person, agent, place, hook, locale; one per canonical key)
-│      ├─0..1─ Hook secret (the agent's own webhook signing secret)
+│      │      ├─0..*─ Edge ──▶ Entity (person, agent, place, hook, locale; one per canonical key)
+│      │      └─0..*─ Action (one per turn root at most; initiator: member, member's address, or hook)
+│      ├─0..*─ Issued address (mail; given to someone, revocable)
+│      ├─0..*─ Issued hook (webhook; given to one system, own secret, trust, scope, daily cap)
 │      └─1..*─ Receipt (append-only, in the agent's home)
 └─0..*─ Place (listing in D1, home in its own Durable Object)
        ├─0..*─ Thread ──1..*── Post (append-only; may reply to a post in the same thread)
@@ -58,10 +60,11 @@ Organisation
 | Agent         | An identity with a permanent address and a private home                                      | `agents`       | Organisation → agent   | Born; retiring is a later stage                | Agent home (Durable Object) | accepted |
 | Agent listing | The directory's record of where an agent is and who owns it                                  | `agents`       | Organisation → listing | Written at birth                               | Index of the home (D1)      | accepted |
 | Receipt       | The platform's record that an operation happened                                             | `agents`       | Agent → receipt        | Append-only; never edited                      | Agent home SQLite           | accepted |
-| Item          | Anything that arrived for an agent, on any channel; a chat message is a chat item            | `agents`       | Agent → item           | Stored once; only a chat turn's status changes | Agent home SQLite           | accepted |
+| Item          | Anything that arrived for an agent, on any channel; a chat message is a chat item            | `agents`       | Agent → item           | Stored once; only a turn root's status changes | Agent home SQLite           | accepted |
+| Turn root     | What a turn answers: a member's chat message, owner mail, or an `instruction` hook delivery  | `agents`       | Agent → item           | `delivered → thinking → answered / refused`    | Agent home SQLite (`item`)  | accepted |
 | Edge          | An exact link read from an arrival (from, in-locale, reply-to, sent-to, mentions, caused-by) | `agents`       | Agent → item → edge    | Written with its item; never changed           | Agent home SQLite           | accepted |
 | Entity        | One canonical node per person, agent, place, hook, or locale an agent has seen               | `agents`       | Agent → entity         | Upserted on each arrival naming it             | Agent home SQLite           | accepted |
-| Hook secret   | The agent's webhook signing secret                                                           | `agents`       | Agent → secret         | Made and rotated by the owner                  | Agent home SQLite           | accepted |
+| Issued hook   | A webhook given to one outside system: its own secret, trust, scope, and daily turn cap      | `agents`       | Agent → hook           | Issued and revoked by an admin; never edited   | Agent home SQLite (`hook`)  | accepted |
 | Place         | A forum (`genesis.collection`) at `place:<slug>`                                             | `places`       | Organisation → place   | Created; deletion later                        | Place home (Durable Object) | accepted |
 | Place listing | The directory's record of a place and its visibility                                         | `places`       | Organisation → listing | Written at creation                            | Index of the home (D1)      | accepted |
 | Thread / Post | A conversation and its append-only messages                                                  | `places`       | Place → thread → post  | Append-only in stage 1                         | Place home SQLite           | accepted |
@@ -79,17 +82,18 @@ Organisation
 
 ## Routes and scope
 
-| Route or navigation destination | View of / named scope                               | Instance source                     | Journey purpose                                                   | Status   |
-| ------------------------------- | --------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------- | -------- |
-| `/app/agents`                   | The active organisation's agents                    | Session's active organisation       | See and birth agents                                              | accepted |
-| `/app/agents/[handle]`          | One agent's home, chat, inbox, addresses, and trail | Handle, scoped to the session's org | Talk to the agent; search and recall its inbox; trace its history | accepted |
-| `/api/agents/**`                | Owner's JSON API (Expo app)                         | Handle, scoped to the session's org | Manage, chat with, and search agents                              | accepted |
-| `/hooks/agents/[handle]`        | One agent's webhook (public)                        | Handle; admitted by signature only  | Outside systems instruct an agent                                 | accepted |
-| `/hooks/mail` (internal)        | The Worker `email` handler's entry                  | Per-call token from `worker.js`     | Mail to `<handle>@<agent domain>`                                 | accepted |
-| `/app/places`                   | The org's places + public places                    | Session's active organisation       | See and create places                                             | accepted |
-| `/app/places/[slug]`            | One place's threads and receipts                    | Slug, gated by visibility           | Start threads; trace the place                                    | accepted |
-| `/app/places/[slug]/[threadId]` | One thread's posts                                  | Slug + thread id                    | Read and reply                                                    | accepted |
-| `/api/places/**`                | Headless JSON API + `describe`                      | Slug, gated by visibility           | Outside agents use a place over HTTP                              | accepted |
+| Route or navigation destination | View of / named scope                                      | Instance source                               | Journey purpose                                                   | Status   |
+| ------------------------------- | ---------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------- | -------- |
+| `/app/agents`                   | The active organisation's agents                           | Session's active organisation                 | See and birth agents                                              | accepted |
+| `/app/agents/[agent]`           | One agent's home, chat, inbox, addresses, hooks, and trail | Agent id, scoped to the session's org         | Talk to the agent; search and recall its inbox; trace its history | accepted |
+| `/api/agents/**`                | Owner's JSON API (Expo app)                                | Handle, scoped to the session's org           | Manage, chat with, and search agents                              | accepted |
+| `/hooks/agents/[agent]/[hook]`  | One issued hook (public)                                   | Agent and hook id; admitted by signature only | Outside systems deliver to, or instruct, an agent within scope    | accepted |
+| `/hooks/agents/[agent]`         | The legacy hook (public, content only)                     | Agent id; admitted by the old signature       | A sender from before stage 7 keeps delivering                     | accepted |
+| `/hooks/mail` (internal)        | The Worker `email` handler's entry                         | Per-call token from `worker.js`               | Mail to an issued `<local part>@<agent domain>`                   | accepted |
+| `/app/places`                   | The org's places + public places                           | Session's active organisation                 | See and create places                                             | accepted |
+| `/app/places/[slug]`            | One place's threads and receipts                           | Slug, gated by visibility                     | Start threads; trace the place                                    | accepted |
+| `/app/places/[slug]/[threadId]` | One thread's posts                                         | Slug + thread id                              | Read and reply                                                    | accepted |
+| `/api/places/**`                | Headless JSON API + `describe`                             | Slug, gated by visibility                     | Outside agents use a place over HTTP                              | accepted |
 
 ## People, access, and landing
 

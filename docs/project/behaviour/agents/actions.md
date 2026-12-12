@@ -7,13 +7,19 @@ owner: agents
 
 ## Fact
 
-A member asks their agent, in chat, to do something: create a forum, or post in one. The turn may
+A member asks their agent to do something — in chat, by mail from their own verified address, or
+through a webhook an admin gave an outside system with `instruction` trust: create a forum, or post
+in one. The turn may
 propose one action. The agent's home records it before anything happens, with a permanent action
 id and the hash of what was agreed, so a retry, a redelivery, or a lost acknowledgement never makes
 a second forum or post, while a second request the member really meant gets its own id and
-happens. The member who asked is checked again just before the action runs.
+happens. Whoever asked is checked again just before the action runs: a member by their membership,
+a mail sender by whether the address is still a member's verified address, and a hook by whether it
+was revoked.
 
-An action whose root is not a member's message is refused. A turn that read someone else's words
+An action whose root is not an instruction is refused. A webhook's turn is always tainted, reads only
+the delivery, and may ask only for the tools and places its hook's scope names; anything outside the
+scope is refused, never sent for approval. A turn that read someone else's words
 (mail from a stranger, or a reply such a turn wrote) is tainted, and its actions are bounded: a
 tainted forum, or a tainted post to a place the agent never acted on, waits for an admin. So does
 any public forum. The waiting action is an approval, shown on the agent's page under "Waiting for
@@ -42,6 +48,16 @@ receipt carries the same id, so either side leads to the other.
   a member of this organisation."
 - Given an admin births an agent with a `clientId` and retries after a lost response, the retry
   returns the same agent; the same key with another name is a conflict.
+- Given Sam mails Scout's owner address "Create a forum called Allotment Swap", Scout creates it
+  once, however often the mail is redelivered, and the reply appears in chat, headed "Answering
+  your email".
+- Given the Zapier hook may only `post` in Allotment Swap, it posts the welcome there; asking to
+  create a forum is refused: "That is outside what this webhook may ask for."
+- Given a hook's request waits for an admin and the hook is revoked before the grant, the action is
+  refused: "The webhook that asked for this was revoked."
+- Given Ana mailed a request that waits, and she is removed before the grant, it is refused as if
+  she had asked in chat.
 
-Source: `features/agents/stage6/docs/behavioural.md`, ADR 0005 (rule 5b), contract
+Source: `features/agents/stage6/docs/behavioural.md`, `features/agents/stage7/docs/behavioural.md`,
+ADR 0005 (rules 5b and 5c), contract
 `docs/neon/expo-client.md` ("Agents").

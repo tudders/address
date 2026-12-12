@@ -1,6 +1,6 @@
 import type { AgentDirectory } from '../ports/agent-directory';
 import type { AgentHomes } from '../ports/agent-homes';
-import type { AttachmentStore, HookVerifier, OwnerContacts } from '../ports/arrivals';
+import type { AttachmentStore, OwnerContacts } from '../ports/arrivals';
 import type { MailRoutes } from '../ports/mail-routes';
 
 export interface AgentsDependencies {
@@ -17,10 +17,12 @@ export interface AgentsDependencies {
 	readonly now: () => Date;
 }
 
-/** What taking in email, webhooks, and voice needs on top: files, signatures, and owners. */
+/**
+ * What taking in email and voice needs on top: files and owners. A webhook needs neither: its home
+ * verifies and stores it in one call (agents stage 7).
+ */
 export interface ArrivalDependencies extends AgentsDependencies {
 	readonly attachments: AttachmentStore;
-	readonly hookVerifier: HookVerifier;
 	readonly owners: OwnerContacts;
 	/** The domain agents receive mail at (`<local part>@<domain>`). Null: email is switched off. */
 	readonly emailDomain: string | null;

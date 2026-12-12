@@ -187,7 +187,10 @@ export interface Item {
 	readonly id: string;
 	readonly agent: AgentAddress;
 	readonly channel: Channel;
-	/** The thread or conversation it belongs to: `chat:owner`, `email:<root id>`, `hook:<source>`. */
+	/**
+	 * The thread or conversation it belongs to: `chat:owner`, `email:<root id>`, `hook:<hookId>` (the
+	 * legacy hook: `hook:<source>`).
+	 */
 	readonly locale: string;
 	/** Canonical key of who sent it: `user:<id>`, `person:<email>`, `hook:<source>`, … */
 	readonly author: string;
@@ -203,7 +206,11 @@ export interface Item {
 	readonly receivedAt: Date;
 	/** The item this one answers, in the same home. */
 	readonly causeId: string | null;
-	/** Chat turns only: where an owner's message is. Null for every other item. */
+	/**
+	 * Turn roots only: where an owner's chat message, or an arrival that starts a turn (owner mail, a
+	 * delivery to an `instruction` hook, stage 7), is. `refused` with a reason for a delivery over its
+	 * hook's daily cap. Null for every other item.
+	 */
 	readonly status: string | null;
 	readonly reason: string | null;
 	readonly receiptId: string;
