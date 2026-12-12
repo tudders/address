@@ -5,10 +5,10 @@
 	let { data }: { data: PageData } = $props();
 </script>
 
-<svelte:head><title>{data.listing.name} · Agents</title></svelte:head>
+<svelte:head><title>{data.agent.name} · Agents</title></svelte:head>
 
 <AgentHomeView
-	listing={data.listing}
+	agent={data.agent}
 	profile={data.profile}
 	messages={data.messages}
 	inbox={data.inbox}

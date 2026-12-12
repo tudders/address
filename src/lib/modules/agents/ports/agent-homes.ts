@@ -1,12 +1,24 @@
 import type { Page } from '$lib/shared/keyset-cursor';
-import type { AgentAmendment, AgentProfile } from '../domain/agent';
+import type { AgentAmendment, AgentProfile, HomeOwner } from '../domain/agent';
 import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
 import type { IssueRequest, IssuedAddress } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 
+/**
+ * An owner-scoped call: which agent, and the caller's organisation. The home checks the organisation
+ * against its own record and refuses a mismatch, so no directory read stands between the caller and
+ * the home. A mismatch and a home that was never born are the same answer: not found.
+ */
+export interface HomeKey {
+	readonly agentId: string;
+	readonly organizationId: string;
+}
+
 export interface HomeBirth {
 	readonly agentId: string;
+	/** Recorded in the home with its birth receipt: whose it is, who made it, where it lives. */
+	readonly owner: HomeOwner;
 	readonly name: string;
 	readonly purpose: string;
 	/** Canonical key of who performed the birth, e.g. `user:<id>`. */
@@ -73,6 +85,13 @@ export interface ItemView {
 	readonly caused: { readonly items: readonly InboxEntry[]; readonly receipts: readonly Receipt[] };
 }
 
+/** What mail to an issued address needs from the home before anything is stored. */
+export interface Admission {
+	readonly address: IssuedAddress;
+	/** The home's owner, whose members' addresses may instruct it. */
+	readonly organizationId: string;
+}
+
 /** The agent's webhook signing secret. Only its owner and its home ever see it. */
 export interface HookSecret {
 	readonly secret: string;
@@ -88,21 +107,28 @@ export interface Posted {
 	readonly receipt: Receipt;
 }
 
-/** Every agent's private home. One per agent, addressed by agent id. */
+/**
+ * Every agent's private home. One per agent, addressed by agent id.
+ *
+ * Calls that take a `HomeKey` are the owner's and throw `AgentNotFoundError` when the home was never
+ * born or belongs to another organisation. Calls that take a bare agent id are deliveries addressed
+ * to the agent itself (its webhook, its mail, a call) and throw `AgentNotFoundError` only when the
+ * home was never born.
+ */
 export interface AgentHomes {
 	/**
 	 * Opens the home and records the birth receipt. Idempotent: a repeated birth of the same agent
 	 * returns the original receipt rather than writing a second one.
 	 */
 	birth(birth: HomeBirth): Promise<Receipt>;
-	profile(agentId: string): Promise<AgentProfile | null>;
+	profile(key: HomeKey): Promise<AgentProfile>;
 	/**
 	 * Changes the profile, bumps its version, and writes an `update` receipt, all in one transaction.
 	 * The home owns getting the change into the directory. The caller doesn't, so a crash between
 	 * the two stores can't leave the directory stale for ever.
 	 */
 	amend(
-		agentId: string,
+		key: HomeKey,
 		amendment: HomeAmendment
 	): Promise<{ profile: AgentProfile; receipt: Receipt }>;
 	/**
@@ -110,13 +136,13 @@ export interface AgentHomes {
 	 * Delivery never waits for the answer. Throws `ClientIdConflictError` when the author already
 	 * used `clientId` for a different body.
 	 */
-	post(agentId: string, post: HomePost): Promise<Posted>;
+	post(key: HomeKey, post: HomePost): Promise<Posted>;
 	/**
 	 * The conversation's change feed, oldest change first: every message stored or changed after the
 	 * `after` cursor (from the start when null). A message whose status changes appears again, with
 	 * a later cursor.
 	 */
-	messages(agentId: string, after: string | null, limit: number): Promise<Page<Message>>;
+	messages(key: HomeKey, after: string | null, limit: number): Promise<Page<Message>>;
 	/**
 	 * Stores an item that arrived by email, webhook, voice, or any channel but chat: the item once,
 	 * its `post` receipt, its entities, and its structural edges, in one transaction, with no model
@@ -124,33 +150,38 @@ export interface AgentHomes {
 	 */
 	arrive(agentId: string, arrival: HomeArrival): Promise<Arrived>;
 	/** Every channel, newest first, filtered and searched. One page at a time. */
-	inbox(agentId: string, query: InboxQuery): Promise<Page<InboxEntry>>;
+	inbox(key: HomeKey, query: InboxQuery): Promise<Page<InboxEntry>>;
 	/** Null when the home holds no item with that id. */
-	item(agentId: string, itemId: string): Promise<ItemView | null>;
-	/** Null until the owner makes one. */
-	hookSecret(agentId: string): Promise<HookSecret | null>;
+	item(key: HomeKey, itemId: string): Promise<ItemView | null>;
+	/** For the owner's eyes. Null until the owner makes one. */
+	hookSecret(key: HomeKey): Promise<HookSecret | null>;
+	/** For checking a delivery to the agent's webhook. Null until the owner makes one. */
+	signingSecret(agentId: string): Promise<HookSecret | null>;
 	/** Makes a new secret, replacing any old one at once, and writes an `update` receipt. */
 	rotateHookSecret(
-		agentId: string,
+		key: HomeKey,
 		change: { actor: string; at: Date }
 	): Promise<{ hook: HookSecret; receipt: Receipt }>;
 	/** Newest first, one page at a time. */
-	trail(agentId: string, cursor: string | null, limit: number): Promise<Page<Receipt>>;
+	trail(key: HomeKey, cursor: string | null, limit: number): Promise<Page<Receipt>>;
 	/** Records an issued address with its `grant` receipt. Idempotent by address id. */
 	issueAddress(
-		agentId: string,
+		key: HomeKey,
 		issue: AddressIssue
 	): Promise<{ address: IssuedAddress; receipt: Receipt }>;
 	/** Every address the agent has issued, revoked ones included, newest first. */
-	addresses(agentId: string, cursor: string | null, limit: number): Promise<Page<IssuedAddress>>;
-	/** Null when the home issued no address with that id. */
-	address(agentId: string, addressId: string): Promise<IssuedAddress | null>;
+	addresses(key: HomeKey, cursor: string | null, limit: number): Promise<Page<IssuedAddress>>;
+	/**
+	 * For mail arriving at an issued address: the address and the home's owner. Null when the home
+	 * issued no address with that id, or was never born.
+	 */
+	admission(agentId: string, addressId: string): Promise<Admission | null>;
 	/**
 	 * Revokes an address at once, with its `revoke` receipt. Throws `AddressNotFoundError` when there
 	 * is no such address. Revoking twice changes nothing and answers with no new receipt.
 	 */
 	revokeAddress(
-		agentId: string,
+		key: HomeKey,
 		addressId: string,
 		change: { actor: string; at: Date }
 	): Promise<{ address: IssuedAddress; receipt: Receipt | null }>;

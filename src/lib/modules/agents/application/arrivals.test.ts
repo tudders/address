@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AgentListing } from '../domain/agent';
 import {
 	AgentNotFoundError,
 	HookNotConfiguredError,
@@ -8,26 +7,17 @@ import {
 	InvalidSignatureError
 } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
-import type { AgentDirectory } from '../ports/agent-directory';
 import type { IssuedAddress } from '../domain/mail-address';
 import type { AgentHomes, HomeArrival, HookSecret } from '../ports/agent-homes';
 import type { ArrivalDependencies } from './dependencies';
-import { inboxNotUsed, testIds } from './not-used.testing';
+import { directoryNotRead, inboxNotUsed, testIds } from './not-used.testing';
 import { receiveEmail } from './receive-email';
 import { receiveHook } from './receive-hook';
 import { receiveTranscript } from './receive-transcript';
 
 const at = new Date('2026-12-09T10:00:00Z');
 
-const scout: AgentListing = {
-	agentId: 'agent-1',
-	address: 'agent:agent-1',
-	name: 'Scout',
-	purpose: 'Find forums',
-	organizationId: 'org-a',
-	bornByUserId: 'user-1',
-	bornAt: at
-};
+const scout = { agentId: 'agent-1', address: 'agent:agent-1', organizationId: 'org-a' } as const;
 
 /** The address scout gave out and that the tests mail: `scout@agents.test`. */
 function issued(overrides: Partial<IssuedAddress> = {}): IssuedAddress {
@@ -53,21 +43,20 @@ function world(
 ) {
 	const arrivals: { agentId: string; arrival: HomeArrival }[] = [];
 	const stored: { agentId: string; type: string; size: number }[] = [];
-
-	const directory: AgentDirectory = {
-		register: async () => {},
-		release: async () => {},
-		listForOrganisation: async () => ({ items: [scout], next: null }),
-		findInOrganisation: async () => null,
-		findById: async (agentId) => (agentId === scout.agentId ? scout : null),
-		project: async () => {}
+	/** Each organisation the owners' addresses were asked for. */
+	const ownerLookups: string[] = [];
+	// A real home answers not found for an agent that was never born; here, anyone but scout.
+	const born = (agentId: string) => {
+		if (agentId !== scout.agentId) throw new AgentNotFoundError();
 	};
 	const homes: AgentHomes = {
 		...inboxNotUsed,
 		birth: async () => {
 			throw new Error('Not used.');
 		},
-		profile: async () => null,
+		profile: async () => {
+			throw new Error('Not used.');
+		},
 		amend: async () => {
 			throw new Error('Not used.');
 		},
@@ -76,11 +65,18 @@ function world(
 		post: async () => {
 			throw new Error('Not used.');
 		},
-		hookSecret: async () =>
-			options.secret === undefined ? { secret: 'top-secret', createdAt: at } : options.secret,
-		address: async (agentId, addressId) =>
-			agentId === scout.agentId && addressId === 'addr-1' ? issued(options.address) : null,
+		async signingSecret(agentId) {
+			born(agentId);
+			return options.secret === undefined
+				? { secret: 'top-secret', createdAt: at }
+				: options.secret;
+		},
+		admission: async (agentId, addressId) =>
+			agentId === scout.agentId && addressId === 'addr-1'
+				? { address: issued(options.address), organizationId: scout.organizationId }
+				: null,
 		async arrive(agentId, arrival) {
+			born(agentId);
 			arrivals.push({ agentId, arrival });
 			const receipt = chainReceipt(
 				{
@@ -110,7 +106,8 @@ function world(
 		}
 	};
 	const deps: ArrivalDependencies = {
-		directory,
+		// No arrival reads the directory (stage 4): the home answers for itself.
+		directory: directoryNotRead,
 		homes,
 		routes: {
 			put: async () => {},
@@ -128,10 +125,15 @@ function world(
 		hookVerifier: {
 			verify: async (secret, payload, signature) => signature === `${secret}:${payload.length}`
 		},
-		owners: { verifiedEmails: async () => ['owner@example.com'] },
+		owners: {
+			async verifiedEmails(organizationId) {
+				ownerLookups.push(organizationId);
+				return organizationId === scout.organizationId ? ['owner@example.com'] : [];
+			}
+		},
 		emailDomain: options.emailDomain === undefined ? 'agents.test' : options.emailDomain
 	};
-	return { deps, arrivals, stored };
+	return { deps, arrivals, stored, ownerLookups };
 }
 
 function raw(lines: string[]): Uint8Array {
@@ -221,6 +223,26 @@ describe('receiving an email', () => {
 			await receiveEmail(deps, { to: 'scout@agents.test', from, raw: mail(from, authenticated) });
 			expect(arrivals[0].arrival.draft.trust).toBe('content');
 		}
+	});
+
+	it("asks for the home owner's addresses only when the sender's domain passed DMARC", async () => {
+		const unauthenticated = world();
+		await receiveEmail(unauthenticated.deps, {
+			to: 'scout@agents.test',
+			from: 'owner@example.com',
+			raw: mail('owner@example.com', false)
+		});
+		expect(unauthenticated.ownerLookups).toEqual([]);
+
+		const authenticated = world();
+		await receiveEmail(authenticated.deps, {
+			to: 'scout@agents.test',
+			from: 'owner@example.com',
+			raw: mail('owner@example.com', true)
+		});
+		// The organisation comes from the agent's home, not from a directory read.
+		expect(authenticated.ownerLookups).toEqual(['org-a']);
+		expect(authenticated.arrivals[0].arrival.draft.trust).toBe('instruction');
 	});
 
 	it('turns mail away at an address the agent has taken back, or that has expired', async () => {
@@ -374,5 +396,23 @@ describe('receiving a voice transcript', () => {
 				externalId: 'call-7:0'
 			}
 		});
+	});
+});
+
+describe('receiving a voice transcript for an agent that was never born', () => {
+	it('is not found, from the home, and nothing is stored', async () => {
+		const { deps, arrivals } = world();
+		await expect(
+			receiveTranscript(deps, {
+				agentId: 'nobody',
+				callId: 'call-7',
+				segment: 0,
+				from: '+44 20 7946 0000',
+				text: 'Hello',
+				spokenAt: at,
+				callerVerified: true
+			})
+		).rejects.toBeInstanceOf(AgentNotFoundError);
+		expect(arrivals).toEqual([]);
 	});
 });

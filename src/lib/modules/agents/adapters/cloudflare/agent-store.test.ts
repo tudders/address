@@ -14,6 +14,7 @@ const birth = {
 	agentId: 'agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
+	owner: { organizationId: 'org-a', bornBy: 'user:alice', jurisdiction: null },
 	actor: 'user:alice',
 	bornAt: t0,
 	ownerAddress: {
@@ -39,6 +40,78 @@ beforeEach(async () => {
 	store.migrate();
 	store.migrate(); // idempotent, as on every Durable Object construction
 	await store.birth(birth);
+});
+
+describe('the home owns itself (stage 4)', () => {
+	const tables = (db: ReturnType<typeof memoryStorage>) =>
+		db.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all();
+
+	it('records its owner, who birthed it, and its jurisdiction with the birth', () => {
+		expect(store.owner()).toEqual({
+			organizationId: 'org-a',
+			bornBy: 'user:alice',
+			jurisdiction: null
+		});
+	});
+
+	it('stores nothing when a name that was never born is woken and asked who owns it', () => {
+		const unborn = memoryStorage();
+		const home = new AgentStore(unborn);
+
+		expect(home.wake()).toBe(false);
+		expect(home.isBorn()).toBe(false);
+		expect(tables(unborn)).toEqual([]);
+	});
+
+	it('creates its schema on birth, and wakes up to date afterwards', async () => {
+		const fresh = memoryStorage();
+		const home = new AgentStore(fresh);
+		await home.birth(birth);
+
+		expect(new AgentStore(fresh).wake()).toBe(true);
+		expect(fresh.db.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get()).toEqual({
+			value: schemaVersion
+		});
+	});
+
+	it('adopts the owner of a home born before stage 4, once, with a grant receipt', async () => {
+		const old = memoryStorage();
+		const home = new AgentStore(old, () => `old-${String(++ids).padStart(4, '0')}`);
+		home.migrate(5);
+		old.db
+			.exec(`INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at, discoverable)
+			VALUES ('agent-9', 'Old', 'Was here first', 1, 0, 0, 1)`);
+		home.migrate();
+		expect(home.owner()).toBe('unowned');
+
+		const owner = { organizationId: 'org-z', bornBy: 'user:zed', jurisdiction: null };
+		const receipt = await home.adopt(owner, t0);
+
+		expect(home.owner()).toEqual(owner);
+		expect(receipt).toMatchObject({
+			verb: 'grant',
+			target: 'agent:agent-9/owner',
+			actor: 'platform:directory'
+		});
+		expect(await home.adopt({ ...owner, organizationId: 'org-evil' }, t0)).toBeNull();
+		expect(home.owner()).toEqual(owner);
+		expect(home.trail(null, 10).items.map((r) => r.target)).toEqual(['agent:agent-9/owner']);
+	});
+
+	it('never adopts over an owner it already has, or for a home never born', async () => {
+		expect(
+			await store.adopt({ organizationId: 'org-b', bornBy: 'user:b', jurisdiction: null }, t0)
+		).toBeNull();
+		expect(store.owner()).toMatchObject({ organizationId: 'org-a' });
+
+		const unborn = memoryStorage();
+		const home = new AgentStore(unborn);
+		home.migrate();
+		expect(
+			await home.adopt({ organizationId: 'org-b', bornBy: 'user:b', jurisdiction: null }, t0)
+		).toBeNull();
+		expect(home.owner()).toBeNull();
+	});
 });
 
 describe('migrations', () => {

@@ -27,6 +27,8 @@ export const agentListing = sqliteTable(
 		name: text('name').notNull(),
 		purpose: text('purpose').notNull(),
 		profileVersion: integer('profile_version').notNull().default(1),
+		// Where the agent's home lives (finding 9). Null: no jurisdiction, every agent today.
+		jurisdiction: text('jurisdiction'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 		updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull()
 	},

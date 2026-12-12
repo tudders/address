@@ -1,4 +1,4 @@
-import { AgentNotFoundError, InvalidArrivalError } from '../domain/errors';
+import { InvalidArrivalError } from '../domain/errors';
 import { callLocale, inboxRules, mentionsIn, phoneKey, trustOf } from '../domain/item';
 import type { Arrived } from '../ports/agent-homes';
 import type { TranscriptSegment } from '../ports/voice';
@@ -19,10 +19,8 @@ export async function receiveTranscript(
 ): Promise<Arrived> {
 	const text = segment.text.trim();
 	if (!text) throw new InvalidArrivalError('A transcript segment needs some words.');
-	const listing = await deps.directory.findById(segment.agentId);
-	if (!listing) throw new AgentNotFoundError();
-
-	return deps.homes.arrive(listing.agentId, {
+	// The home answers not found for an agent that was never born.
+	return deps.homes.arrive(segment.agentId, {
 		at: segment.spokenAt,
 		draft: {
 			channel: 'voice',

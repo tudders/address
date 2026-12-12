@@ -80,15 +80,17 @@ export async function receiveEmail(
 
 	const email = parseEmail(input.raw);
 	const sender = email.from?.email ?? normaliseEmail(input.from) ?? input.from;
-	const issued = await deps.homes.address(route.agentId, route.addressId);
-	if (!issued) return unknown;
+	// The home says whether the address still takes mail from this sender, and who owns it. No
+	// directory read: a home that was never born answers null, like an address it never issued.
+	const admission = await deps.homes.admission(route.agentId, route.addressId);
+	if (!admission) return unknown;
+	const issued = admission.address;
 	const admitted = admits(issued, sender, deps.now());
 	if (!admitted.ok) {
 		return { ok: false, reason: admitted.reason, message: refusals[admitted.reason] };
 	}
 	const agentId = route.agentId;
-	const listing = await deps.directory.findById(agentId);
-	if (!listing) return unknown;
+	const authenticated = isSenderAuthenticated(email);
 
 	const contentHash = await contentHashOf(input.raw);
 	const [rawKey, attachments, ownerAddresses] = await Promise.all([
@@ -101,7 +103,9 @@ export async function receiveEmail(
 				size: file.bytes.byteLength
 			}))
 		),
-		deps.owners.verifiedEmails(listing)
+		// Only mail whose sender's domain passed DMARC can be an instruction, so only it costs a look
+		// at who the owners are.
+		authenticated ? deps.owners.verifiedEmails(admission.organizationId) : []
 	]);
 
 	const ownAddress = (address: EmailAddress) =>
@@ -138,7 +142,7 @@ export async function receiveEmail(
 			trust: trustOf({
 				kind: 'email',
 				from: sender,
-				authenticated: isSenderAuthenticated(email),
+				authenticated,
 				ownerAddresses
 			}),
 			subject: email.subject,
@@ -155,7 +159,7 @@ export async function receiveEmail(
 				date: email.date?.toISOString() ?? null,
 				envelope: { from: input.from, to: input.to },
 				via: { addressId: issued.id, givenTo: issued.givenTo },
-				authenticated: isSenderAuthenticated(email),
+				authenticated,
 				raw: rawKey,
 				...(truncated ? { truncated: true } : {}),
 				headers: email.headers

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AgentListing } from '../domain/agent';
 import {
 	AddressNotFoundError,
 	AgentNotFoundError,
@@ -12,19 +11,18 @@ import type { AddressIssue, AgentHomes } from '../ports/agent-homes';
 import type { MailRoute } from '../ports/mail-routes';
 import type { AgentsDependencies } from './dependencies';
 import { issueAddress, revokeAddress } from './manage-addresses';
-import { inboxNotUsed, testIds } from './not-used.testing';
+import { directoryNotRead, inboxNotUsed, ownerCheck, testIds } from './not-used.testing';
 
 const at = new Date('2026-12-09T10:00:00Z');
 
-const scout: AgentListing = {
+const scout = {
 	agentId: 'agent-1',
 	address: 'agent:agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
-	organizationId: 'org-a',
-	bornByUserId: 'user-1',
-	bornAt: at
-};
+	organizationId: 'org-a'
+} as const;
+const owned = ownerCheck(scout);
 
 function receipt(verb: 'grant' | 'revoke', actor: string) {
 	return chainReceipt(
@@ -48,7 +46,11 @@ function world() {
 		birth: async () => {
 			throw new Error('Not used.');
 		},
-		profile: async () => null,
+		// The ownership check, and where the agent's name for the local part comes from.
+		async profile(key) {
+			owned(key);
+			return { ...scout, discoverable: true, version: 1, bornAt: at };
+		},
 		amend: async () => {
 			throw new Error('Not used.');
 		},
@@ -57,7 +59,8 @@ function world() {
 		post: async () => {
 			throw new Error('Not used.');
 		},
-		async issueAddress(agentId, issue: AddressIssue) {
+		async issueAddress(key, issue: AddressIssue) {
+			owned(key);
 			const address: IssuedAddress = {
 				id: issue.id,
 				localPart: issue.localPart,
@@ -71,7 +74,8 @@ function world() {
 			issued.set(issue.id, address);
 			return { address, receipt: receipt('grant', issue.actor) };
 		},
-		async revokeAddress(agentId, addressId, change) {
+		async revokeAddress(key, addressId, change) {
+			owned(key);
 			const address = issued.get(addressId);
 			if (!address) throw new AddressNotFoundError();
 			const revoked = { ...address, revokedAt: change.at };
@@ -80,15 +84,7 @@ function world() {
 		}
 	};
 	const deps: AgentsDependencies = {
-		directory: {
-			register: async () => {},
-			release: async () => {},
-			listForOrganisation: async () => ({ items: [scout], next: null }),
-			findInOrganisation: async (organizationId, agentId) =>
-				organizationId === scout.organizationId && agentId === scout.agentId ? scout : null,
-			findById: async () => null,
-			project: async () => {}
-		},
+		directory: directoryNotRead,
 		homes,
 		routes: {
 			put: async (localPart, route) => {
@@ -123,7 +119,11 @@ describe('giving out an address', () => {
 			issuedAt: at
 		});
 		expect(address.localPart).toMatch(/^scout\./);
-		expect(routes.get(address.localPart)).toEqual({ agentId: 'agent-1', addressId: address.id });
+		expect(routes.get(address.localPart)).toEqual({
+			agentId: 'agent-1',
+			addressId: address.id,
+			jurisdiction: null
+		});
 		expect(receipt).toMatchObject({ verb: 'grant', actor: 'user:user-1' });
 	});
 
@@ -146,6 +146,23 @@ describe('giving out an address', () => {
 			error: expect.any(InvalidAddressRequestError)
 		});
 		expect(routes.size).toBe(0);
+	});
+});
+
+describe('taking an address back, for another organisation', () => {
+	it('is not found, and nothing is revoked', async () => {
+		const { deps, issued } = world();
+		const given = await issueAddress(deps, { ...owner, givenTo: 'a' });
+		if (!given.ok) throw given.error;
+
+		const result = await revokeAddress(deps, {
+			...owner,
+			organizationId: 'org-b',
+			addressId: given.value.address.id
+		});
+
+		expect(result).toEqual({ ok: false, error: expect.any(AgentNotFoundError) });
+		expect(issued.get(given.value.address.id)?.revokedAt).toBeNull();
 	});
 });
 

@@ -1,5 +1,10 @@
 import { resolve } from '$app/paths';
-import { agentEmailDomain, createAgents, statusOf } from '$lib/modules/agents/server';
+import {
+	AgentNotFoundError,
+	agentEmailDomain,
+	createAgents,
+	statusOf
+} from '$lib/modules/agents/server';
 import { mailAddressRules, messageRules } from '$lib/modules/agents/client';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
@@ -11,9 +16,17 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	const organizationId = locals.session?.activeOrganizationId;
 	if (!organizationId) error(500, 'No active organisation for this session.');
 
-	// Another organisation's agent and a missing one get the same answer.
-	const home = await createAgents(platform.env).open(organizationId, params.agent);
+	// Another organisation's agent and a missing one get the same answer. The profile read is the
+	// ownership check: the agent's home refuses another organisation, with no directory read.
+	const home = createAgents(platform.env).open(organizationId, params.agent);
 	if (!home) error(404, 'Agent not found.');
+	let profile;
+	try {
+		profile = await home.profile();
+	} catch (cause) {
+		if (cause instanceof AgentNotFoundError) error(404, 'Agent not found.');
+		throw cause;
+	}
 
 	// Unawaited: profile, chat, inbox, addresses, and trail are sections and each streams on its own
 	// (ADR 0003). The trail is the newest page; older receipts are paged through the API. The chat
@@ -21,13 +34,12 @@ export const load: PageServerLoad = async ({ locals, params, platform, url }) =>
 	// from its newest page and searches through the API. The webhook secret is never in the page.
 	const emailDomain = agentEmailDomain(platform.env);
 	return {
-		listing: home.listing,
-		profile: home.profile(),
+		agent: { agentId: profile.agentId, address: profile.address, name: profile.name },
+		profile: Promise.resolve(profile),
 		messages: home.messages(),
 		inbox: home.inbox({ limit: 25 }),
 		hook: home.hookSecret().then((hook) => (hook ? { createdAt: hook.createdAt } : null)),
-		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.listing.agentId }), url.origin)
-			.href,
+		hookUrl: new URL(resolve('/hooks/agents/[agent]', { agent: home.agentId }), url.origin).href,
 		emailDomain,
 		addresses: home.addresses().then((page) => page.items),
 		trail: home.trail().then((page) => page.items)

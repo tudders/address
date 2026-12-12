@@ -1,5 +1,5 @@
 import { openOwned, ownerOf, respond, unwrap } from '$lib/composition/agents-api';
-import { ApiRefusal, readBody } from '$lib/composition/json-api';
+import { readBody } from '$lib/composition/json-api';
 import { agentRules, type AgentProfile } from '$lib/modules/agents/client';
 import { createValidator } from '$lib/shared/validation';
 import { json } from '@sveltejs/kit';
@@ -22,13 +22,9 @@ function profileView(profile: AgentProfile) {
 
 export const GET: RequestHandler = ({ params, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.agent);
+		const home = openOwned(ownerOf(platform, locals), params.agent);
+		// The home checks ownership: another organisation's agent is 404, as a missing one is.
 		const profile = await home.profile();
-		// Listed in the directory but with no profile in its home: the two stores disagree, and that
-		// is transient, not "not found".
-		if (!profile) {
-			throw new ApiRefusal(503, 'home_unavailable', "The agent's home could not be opened.");
-		}
 		return json({ profile: profileView(profile) });
 	});
 

@@ -76,8 +76,12 @@ export function addressView(address: IssuedAddress, domain: string | null) {
 	};
 }
 
-export async function openOwned(owner: Owner, agentId: string) {
-	const home = await owner.agents.open(owner.organizationId, agentId);
+/**
+ * The caller's organisation's view of one agent. Reads nothing: the home checks ownership on each
+ * read and answers 404 (`AgentNotFoundError`) for another organisation's agent or one never born.
+ */
+export function openOwned(owner: Owner, agentId: string) {
+	const home = owner.agents.open(owner.organizationId, agentId);
 	if (!home) throw new ApiRefusal(404, 'not_found', 'No agent with that id here.');
 	return home;
 }

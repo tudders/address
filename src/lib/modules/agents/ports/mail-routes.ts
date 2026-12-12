@@ -1,7 +1,11 @@
+import type { Jurisdiction } from '../domain/agent';
+
 /** Where mail to one issued local part goes: the agent, and which of its addresses it is. */
 export interface MailRoute {
 	readonly agentId: string;
 	readonly addressId: string;
+	/** The agent home's jurisdiction, recorded so mail can reach the home without a lookup. */
+	readonly jurisdiction?: Jurisdiction;
 }
 
 /**

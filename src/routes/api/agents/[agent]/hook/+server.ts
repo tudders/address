@@ -14,10 +14,10 @@ function hookUrl(url: URL, agentId: string): string {
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.agent);
+		const home = openOwned(ownerOf(platform, locals), params.agent);
 		const hook = await home.hookSecret();
 		return json({
-			url: hookUrl(url, home.listing.agentId),
+			url: hookUrl(url, home.agentId),
 			secret: hook?.secret ?? null,
 			createdAt: hook?.createdAt ?? null
 		});

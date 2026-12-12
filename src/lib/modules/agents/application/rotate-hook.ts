@@ -1,7 +1,8 @@
-import { AgentNotFoundError, AgentsError, HomeUnavailableError } from '../domain/errors';
+import { AgentsError, HomeUnavailableError } from '../domain/errors';
 import type { Receipt } from '../domain/receipt';
 import type { HookSecret } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
+import { keyOf } from './open-home';
 
 export interface RotateHookInput {
 	readonly organizationId: string;
@@ -20,10 +21,8 @@ export async function rotateHook(
 	deps: AgentsDependencies,
 	input: RotateHookInput
 ): Promise<RotateHookResult> {
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return { ok: false, error: new AgentNotFoundError() };
 	try {
-		const value = await deps.homes.rotateHookSecret(listing.agentId, {
+		const value = await deps.homes.rotateHookSecret(keyOf(input), {
 			actor: `user:${input.userId}`,
 			at: deps.now()
 		});

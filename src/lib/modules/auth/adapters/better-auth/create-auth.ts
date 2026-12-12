@@ -2,6 +2,9 @@
 // vendor's API lives here, so `server.ts` can re-export `createAuth` without any other layer seeing
 // the SDK.
 
+import { durableObject } from '$lib/platform/cloudflare/durable-objects';
+import { createMembershipReader } from '../d1/membership-reader';
+import { createMemberAddresses } from '../kv/member-addresses';
 import { getRequestEvent } from '$app/server';
 import { product } from '$lib/config/product';
 import { createOtpEmailDelivery } from '../otp-email-delivery';
@@ -34,8 +37,7 @@ function kvStorage(kv: KVNamespace) {
 }
 
 function rateLimitStorage(env: Env) {
-	const stub = (key: string) =>
-		env.AUTH_RATE_LIMITER.get(env.AUTH_RATE_LIMITER.idFromName(`rate:${key}`));
+	const stub = (key: string) => durableObject(env.AUTH_RATE_LIMITER, `rate:${key}`);
 
 	return {
 		get: (key: string) => stub(key).get(),
@@ -61,6 +63,7 @@ export function createAuth(env: Env, request: Request) {
 			: {};
 
 	const sendVerificationOTP = createOtpEmailDelivery(env);
+	const memberAddresses = createMemberAddresses(env.AUTH_KV, createMembershipReader(env.DB));
 
 	const plugins = [
 		// Tenancy and access. `creatorRole` matters: it defaults to `owner`, a role this product does
@@ -73,7 +76,16 @@ export function createAuth(env: Env, request: Request) {
 			schema: organizationSchemaConfig,
 			// Without this the plugin writes the invitation row and sends nothing, producing
 			// invitations no one ever receives.
-			sendInvitationEmail: createInvitationEmailDelivery(env, baseURL)
+			sendInvitationEmail: createInvitationEmailDelivery(env, baseURL),
+			// Who belongs to an organisation decides whose authenticated mail may instruct its agents.
+			// That record lives in KV so inbound mail never reads the database; every change here
+			// rewrites it (agents stage 4).
+			organizationHooks: {
+				afterAddMember: async ({ organization }) => memberAddresses.refresh(organization.id),
+				afterRemoveMember: async ({ organization }) => memberAddresses.refresh(organization.id),
+				afterAcceptInvitation: async ({ organization }) => memberAddresses.refresh(organization.id),
+				afterDeleteOrganization: async ({ organization }) => memberAddresses.forget(organization.id)
+			}
 		}),
 		emailOTP({
 			expiresIn: 300,

@@ -1,13 +1,9 @@
 import { trustOf } from '../domain/item';
 import { parseMessageDraft } from '../domain/message';
-import {
-	AgentNotFoundError,
-	AgentsError,
-	HomeUnavailableError,
-	InvalidMessageError
-} from '../domain/errors';
+import { AgentsError, HomeUnavailableError, InvalidMessageError } from '../domain/errors';
 import type { Posted } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
+import { keyOf } from './open-home';
 
 export interface SendMessageInput {
 	readonly organizationId: string;
@@ -35,11 +31,9 @@ export async function sendMessage(
 		throw error;
 	}
 
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return { ok: false, error: new AgentNotFoundError() };
-
 	try {
-		const value = await deps.homes.post(listing.agentId, {
+		// The home checks that the caller's organisation owns it and refuses otherwise.
+		const value = await deps.homes.post(keyOf(input), {
 			draft,
 			author: `user:${input.userId}`,
 			// Only a signed-in member of the owning organisation reaches this point.

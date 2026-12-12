@@ -1,3 +1,4 @@
+import { durableObject } from '$lib/platform/cloudflare/durable-objects';
 import type { SettingsStore } from '../../ports/settings-store';
 import type { UsageLedger } from '../../ports/usage-ledger';
 import type { UsageRollup } from '../../ports/usage-rollup';
@@ -16,8 +17,8 @@ export function createLedgers(
 	settings: SettingsStore;
 	rollup: UsageRollup;
 } {
-	const ledgerOf = (agentId: string) => ledgers.get(ledgers.idFromName(agentId));
-	const rollupOf = (organizationId: string) => rollups.get(rollups.idFromName(organizationId));
+	const ledgerOf = (agentId: string) => durableObject(ledgers, agentId);
+	const rollupOf = (organizationId: string) => durableObject(rollups, organizationId);
 
 	return {
 		ledger: {

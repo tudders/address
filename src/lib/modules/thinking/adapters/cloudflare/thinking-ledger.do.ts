@@ -3,6 +3,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { LedgerScope } from '../../domain/agent';
 import type { SettingsChange } from '../../ports/settings-store';
 import type { ReservationRequest, Settlement } from '../../ports/usage-ledger';
+import { durableObject } from '$lib/platform/cloudflare/durable-objects';
 import { LedgerStore } from './ledger-store';
 
 /** Changes are reported to the organisation's rollup this long after the first, batched. */
@@ -11,8 +12,9 @@ const reportDelayMs = 2_000;
 const reportRetryMs = 60_000;
 
 // One agent's thinking ledger: its routing settings and budget, every model call it paid for, and
-// the running daily totals its budget is checked against. Named by the agent's id, created on first
-// use, and the only truth about the agent's thinking.
+// the running daily totals its budget is checked against. Named by the agent's id, created by its
+// first write (never by a read: opening the thinking page of an agent that never thought stores
+// nothing), and the only truth about the agent's thinking.
 //
 // The SQL lives in `LedgerStore` so it runs and is tested without the Workers runtime. This class is
 // the RPC surface plus one job: a moment after its totals change, it reports the changed days to its
@@ -21,11 +23,24 @@ const reportRetryMs = 60_000;
 // and settles later, so the object is busy for milliseconds per thought.
 export class ThinkingLedger extends DurableObject<Env> {
 	private readonly store: LedgerStore;
+	/** False until the first write. An unwritten ledger answers defaults and stores nothing. */
+	private born = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.store = new LedgerStore(ctx.storage);
-		ctx.blockConcurrencyWhile(async () => this.store.migrate());
+		ctx.blockConcurrencyWhile(async () => {
+			this.born = this.store.wake();
+		});
+	}
+
+	/** Every write starts here: the first one creates the schema. */
+	private written(): LedgerStore {
+		if (!this.born) {
+			this.store.migrate();
+			this.born = true;
+		}
+		return this.store;
 	}
 
 	private async reportSoon(): Promise<void> {
@@ -35,42 +50,43 @@ export class ThinkingLedger extends DurableObject<Env> {
 	}
 
 	async settings(scope: LedgerScope) {
-		return this.store.settings(scope);
+		return this.born ? this.store.settings(scope) : LedgerStore.unbornSettings();
 	}
 
 	async saveSettings(scope: LedgerScope, change: SettingsChange) {
-		const saved = this.store.saveSettings(scope, change);
+		const saved = this.written().saveSettings(scope, change);
 		await this.reportSoon();
 		return saved;
 	}
 
 	async reserve(request: ReservationRequest) {
-		const reservation = this.store.reserve(request);
+		const reservation = this.written().reserve(request);
 		// A refusal is recorded as usage, so it changes the day's totals.
 		if (!reservation.ok) await this.reportSoon();
 		return reservation;
 	}
 
 	async settle(scope: LedgerScope, settlement: Settlement) {
-		const usage = this.store.settle(scope, settlement);
+		const usage = this.written().settle(scope, settlement);
 		await this.reportSoon();
 		return usage;
 	}
 
 	async totals(scope: LedgerScope, fromDay: string, toDay: string) {
-		return this.store.totals(scope, fromDay, toDay);
+		return this.born ? this.store.totals(scope, fromDay, toDay) : [];
 	}
 
 	async recent(scope: LedgerScope, limit: number) {
-		return this.store.recent(scope, limit);
+		return this.born ? this.store.recent(scope, limit) : [];
 	}
 
 	async alarm(): Promise<void> {
+		if (!this.born) return;
 		let failed = false;
 		for (const report of this.store.reports(new Date())) {
 			try {
 				const rollup = this.env.THINKING_ROLLUP;
-				await rollup.get(rollup.idFromName(report.organizationId)).report(report);
+				await durableObject(rollup, report.organizationId).report(report);
 				this.store.reported(report.day, report.seq);
 			} catch (cause) {
 				failed = true;

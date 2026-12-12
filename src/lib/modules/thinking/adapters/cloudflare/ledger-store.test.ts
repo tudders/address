@@ -294,3 +294,19 @@ describe('reporting to the rollup', () => {
 		]);
 	});
 });
+
+describe('a ledger that was never written to', () => {
+	it('stores nothing when woken, and creates its schema only on the first write', () => {
+		const empty = memoryStorage();
+		const ledger = new LedgerStore(empty);
+		const tables = () =>
+			empty.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all();
+
+		expect(ledger.wake()).toBe(false);
+		expect(tables()).toEqual([]);
+		expect(LedgerStore.unbornSettings().version).toBe(0);
+
+		ledger.migrate();
+		expect(new LedgerStore(empty).wake()).toBe(true);
+	});
+});

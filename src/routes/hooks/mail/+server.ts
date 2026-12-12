@@ -19,7 +19,7 @@ export const POST: RequestHandler = async ({ request, platform }) => {
 	if (!token || request.headers.get('x-agent-mail-token') !== token) error(404, 'Not found');
 
 	const raw = new Uint8Array(await request.arrayBuffer());
-	const result = await createAgents(env, { owners: organisationOwners(env.DB) }).receiveEmail({
+	const result = await createAgents(env, { owners: organisationOwners(env) }).receiveEmail({
 		to: request.headers.get('x-envelope-to') ?? '',
 		from: request.headers.get('x-envelope-from') ?? '',
 		raw

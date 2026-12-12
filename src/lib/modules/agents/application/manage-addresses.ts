@@ -1,12 +1,8 @@
-import {
-	AgentNotFoundError,
-	AgentsError,
-	HomeUnavailableError,
-	InvalidAddressRequestError
-} from '../domain/errors';
+import { AgentsError, HomeUnavailableError, InvalidAddressRequestError } from '../domain/errors';
 import { parseIssueRequest, type IssuedAddress } from '../domain/mail-address';
 import type { Receipt } from '../domain/receipt';
 import type { AgentsDependencies } from './dependencies';
+import { keyOf } from './open-home';
 
 // Issuing and revoking an agent's mail addresses (ADR 0007). The agent decides when to give an
 // address out; until it can act for itself, its owner does it for it, and the receipt names who.
@@ -60,19 +56,22 @@ export async function issueAddress(
 		if (error instanceof InvalidAddressRequestError) return { ok: false, error };
 		throw error;
 	}
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return { ok: false, error: new AgentNotFoundError() };
-
-	const issue = {
-		...request,
-		id: deps.newId(),
-		localPart: deps.newLocalPart(listing.name),
-		actor: `user:${input.userId}`,
-		at: deps.now()
-	};
 	try {
-		await deps.routes.put(issue.localPart, { agentId: listing.agentId, addressId: issue.id });
-		return { ok: true, value: await deps.homes.issueAddress(listing.agentId, issue) };
+		// The profile read is the ownership check, and the local part is made from the agent's name.
+		const profile = await deps.homes.profile(keyOf(input));
+		const issue = {
+			...request,
+			id: deps.newId(),
+			localPart: deps.newLocalPart(profile.name),
+			actor: `user:${input.userId}`,
+			at: deps.now()
+		};
+		await deps.routes.put(issue.localPart, {
+			agentId: input.agentId,
+			addressId: issue.id,
+			jurisdiction: null
+		});
+		return { ok: true, value: await deps.homes.issueAddress(keyOf(input), issue) };
 	} catch (error) {
 		return unavailable(error);
 	}
@@ -83,10 +82,8 @@ export async function revokeAddress(
 	deps: AgentsDependencies,
 	input: RevokeAddressInput
 ): Promise<RevokeAddressResult> {
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return { ok: false, error: new AgentNotFoundError() };
 	try {
-		const value = await deps.homes.revokeAddress(listing.agentId, input.addressId, {
+		const value = await deps.homes.revokeAddress(keyOf(input), input.addressId, {
 			actor: `user:${input.userId}`,
 			at: deps.now()
 		});

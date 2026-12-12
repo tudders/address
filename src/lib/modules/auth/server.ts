@@ -2,6 +2,8 @@ export { createAuth, type Auth } from './adapters/better-auth/create-auth';
 export { roleHasPermission } from './adapters/better-auth/access-control';
 export { createMembershipDirectory } from './adapters/better-auth/membership-directory';
 export { createMembershipReader } from './adapters/d1/membership-reader';
+export { createMemberAddresses } from './adapters/kv/member-addresses';
+export type { MemberAddresses } from './ports/member-addresses';
 export {
 	createCallerRoleResolver,
 	type CallerRoleLookup,

@@ -1,5 +1,10 @@
-import { addressOf, parseBirthRequest, type AgentListing } from '../domain/agent';
-import { AgentsError, HomeUnavailableError, InvalidBirthError } from '../domain/errors';
+import { addressOf, agentRules, parseBirthRequest, type AgentListing } from '../domain/agent';
+import {
+	AgentLimitError,
+	AgentsError,
+	HomeUnavailableError,
+	InvalidBirthError
+} from '../domain/errors';
 import { ownerAddressRequest, type IssuedAddress } from '../domain/mail-address';
 import type { Receipt } from '../domain/receipt';
 import type { AgentsDependencies } from './dependencies';
@@ -39,7 +44,19 @@ export async function birthAgent(
 		throw error;
 	}
 
+	// The cap reads at most `perOrganisation` ids from one index range; no count. Two births racing
+	// past it can make a sixth agent. That is accepted while the cap is a soft product rule.
+	const existing = await deps.directory.firstInOrganisation(
+		input.organizationId,
+		agentRules.perOrganisation
+	);
+	if (existing.length >= agentRules.perOrganisation) {
+		return { ok: false, error: new AgentLimitError(agentRules.perOrganisation) };
+	}
+
 	const agentId = deps.newAgentId();
+	// No jurisdiction can be chosen yet; this is where the choice will be made and recorded.
+	const jurisdiction = null;
 	const bornAt = deps.now();
 	const listing: AgentListing = {
 		agentId,
@@ -48,6 +65,7 @@ export async function birthAgent(
 		purpose: request.purpose,
 		organizationId: input.organizationId,
 		bornByUserId: input.userId,
+		jurisdiction,
 		bornAt
 	};
 	const ownerAddress = {
@@ -58,12 +76,17 @@ export async function birthAgent(
 		at: bornAt
 	};
 
-	await deps.routes.put(ownerAddress.localPart, { agentId, addressId: ownerAddress.id });
+	await deps.routes.put(ownerAddress.localPart, {
+		agentId,
+		addressId: ownerAddress.id,
+		jurisdiction
+	});
 	await deps.directory.register(listing);
 
 	try {
 		const receipt = await deps.homes.birth({
 			agentId,
+			owner: { organizationId: input.organizationId, bornBy: `user:${input.userId}`, jurisdiction },
 			name: listing.name,
 			purpose: listing.purpose,
 			actor: `user:${input.userId}`,

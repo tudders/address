@@ -1,63 +1,118 @@
+import { durableObject } from '$lib/platform/cloudflare/durable-objects';
+import type { AgentListing } from '../../domain/agent';
 import {
 	AddressNotFoundError,
-	ClientIdConflictError,
-	HomeUnavailableError
+	AgentNotFoundError,
+	ClientIdConflictError
 } from '../../domain/errors';
-import type { AgentHomes } from '../../ports/agent-homes';
+import type { AgentHomes, HomeKey } from '../../ports/agent-homes';
+import type { HomeRefusal } from './agent-home.do';
 
-// Every agent's home is the Durable Object named by its agent id. There is no provisioning: the
-// first call to a name creates the object.
+// Every agent's home is the Durable Object named by its agent id. There is no provisioning: birth is
+// the first write, and a name that was never born stores nothing.
+//
+// The home checks ownership itself (stage 4): every owner-scoped call carries the caller's
+// organisation, and the home answers `not_found` for a mismatch. A home born before stage 4 has no
+// owner recorded and answers `unowned`. Only then is the directory read, once, to adopt it, and the
+// call is asked again. Remove `ownerOf` when every listed home has been adopted.
 //
 // Every method is `async` on purpose. A Durable Object stub returns a `JsRpcPromise`, which is
 // thenable but not a native Promise: its `then` throws unless both arguments are functions. Svelte's
 // server-side `{#await}` calls `promise.then(null, noop)`, so a raw RPC promise streamed from a page
 // load breaks server rendering with a 500. Awaiting here hands every caller a native Promise.
-export function createAgentHomes(namespace: Env['AGENT_HOME']): AgentHomes {
-	const home = (agentId: string) => namespace.get(namespace.idFromName(agentId));
-	// The directory listed this agent, so its home must have been born. If it hasn't, the two stores
-	// disagree. Report that as a home problem, never as "not found".
-	const unborn = () => new HomeUnavailableError('the home has no profile');
+
+export interface AgentHomesOptions {
+	/** The directory's listing for an agent: only for adopting a home born before stage 4. */
+	readonly ownerOf: (agentId: string) => Promise<AgentListing | null>;
+}
+
+type Home = ReturnType<typeof stubOf>;
+
+function stubOf(namespace: Env['AGENT_HOME'], agentId: string) {
+	// Every home today has no jurisdiction. Ids do not carry one yet; see stage 4's plan.
+	return durableObject(namespace, agentId, null);
+}
+
+const isRefusal = (answer: unknown): answer is HomeRefusal =>
+	answer === 'not_found' || answer === 'unowned';
+
+export function createAgentHomes(
+	namespace: Env['AGENT_HOME'],
+	options: AgentHomesOptions
+): AgentHomes {
+	const home = (agentId: string): Home => stubOf(namespace, agentId);
+
+	/** Records a pre-stage-4 home's owner from its listing. False when there is no listing. */
+	async function adopt(agentId: string, stub: Home): Promise<boolean> {
+		const listing = await options.ownerOf(agentId);
+		if (!listing) return false;
+		await stub.adopt({
+			organizationId: listing.organizationId,
+			bornBy: `user:${listing.bornByUserId}`,
+			jurisdiction: listing.jurisdiction
+		});
+		return true;
+	}
+
+	/** Runs an owner-scoped call, adopting the home once if it has no owner yet. */
+	async function owned<T>(
+		key: HomeKey,
+		call: (stub: Home) => Promise<T | HomeRefusal>
+	): Promise<T> {
+		const stub = home(key.agentId);
+		let answer = await call(stub);
+		if (answer === 'unowned' && (await adopt(key.agentId, stub))) answer = await call(stub);
+		if (isRefusal(answer)) throw new AgentNotFoundError();
+		return answer;
+	}
 
 	return {
 		birth: async (birth) => await home(birth.agentId).birth(birth),
-		profile: async (agentId) => await home(agentId).profile(),
-		async amend(agentId, change) {
-			const amended = await home(agentId).amend(change);
-			if (!amended) throw unborn();
-			return amended;
-		},
-		trail: async (agentId, cursor, limit) => await home(agentId).trail(cursor, limit),
-		async post(agentId, post) {
-			const posted = await home(agentId).post(post);
-			// Errors lose their class crossing RPC, so the home answers with a value and the refusal
-			// becomes a domain error here.
+		profile: (key) => owned(key, async (stub) => await stub.profile(key.organizationId)),
+		amend: (key, change) =>
+			owned(key, async (stub) => await stub.amend(key.organizationId, change)),
+		trail: (key, cursor, limit) =>
+			owned(key, async (stub) => await stub.trail(key.organizationId, cursor, limit)),
+		async post(key, post) {
+			const posted = await owned(key, async (stub) => await stub.post(key.organizationId, post));
+			// The refusal becomes a domain error here, because errors lose their class crossing RPC.
 			if (posted === 'conflict') throw new ClientIdConflictError();
-			if (!posted) throw unborn();
 			return posted;
 		},
-		messages: async (agentId, after, limit) => await home(agentId).messages(after, limit),
+		messages: (key, after, limit) =>
+			owned(key, async (stub) => await stub.messages(key.organizationId, after, limit)),
 		async arrive(agentId, arrival) {
 			const arrived = await home(agentId).arrive(arrival);
-			if (!arrived) throw unborn();
+			if (arrived === 'not_found') throw new AgentNotFoundError();
 			return arrived;
 		},
-		inbox: async (agentId, query) => await home(agentId).inbox(query),
-		item: async (agentId, itemId) => await home(agentId).item(itemId),
-		hookSecret: async (agentId) => await home(agentId).hookSecret(),
-		async rotateHookSecret(agentId, change) {
-			const rotated = await home(agentId).rotateHookSecret(change);
-			if (!rotated) throw unborn();
-			return rotated;
+		inbox: (key, query) => owned(key, async (stub) => await stub.inbox(key.organizationId, query)),
+		item: (key, itemId) => owned(key, async (stub) => await stub.item(key.organizationId, itemId)),
+		hookSecret: (key) => owned(key, async (stub) => await stub.hookSecret(key.organizationId)),
+		async signingSecret(agentId) {
+			const secret = await home(agentId).signingSecret();
+			if (secret === 'not_found') throw new AgentNotFoundError();
+			return secret;
 		},
-		async issueAddress(agentId, issue) {
-			const issued = await home(agentId).issueAddress(issue);
-			if (!issued) throw unborn();
-			return issued;
+		rotateHookSecret: (key, change) =>
+			owned(key, async (stub) => await stub.rotateHookSecret(key.organizationId, change)),
+		issueAddress: (key, issue) =>
+			owned(key, async (stub) => await stub.issueAddress(key.organizationId, issue)),
+		addresses: (key, cursor, limit) =>
+			owned(key, async (stub) => await stub.addresses(key.organizationId, cursor, limit)),
+		async admission(agentId, addressId) {
+			const stub = home(agentId);
+			let admitted = await stub.admission(addressId);
+			if (admitted === 'unowned' && (await adopt(agentId, stub))) {
+				admitted = await stub.admission(addressId);
+			}
+			return admitted === 'unowned' ? null : admitted;
 		},
-		addresses: async (agentId, cursor, limit) => await home(agentId).addresses(cursor, limit),
-		address: async (agentId, addressId) => await home(agentId).address(addressId),
-		async revokeAddress(agentId, addressId, change) {
-			const revoked = await home(agentId).revokeAddress(addressId, change);
+		async revokeAddress(key, addressId, change) {
+			const revoked = await owned(
+				key,
+				async (stub) => await stub.revokeAddress(key.organizationId, addressId, change)
+			);
 			if (!revoked) throw new AddressNotFoundError();
 			return revoked;
 		}

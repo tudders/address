@@ -1,10 +1,10 @@
 import type { Page } from '$lib/shared/keyset-cursor';
-import { pageLimit, type AgentListing, type AgentProfile } from '../domain/agent';
+import { pageLimit, type AgentProfile } from '../domain/agent';
 import { parseInboxQuery, type InboxEntry } from '../domain/item';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 import type { IssuedAddress } from '../domain/mail-address';
-import type { HookSecret, ItemView } from '../ports/agent-homes';
+import type { HomeKey, HookSecret, ItemView } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
 
 /** An inbox read as a client asks for it: every filter optional, `before` a previous `next`. */
@@ -18,9 +18,13 @@ export interface InboxRequest {
 }
 
 export interface OpenedHome {
-	readonly listing: AgentListing;
-	/** Each read is a call to the home, made only when asked for, so a caller pays for what it uses. */
-	profile(): Promise<AgentProfile | null>;
+	readonly agentId: string;
+	/**
+	 * Each read is one call to the home, made only when asked for, so a caller pays for what it uses.
+	 * The home checks the caller's organisation on every read: each throws `AgentNotFoundError` when
+	 * the agent was never born or belongs to someone else.
+	 */
+	profile(): Promise<AgentProfile>;
 	trail(cursor?: string | null, limit?: number): Promise<Page<Receipt>>;
 	/** The conversation's change feed after `after`, oldest change first (see `AgentHomes`). */
 	messages(after?: string | null, limit?: number): Promise<Page<Message>>;
@@ -37,31 +41,33 @@ export interface OpenedHome {
 	addresses(cursor?: string | null, limit?: number): Promise<Page<IssuedAddress>>;
 }
 
+/** The owner-scoped key for a request: the agent, and the caller's organisation. Nothing else. */
+export function keyOf(input: { agentId: string; organizationId: string }): HomeKey {
+	return { agentId: input.agentId, organizationId: input.organizationId };
+}
+
 /**
- * Finds an agent through the directory, scoped to the caller's organisation. Null means "not found"
- * whether the agent does not exist or belongs to someone else: the answer to an outsider must not
- * reveal which. Opening wakes nothing. The home is called only by the reads the caller makes.
+ * The caller's organisation's view of one agent's home. Opening reads nothing and wakes nothing: the
+ * directory is not asked, and the home answers "not found" on the first read when the caller's
+ * organisation does not own it, which is the same answer whether the agent does not exist or
+ * belongs to someone else.
  */
-export async function openHome(
+export function openHome(
 	deps: AgentsDependencies,
 	input: { organizationId: string; agentId: string }
-): Promise<OpenedHome | null> {
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return null;
-
+): OpenedHome {
+	const key = keyOf(input);
 	return {
-		listing,
-		profile: () => deps.homes.profile(listing.agentId),
-		trail: (cursor = null, limit) => deps.homes.trail(listing.agentId, cursor, pageLimit(limit)),
-		messages: (after = null, limit) =>
-			deps.homes.messages(listing.agentId, after, pageLimit(limit)),
+		agentId: key.agentId,
+		profile: () => deps.homes.profile(key),
+		trail: (cursor = null, limit) => deps.homes.trail(key, cursor, pageLimit(limit)),
+		messages: (after = null, limit) => deps.homes.messages(key, after, pageLimit(limit)),
 		async inbox(request = {}) {
 			const query = parseInboxQuery({ ...request, limit: pageLimit(request.limit) });
-			return deps.homes.inbox(listing.agentId, query);
+			return deps.homes.inbox(key, query);
 		},
-		item: (itemId) => deps.homes.item(listing.agentId, itemId),
-		hookSecret: () => deps.homes.hookSecret(listing.agentId),
-		addresses: (cursor = null, limit) =>
-			deps.homes.addresses(listing.agentId, cursor, pageLimit(limit))
+		item: (itemId) => deps.homes.item(key, itemId),
+		hookSecret: () => deps.homes.hookSecret(key),
+		addresses: (cursor = null, limit) => deps.homes.addresses(key, cursor, pageLimit(limit))
 	};
 }

@@ -43,6 +43,7 @@ import type { TranscriptSegment } from './ports/voice';
 
 export {
 	AddressNotFoundError,
+	AgentLimitError,
 	AgentNotFoundError,
 	AgentsError,
 	ClientIdConflictError,
@@ -86,9 +87,11 @@ export function agentEmailDomain(env: Env): string | null {
 }
 
 export function createAgents(env: Env, options: { owners?: OwnerContacts } = {}) {
+	const directory = createAgentDirectory(env.DB);
 	const deps: ArrivalDependencies = {
-		directory: createAgentDirectory(env.DB),
-		homes: createAgentHomes(env.AGENT_HOME),
+		directory,
+		// The directory is read only to adopt a home born before stage 4, once.
+		homes: createAgentHomes(env.AGENT_HOME, { ownerOf: (agentId) => directory.findById(agentId) }),
 		routes: createKvMailRoutes(env.MAIL_ROUTES),
 		newAgentId: () => newAgentId(),
 		newId: () => crypto.randomUUID(),
@@ -128,13 +131,17 @@ export function createAgents(env: Env, options: { owners?: OwnerContacts } = {})
 			limit?: number
 		): Promise<Page<AgentListing>> =>
 			deps.directory.listForOrganisation(organizationId, cursor, pageLimit(limit)),
-		/** One indexed read. Use it to check ownership without waking the agent's home. */
+		/**
+		 * One indexed directory read. For callers that are not yet agent paths (thinking pages, acting
+		 * in a place); agent paths ask the home, which checks ownership itself.
+		 */
 		find: (organizationId: string, agentId: string): Promise<AgentListing | null> =>
 			isAgentId(agentId)
 				? deps.directory.findInOrganisation(organizationId, agentId)
 				: Promise.resolve(null),
-		open: (organizationId: string, agentId: string): Promise<OpenedHome | null> =>
-			isAgentId(agentId) ? openHome(deps, { organizationId, agentId }) : Promise.resolve(null)
+		/** Reads nothing until asked; null only for something that can never be an agent id. */
+		open: (organizationId: string, agentId: string): OpenedHome | null =>
+			isAgentId(agentId) ? openHome(deps, { organizationId, agentId }) : null
 	};
 }
 

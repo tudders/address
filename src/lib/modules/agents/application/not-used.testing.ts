@@ -1,4 +1,6 @@
-import type { AgentHomes } from '../ports/agent-homes';
+import { AgentNotFoundError } from '../domain/errors';
+import type { AgentDirectory } from '../ports/agent-directory';
+import type { AgentHomes, HomeKey } from '../ports/agent-homes';
 import type { MailRoutes } from '../ports/mail-routes';
 
 // For tests only: the parts of a fake home, and of the mail routes, that a use case never touches.
@@ -12,22 +14,51 @@ export const inboxNotUsed: Pick<
 	| 'inbox'
 	| 'item'
 	| 'hookSecret'
+	| 'signingSecret'
 	| 'rotateHookSecret'
 	| 'issueAddress'
 	| 'addresses'
-	| 'address'
+	| 'admission'
 	| 'revokeAddress'
 > = {
 	arrive: notUsed,
 	inbox: notUsed,
 	item: notUsed,
 	hookSecret: notUsed,
+	signingSecret: notUsed,
 	rotateHookSecret: notUsed,
 	issueAddress: notUsed,
 	addresses: notUsed,
-	address: notUsed,
+	admission: notUsed,
 	revokeAddress: notUsed
 };
+
+/**
+ * A directory that fails the test if an agent path reads it (stage 4: the home checks ownership).
+ * Birth and listing are the only calls allowed to reach it, and a test that wants them overrides
+ * them.
+ */
+export const directoryNotRead: AgentDirectory = {
+	register: notUsed,
+	release: notUsed,
+	listForOrganisation: notUsed,
+	firstInOrganisation: notUsed,
+	findInOrganisation: notUsed,
+	findById: notUsed,
+	project: notUsed
+};
+
+/**
+ * What a real home does before answering an owner-scoped call: refuse, as not found, any key that is
+ * not this agent in its owner's organisation.
+ */
+export function ownerCheck(owner: { agentId: string; organizationId: string }) {
+	return (key: HomeKey): void => {
+		if (key.agentId !== owner.agentId || key.organizationId !== owner.organizationId) {
+			throw new AgentNotFoundError();
+		}
+	};
+}
 
 export const routesNotUsed: MailRoutes = { put: notUsed, find: notUsed };
 

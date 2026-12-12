@@ -1,12 +1,8 @@
 import { parseAmendment, type AgentProfile } from '../domain/agent';
-import {
-	AgentNotFoundError,
-	AgentsError,
-	HomeUnavailableError,
-	InvalidAmendmentError
-} from '../domain/errors';
+import { AgentsError, HomeUnavailableError, InvalidAmendmentError } from '../domain/errors';
 import type { Receipt } from '../domain/receipt';
 import type { AgentsDependencies } from './dependencies';
+import { keyOf } from './open-home';
 
 export interface AmendAgentInput {
 	readonly organizationId: string;
@@ -38,11 +34,8 @@ export async function amendAgent(
 		throw error;
 	}
 
-	const listing = await deps.directory.findInOrganisation(input.organizationId, input.agentId);
-	if (!listing) return { ok: false, error: new AgentNotFoundError() };
-
 	try {
-		const value = await deps.homes.amend(listing.agentId, {
+		const value = await deps.homes.amend(keyOf(input), {
 			amendment,
 			actor: `user:${input.userId}`,
 			at: deps.now()

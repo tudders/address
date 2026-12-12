@@ -17,7 +17,7 @@
 		MessagesSquare,
 		Receipt as ReceiptIcon
 	} from '@lucide/svelte';
-	import type { AgentListing, AgentProfile } from '../domain/agent';
+	import type { AgentProfile } from '../domain/agent';
 	import type { InboxEntry } from '../domain/item';
 	import type { IssuedAddress } from '../domain/mail-address';
 	import type { Message } from '../domain/message';
@@ -27,7 +27,7 @@
 	import AgentInbox from './agent-inbox.svelte';
 
 	let {
-		listing,
+		agent,
 		profile,
 		messages,
 		inbox,
@@ -37,7 +37,8 @@
 		addresses,
 		trail
 	}: {
-		listing: AgentListing;
+		/** Who the agent is, from its home; read before the page renders (it is the ownership check). */
+		agent: Pick<AgentProfile, 'agentId' | 'address' | 'name'>;
 		profile: Promise<AgentProfile | null>;
 		/** The first page of the conversation. The chat section catches up from there on its own. */
 		messages: Promise<Page<Message>>;
@@ -67,13 +68,13 @@
 				<Bot class="size-6" aria-hidden="true" />
 			</div>
 			<div>
-				<h1 class="text-3xl font-semibold tracking-tight">{listing.name}</h1>
+				<h1 class="text-3xl font-semibold tracking-tight">{agent.name}</h1>
 				<code class="text-sm text-muted-foreground" data-testid="agent-address"
-					>{listing.address}</code
+					>{agent.address}</code
 				>
 			</div>
 			<a
-				href={resolve('/app/agents/[agent]/thinking', { agent: listing.agentId })}
+				href={resolve('/app/agents/[agent]/thinking', { agent: agent.agentId })}
 				class="ml-auto inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
 			>
 				<Brain class="size-4" aria-hidden="true" /> Models and budget
@@ -117,7 +118,7 @@
 		{#await messages}
 			<div class="h-40 animate-pulse rounded-lg border bg-muted/40" aria-label="Loading chat"></div>
 		{:then first}
-			<AgentChat agentId={listing.agentId} agent={listing.address} {first} />
+			<AgentChat agentId={agent.agentId} agent={agent.address} {first} />
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The conversation could not be read.</p>
 		{/await}
@@ -128,7 +129,7 @@
 			<Inbox class="size-5" aria-hidden="true" /> Inbox
 		</h2>
 		<p class="text-sm text-muted-foreground">
-			Everything that reached {listing.address}, on every channel, stored once and searchable.
+			Everything that reached {agent.address}, on every channel, stored once and searchable.
 		</p>
 		{#await inbox}
 			<div
@@ -136,7 +137,7 @@
 				aria-label="Loading inbox"
 			></div>
 		{:then first}
-			<AgentInbox agentId={listing.agentId} {first} />
+			<AgentInbox agentId={agent.agentId} {first} />
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The inbox could not be read.</p>
 		{/await}
@@ -155,7 +156,7 @@
 					></div>
 				{:then [current, issued]}
 					<AgentAddresses
-						agentId={listing.agentId}
+						agentId={agent.agentId}
 						{hookUrl}
 						{emailDomain}
 						addresses={issued}

@@ -24,7 +24,7 @@ const feedQuery = createValidator<{ after?: string; limit?: string }>({
 
 export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
-		const home = await openOwned(ownerOf(platform, locals), params.agent);
+		const home = openOwned(ownerOf(platform, locals), params.agent);
 		const { after, limit } = readQuery(url, feedQuery);
 		return json(await home.messages(after || null, limit ? Number(limit) : undefined));
 	});

@@ -17,6 +17,7 @@ const birth = {
 	agentId: 'agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
+	owner: { organizationId: 'org-a', bornBy: 'user:alice', jurisdiction: null },
 	actor: 'user:alice',
 	bornAt: t0,
 	ownerAddress: {

@@ -62,10 +62,13 @@
 	"observability": {
 		"logs": {
 			"enabled": true,
-			"invocation_logs": true
+			"invocation_logs": true,
+			// Keep one request in ten: at scale, every request logged is a bill (scale review finding 12).
+			"head_sampling_rate": 0.1
 		},
 		"traces": {
-			"enabled": true
+			"enabled": true,
+			"head_sampling_rate": 0.1
 		}
 	},
 

@@ -290,3 +290,70 @@ test('the agents API refuses what it must, in the documented shape', async ({ pa
 	const signedOut = await anonymous.request.get(new URL('/api/agents', page.url()).href);
 	expect(signedOut.status()).toBe(401);
 });
+
+// Stage 4: the home owns itself. See features/agents/stage4/docs/E2E.md.
+
+test("an agent's home refuses another organisation and a never-born id, with no directory between", async ({
+	page,
+	browser
+}) => {
+	await signInFresh(page);
+	const id: string = (
+		await (await page.request.post('/api/agents', { data: { name: 'Scout', purpose: 'P' } })).json()
+	).agent.id;
+	// Well formed, never born: 26 characters of the id alphabet.
+	const unborn = '0000000000000000000000000z';
+
+	const stranger = await (await browser.newContext()).newPage();
+	await signInFresh(stranger);
+	const api = stranger.request;
+	for (const [label, pending] of [
+		['profile', api.get(`/api/agents/${id}`)],
+		['messages', api.get(`/api/agents/${id}/messages`)],
+		['inbox', api.get(`/api/agents/${id}/inbox`)],
+		['trail', api.get(`/api/agents/${id}/trail`)],
+		['addresses', api.get(`/api/agents/${id}/addresses`)],
+		['hook', api.get(`/api/agents/${id}/hook`)],
+		['send', api.post(`/api/agents/${id}/messages`, { data: { body: 'hi', clientId: 'c-1' } })],
+		['amend', api.patch(`/api/agents/${id}`, { data: { name: 'Mine now' } })],
+		['rotate', api.post(`/api/agents/${id}/hook`, { data: {} })],
+		['issue', api.post(`/api/agents/${id}/addresses`, { data: { givenTo: 'x' } })]
+	] as const) {
+		const response = await pending;
+		expect(response.status(), label).toBe(404);
+		expect((await response.json()).error.code, label).toBe('not_found');
+	}
+
+	// The owner still sees their agent, untouched by any of that.
+	const profile = await (await page.request.get(`/api/agents/${id}`)).json();
+	expect(profile.profile).toMatchObject({ name: 'Scout', version: 1 });
+
+	for (const [label, pending] of [
+		['profile', page.request.get(`/api/agents/${unborn}`)],
+		['messages', page.request.get(`/api/agents/${unborn}/messages`)],
+		['webhook', page.request.post(`/hooks/agents/${unborn}`, { data: '{}' })]
+	] as const) {
+		expect((await pending).status(), label).toBe(404);
+	}
+	await page.goto(`/app/agents/${unborn}`);
+	await expect(page.getByText('Agent not found.')).toBeVisible();
+});
+
+test('an organisation can birth five agents, and the sixth is refused plainly', async ({
+	page
+}) => {
+	await signInFresh(page);
+	const api = page.request;
+	for (let n = 1; n <= 5; n++) {
+		const born = await api.post('/api/agents', { data: { name: `Agent ${n}`, purpose: 'P' } });
+		expect(born.status()).toBe(201);
+	}
+
+	const sixth = await api.post('/api/agents', { data: { name: 'Agent 6', purpose: 'P' } });
+	expect(sixth.status()).toBe(403);
+	expect((await sixth.json()).error).toMatchObject({
+		code: 'agent_limit',
+		message: 'An organisation can have at most 5 agents for now.'
+	});
+	expect((await (await api.get('/api/agents?limit=10')).json()).items).toHaveLength(5);
+});

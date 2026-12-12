@@ -53,6 +53,13 @@ export class AgentNotFoundError extends AgentsError {
 	}
 }
 
+/** The organisation already has as many agents as it may birth. Nothing was made. */
+export class AgentLimitError extends AgentsError {
+	constructor(limit: number) {
+		super(`An organisation can have at most ${limit} agents for now.`, 'agent_limit');
+	}
+}
+
 /** A request to issue a mail address that can never succeed as written. The route answers 400. */
 export class InvalidAddressRequestError extends AgentsError {
 	constructor(message: string) {
@@ -137,6 +144,7 @@ export function statusOf(error: AgentsError): number {
 		error instanceof AddressNotFoundError
 	)
 		return 404;
+	if (error instanceof AgentLimitError) return 403;
 	if (error instanceof ClientIdConflictError) return 409;
 	if (error instanceof HomeUnavailableError) return 503;
 	return 500;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { birthAgent } from './birth-agent';
-import { HomeUnavailableError, InvalidBirthError } from '../domain/errors';
+import { AgentLimitError, HomeUnavailableError, InvalidBirthError } from '../domain/errors';
 import type { AgentListing } from '../domain/agent';
 import type { AgentDirectory } from '../ports/agent-directory';
 import type { AgentHomes, HomeBirth } from '../ports/agent-homes';
@@ -30,6 +30,12 @@ function memoryDirectory(): AgentDirectory & { listings: AgentListing[] } {
 				items: listings.filter((listing) => listing.organizationId === organizationId),
 				next: null
 			};
+		},
+		async firstInOrganisation(organizationId, limit) {
+			return listings
+				.filter((listing) => listing.organizationId === organizationId)
+				.slice(0, limit)
+				.map((listing) => listing.agentId);
 		},
 		async findInOrganisation(organizationId, agentId) {
 			return (
@@ -78,7 +84,7 @@ function memoryHomes(options: { fail?: boolean } = {}): AgentHomes & { births: H
 			);
 		},
 		async profile() {
-			return null;
+			throw new Error('Not used by birth.');
 		},
 		async amend() {
 			throw new Error('Not used by birth.');
@@ -128,6 +134,7 @@ describe('birthing an agent', () => {
 			purpose: 'Find gardening forums worth joining',
 			organizationId: 'org-a',
 			bornByUserId: 'user-1',
+			jurisdiction: null,
 			bornAt
 		});
 		expect(result.value.receipt).toMatchObject({
@@ -138,6 +145,36 @@ describe('birthing an agent', () => {
 			causeId: null
 		});
 		expect(world.homes.births).toHaveLength(1);
+	});
+
+	it('records in the home who owns the agent, who birthed it, and where it lives', async () => {
+		const world = deps();
+
+		await birthAgent(world, scout);
+
+		expect(world.homes.births[0].owner).toEqual({
+			organizationId: 'org-a',
+			bornBy: 'user:user-1',
+			jurisdiction: null
+		});
+	});
+
+	it('refuses a sixth agent in one organisation, and makes nothing for it', async () => {
+		const world = deps();
+		for (let n = 0; n < 5; n++) {
+			expect((await birthAgent(world, scout)).ok).toBe(true);
+		}
+
+		const sixth = await birthAgent(world, scout);
+		const elsewhere = await birthAgent(world, { ...scout, organizationId: 'org-b' });
+
+		expect(sixth).toEqual({ ok: false, error: expect.any(AgentLimitError) });
+		expect(sixth.ok === false && sixth.error.message).toBe(
+			'An organisation can have at most 5 agents for now.'
+		);
+		expect(elsewhere.ok).toBe(true);
+		expect(world.homes.births).toHaveLength(6);
+		expect(world.routes.routes.size).toBe(6);
 	});
 
 	it("gives the owner the agent's first mail address, routed and recorded with the birth", async () => {
@@ -157,7 +194,8 @@ describe('birthing an agent', () => {
 		expect(address.localPart).toMatch(/^scout\./);
 		expect(world.routes.routes.get(address.localPart)).toEqual({
 			agentId: 'agent-1',
-			addressId: address.id
+			addressId: address.id,
+			jurisdiction: null
 		});
 		expect(world.homes.births[0].ownerAddress).toMatchObject({
 			id: address.id,

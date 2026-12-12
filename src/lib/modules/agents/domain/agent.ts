@@ -9,8 +9,24 @@ export { isAgentId, newAgentId } from './ids';
 
 export const agentRules = {
 	nameMax: 60,
-	purposeMax: 500
+	purposeMax: 500,
+	/** How many agents one organisation may birth, for now ("5 per account", behavioural examples). */
+	perOrganisation: 5
 } as const;
+
+/**
+ * Where an agent's home and data live. Fixed when the home is created and never changed, because a
+ * Durable Object cannot move between jurisdictions. Null is no jurisdiction: every agent today.
+ */
+export type Jurisdiction = 'eu' | 'fedramp' | null;
+
+/** Who an agent belongs to, as its home records it. */
+export interface HomeOwner {
+	readonly organizationId: string;
+	/** Canonical key of who birthed it, `user:<id>`. */
+	readonly bornBy: string;
+	readonly jurisdiction: Jurisdiction;
+}
 
 /** 26 lowercase base32 characters (`ids.ts`). */
 export type AgentId = string;
@@ -31,6 +47,7 @@ export interface AgentListing {
 	readonly purpose: string;
 	readonly organizationId: string;
 	readonly bornByUserId: string;
+	readonly jurisdiction: Jurisdiction;
 	readonly bornAt: Date;
 }
 

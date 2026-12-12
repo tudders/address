@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import type { HomeOwner } from '../../domain/agent';
 import type { InboxQuery } from '../../domain/item';
 import type { TurnOutcome } from '../../domain/message';
 import type {
@@ -17,6 +18,13 @@ import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
 import { deliverOutbox } from './deliver-outbox';
 
+/**
+ * Why an owner-scoped call was not answered. Errors lose their class crossing RPC, so the home
+ * answers with a value: `not_found` (never born, or another organisation's), or `unowned` (born
+ * before stage 4; the caller adopts it from the directory and asks again).
+ */
+export type HomeRefusal = 'not_found' | 'unowned';
+
 // One agent's private home (ADR 0004). Its SQLite database is the source of truth for everything
 // that happens to and by the agent. The object is single-threaded, so receipts are ordered without
 // locks, and it costs nothing while idle.
@@ -30,8 +38,8 @@ export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
 	/**
-	 * Where messages go to be answered. Stage 2 answers "received" at once. Step 4 swaps this for a
-	 * Queue producer whose consumer settles through `settle` below; nothing else changes.
+	 * Where messages go to be answered. Stage 2 answers "received" at once. A later stage swaps this
+	 * for a Queue producer whose consumer settles through `settle` below; nothing else changes.
 	 */
 	private readonly turns: Turns = placeholderTurns;
 	/**
@@ -39,15 +47,17 @@ export class AgentHome extends DurableObject<Env> {
 	 * wait past the watermark for free. Plugging one in also arms the alarm on every arrival.
 	 */
 	private readonly interpreter: Interpreter | null = null;
+	/** False until birth. An unborn home answers every call from nothing and writes nothing. */
+	private born = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.store = new AgentStore(ctx.storage);
 		this.directory = createAgentDirectory(env.DB);
 		ctx.blockConcurrencyWhile(async () => {
-			this.store.migrate();
+			this.born = this.store.wake();
 			// An outbox left behind by a delivery that exhausted its retries is picked up again here.
-			if (this.store.pending(1).length > 0) await this.armDelivery();
+			if (this.born && this.store.pending(1).length > 0) await this.armDelivery();
 		});
 	}
 
@@ -55,84 +65,126 @@ export class AgentHome extends DurableObject<Env> {
 		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
 	}
 
+	/** Null when the caller's organisation owns this home; otherwise why not. */
+	private refusal(organizationId: string): HomeRefusal | null {
+		if (!this.born) return 'not_found';
+		const owner = this.store.owner();
+		if (owner === null) return 'not_found';
+		if (owner === 'unowned') return 'unowned';
+		return owner.organizationId === organizationId ? null : 'not_found';
+	}
+
 	async birth(birth: HomeBirth) {
-		return this.store.birth(birth);
+		const receipt = await this.store.birth(birth);
+		this.born = true;
+		return receipt;
 	}
 
-	async profile() {
-		return this.store.profile();
+	/** Records the owner of a home born before stage 4. Changes nothing in a home that has one. */
+	async adopt(owner: HomeOwner) {
+		if (!this.born) return null;
+		return this.store.adopt(owner, new Date());
 	}
 
-	async amend(change: HomeAmendment) {
+	async profile(organizationId: string) {
+		return this.refusal(organizationId) ?? this.store.profile() ?? 'not_found';
+	}
+
+	async amend(organizationId: string, change: HomeAmendment) {
+		const refused = this.refusal(organizationId);
+		if (refused) return refused;
 		const amended = await this.store.amend(change);
 		if (amended) await this.armDelivery();
-		return amended;
+		return amended ?? 'not_found';
 	}
 
-	async trail(cursor: string | null, limit: number) {
-		return this.store.trail(cursor, limit);
+	async trail(organizationId: string, cursor: string | null, limit: number) {
+		return this.refusal(organizationId) ?? this.store.trail(cursor, limit);
 	}
 
 	/** Stores the message and returns at once. The answer arrives through the outbox alarm. */
-	async post(post: HomePost) {
+	async post(organizationId: string, post: HomePost) {
+		const refused = this.refusal(organizationId);
+		if (refused) return refused;
 		const posted = await this.store.post(post);
 		if (posted && posted !== 'conflict') await this.armDelivery();
-		return posted;
+		return posted ?? 'not_found';
 	}
 
-	async messages(after: string | null, limit: number) {
-		return this.store.messages(after, limit);
+	async messages(organizationId: string, after: string | null, limit: number) {
+		return this.refusal(organizationId) ?? this.store.messages(after, limit);
 	}
 
 	/** Stores an email, webhook, or voice item and returns at once. Nothing thinks about it here. */
 	async arrive(arrival: HomeArrival) {
+		if (!this.born) return 'not_found' as const;
 		const arrived = this.store.arrive(arrival);
 		if (arrived && !arrived.duplicate && this.interpreter) await this.armDelivery();
-		return arrived;
+		return arrived ?? ('not_found' as const);
 	}
 
-	async inbox(query: InboxQuery) {
-		return this.store.inbox(query);
+	async inbox(organizationId: string, query: InboxQuery) {
+		return this.refusal(organizationId) ?? this.store.inbox(query);
 	}
 
-	async item(itemId: string) {
-		return this.store.item(itemId);
+	async item(organizationId: string, itemId: string) {
+		return this.refusal(organizationId) ?? this.store.item(itemId);
 	}
 
-	async hookSecret() {
+	async hookSecret(organizationId: string) {
+		return this.refusal(organizationId) ?? this.store.hookSecret();
+	}
+
+	/** The webhook secret, for checking a delivery addressed to this agent. */
+	async signingSecret() {
+		if (!this.born || !this.store.profile()) return 'not_found' as const;
 		return this.store.hookSecret();
 	}
 
-	async rotateHookSecret(change: { actor: string; at: Date }) {
-		return this.store.rotateHookSecret(change);
+	async rotateHookSecret(organizationId: string, change: { actor: string; at: Date }) {
+		return (
+			this.refusal(organizationId) ?? (await this.store.rotateHookSecret(change)) ?? 'not_found'
+		);
 	}
 
-	async issueAddress(issue: AddressIssue) {
-		return this.store.issueAddress(issue);
+	async issueAddress(organizationId: string, issue: AddressIssue) {
+		return this.refusal(organizationId) ?? (await this.store.issueAddress(issue)) ?? 'not_found';
 	}
 
-	async addresses(cursor: string | null, limit: number) {
-		return this.store.addresses(cursor, limit);
+	async addresses(organizationId: string, cursor: string | null, limit: number) {
+		return this.refusal(organizationId) ?? this.store.addresses(cursor, limit);
 	}
 
-	async address(addressId: string) {
-		return this.store.address(addressId);
+	/** For mail to one of this agent's addresses: the address, and who owns the home. */
+	async admission(addressId: string) {
+		if (!this.born) return null;
+		const owner = this.store.owner();
+		if (owner === null) return null;
+		if (owner === 'unowned') return 'unowned' as const;
+		const address = this.store.address(addressId);
+		return address ? { address, organizationId: owner.organizationId } : null;
 	}
 
-	async revokeAddress(addressId: string, change: { actor: string; at: Date }) {
-		return this.store.revokeAddress(addressId, change);
+	async revokeAddress(
+		organizationId: string,
+		addressId: string,
+		change: { actor: string; at: Date }
+	) {
+		return this.refusal(organizationId) ?? (await this.store.revokeAddress(addressId, change));
 	}
 
 	/**
-	 * How a turn that was answered elsewhere comes home (step 4's Queue consumer). Idempotent: a
-	 * message settles once, and a repeat changes nothing.
+	 * How a turn that was answered elsewhere comes home (a later stage's Queue consumer). Idempotent:
+	 * a message settles once, and a repeat changes nothing.
 	 */
 	async settle(messageId: string, outcome: TurnOutcome) {
+		if (!this.born) return null;
 		return this.store.settle(messageId, outcome, new Date());
 	}
 
 	/** Delivers the outbox in order. A failure throws, and the platform retries the alarm. */
 	async alarm(): Promise<void> {
+		if (!this.born) return;
 		await deliverOutbox(this.store, {
 			directory: this.directory,
 			turns: this.turns,

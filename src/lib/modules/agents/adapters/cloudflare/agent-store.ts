@@ -1,5 +1,10 @@
 import { decodeCursor, pageFrom, type Page } from '$lib/shared/keyset-cursor';
-import { addressOf, type AgentProfile } from '../../domain/agent';
+import {
+	addressOf,
+	type AgentProfile,
+	type HomeOwner,
+	type Jurisdiction
+} from '../../domain/agent';
 import { monotonicIds } from '../../domain/ids';
 import { addressTarget, type IssuedAddress, type MailPolicy } from '../../domain/mail-address';
 import {
@@ -151,8 +156,18 @@ const migrations: readonly (readonly string[])[] = [
 			receipt_id TEXT NOT NULL REFERENCES receipt (id)
 		)`,
 		`CREATE INDEX mail_address_issued_at_id_idx ON mail_address (issued_at, id)`
+	],
+	// 6. The home owns itself (stage 4): which organisation it belongs to, who birthed it, and the
+	// jurisdiction it was created in. Null in a home born before this stage until it is adopted.
+	[
+		`ALTER TABLE profile ADD COLUMN organization_id TEXT`,
+		`ALTER TABLE profile ADD COLUMN born_by TEXT`,
+		`ALTER TABLE profile ADD COLUMN jurisdiction TEXT`
 	]
 ];
+
+/** Who records the owner of a home born before stage 4, from the directory's listing. */
+export const adoptionActor = 'platform:directory';
 
 export const schemaVersion = migrations.length;
 
@@ -176,6 +191,9 @@ type ProfileRow = {
 	version: number;
 	discoverable: number;
 	born_at: number;
+	organization_id: string | null;
+	born_by: string | null;
+	jurisdiction: string | null;
 };
 
 type ReceiptRow = {
@@ -308,6 +326,15 @@ function randomSecret(): string {
 	return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** The hashed content of an ownership record. */
+function ownershipOf(owner: HomeOwner): string {
+	return JSON.stringify({
+		organizationId: owner.organizationId,
+		bornBy: owner.bornBy,
+		jurisdiction: owner.jurisdiction
+	});
+}
+
 /** The hashed content of a profile version: what the agent is, not when or by whom. */
 function constitutionOf(
 	profile: Pick<AgentProfile, 'name' | 'purpose'> & { discoverable?: boolean }
@@ -377,6 +404,76 @@ export class AgentStore {
 		);
 	}
 
+	/**
+	 * Whether this home was ever born. Reads only the schema, so asking writes nothing: a name that
+	 * was never born must store nothing (`scale.md` rule 11). A home from before schema versioning
+	 * has a profile table and no meta table, so either counts.
+	 */
+	isBorn(): boolean {
+		return (
+			this.storage.sql
+				.exec<{ name: string }>(
+					`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'profile') LIMIT 1`
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/**
+	 * Brings a born home up to date and says whether it was born. An unborn home is left untouched,
+	 * so every read on it answers from nothing, at no write cost.
+	 */
+	wake(): boolean {
+		if (!this.isBorn()) return false;
+		this.migrate();
+		return true;
+	}
+
+	/**
+	 * Who owns this home. Null: never born. `unowned`: born before stage 4 and not yet adopted.
+	 */
+	owner(): HomeOwner | 'unowned' | null {
+		const row = this.profileRow();
+		if (!row) return null;
+		if (!row.organization_id || !row.born_by) return 'unowned';
+		return {
+			organizationId: row.organization_id,
+			bornBy: row.born_by,
+			jurisdiction: (row.jurisdiction as Jurisdiction) ?? null
+		};
+	}
+
+	/**
+	 * Records the owner of a home born before stage 4, from the directory, with a `grant` receipt on
+	 * `agent:<id>/owner`. Fills an empty owner only: a home that has one keeps it, and the answer is
+	 * null (nothing written). Null too when the home was never born.
+	 */
+	async adopt(owner: HomeOwner, at: Date): Promise<Receipt | null> {
+		const row = this.profileRow();
+		if (!row || this.owner() !== 'unowned') return null;
+		const receipt = chainReceipt(
+			{
+				actor: adoptionActor,
+				verb: 'grant',
+				target: `${addressOf(row.agent_id)}/owner`,
+				targetVersion: 1,
+				result: 'ok',
+				contentHash: await sha256(ownershipOf(owner))
+			},
+			{ id: this.newId(), occurredAt: at, cause: null }
+		);
+		this.storage.transactionSync(() => {
+			this.insertReceipt(receipt);
+			this.storage.sql.exec(
+				`UPDATE profile SET organization_id = ?, born_by = ?, jurisdiction = ?`,
+				owner.organizationId,
+				owner.bornBy,
+				owner.jurisdiction
+			);
+		});
+		return receipt;
+	}
+
 	private profileRow(): ProfileRow | undefined {
 		return this.storage.sql.exec<ProfileRow>('SELECT * FROM profile LIMIT 1').toArray()[0];
 	}
@@ -403,6 +500,8 @@ export class AgentStore {
 	}
 
 	async birth(birth: HomeBirth): Promise<Receipt> {
+		// Birth is the one write that may create the schema (`wake` never does for an unborn home).
+		this.migrate();
 		const sql = this.storage.sql;
 		const existing = this.profileRow();
 		if (existing) {
@@ -440,13 +539,16 @@ export class AgentStore {
 		this.storage.transactionSync(() => {
 			if (!existing) {
 				sql.exec(
-					`INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at)
-					 VALUES (?, ?, ?, 1, ?, ?)`,
+					`INSERT INTO profile (agent_id, name, purpose, version, born_at, updated_at,
+					 organization_id, born_by, jurisdiction) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)`,
 					birth.agentId,
 					birth.name,
 					birth.purpose,
 					birth.bornAt.getTime(),
-					birth.bornAt.getTime()
+					birth.bornAt.getTime(),
+					birth.owner.organizationId,
+					birth.owner.bornBy,
+					birth.owner.jurisdiction
 				);
 			}
 			this.insertReceipt(receipt);

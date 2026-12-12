@@ -1,0 +1,1 @@
+ALTER TABLE `agent_listing` ADD `jurisdiction` text;

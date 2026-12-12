@@ -2,7 +2,7 @@ import { and, desc, eq, lt, or } from 'drizzle-orm';
 
 import { getDb } from '$lib/platform/database/client';
 import { decodeCursor, pageFrom } from '$lib/shared/keyset-cursor';
-import { addressOf, type AgentListing } from '../../domain/agent';
+import { addressOf, type AgentListing, type Jurisdiction } from '../../domain/agent';
 import * as schema from './schema';
 import type { AgentDirectory } from '../../ports/agent-directory';
 
@@ -14,6 +14,7 @@ function toListing(row: schema.AgentListingRow): AgentListing {
 		purpose: row.purpose,
 		organizationId: row.organizationId,
 		bornByUserId: row.bornByUserId,
+		jurisdiction: (row.jurisdiction as Jurisdiction) ?? null,
 		bornAt: row.createdAt
 	};
 }
@@ -34,6 +35,7 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 					name: listing.name,
 					purpose: listing.purpose,
 					profileVersion: 1,
+					jurisdiction: listing.jurisdiction,
 					createdAt: listing.bornAt,
 					updatedAt: listing.bornAt
 				})
@@ -69,6 +71,18 @@ export function createAgentDirectory(d1: D1Database | D1DatabaseSession): AgentD
 				at: listing.bornAt,
 				id: listing.agentId
 			}));
+		},
+
+		async firstInOrganisation(organizationId, limit) {
+			// One range on (organization_id, created_at, id), answered from the index alone.
+			const rows = await db
+				.select({ id: table.id })
+				.from(table)
+				.where(eq(table.organizationId, organizationId))
+				.orderBy(desc(table.createdAt), desc(table.id))
+				.limit(limit)
+				.all();
+			return rows.map((row) => row.id);
 		},
 
 		async findInOrganisation(organizationId, agentId) {

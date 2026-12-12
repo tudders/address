@@ -1,5 +1,4 @@
 import {
-	AgentNotFoundError,
 	AgentsError,
 	HookNotConfiguredError,
 	InvalidArrivalError,
@@ -39,9 +38,8 @@ export async function receiveHook(
 				true
 			);
 		}
-		const listing = await deps.directory.findById(input.agentId);
-		if (!listing) throw new AgentNotFoundError();
-		const hook = await deps.homes.hookSecret(listing.agentId);
+		// An agent that was never born answers not found here, from its home: no directory read.
+		const hook = await deps.homes.signingSecret(input.agentId);
 		if (!hook) throw new HookNotConfiguredError();
 		if (!input.signature) {
 			throw new InvalidSignatureError(`send it in the ${hookRules.signatureHeader} header`);
@@ -51,7 +49,7 @@ export async function receiveHook(
 		}
 
 		const delivery = readHookDelivery(input.payload);
-		const value = await deps.homes.arrive(listing.agentId, {
+		const value = await deps.homes.arrive(input.agentId, {
 			at: deps.now(),
 			draft: {
 				channel: 'webhook',

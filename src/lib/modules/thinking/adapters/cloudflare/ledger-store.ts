@@ -242,6 +242,32 @@ export class LedgerStore {
 		migrate(this.storage, migrations);
 	}
 
+	/**
+	 * Whether this ledger was ever written to. Reads only the schema, so asking writes nothing: a
+	 * ledger opened by a page and never used must store nothing (`scale.md` rule 11).
+	 */
+	isBorn(): boolean {
+		return (
+			this.storage.sql
+				.exec<{ name: string }>(
+					`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta' LIMIT 1`
+				)
+				.toArray().length > 0
+		);
+	}
+
+	/** Brings a ledger that exists up to date and says whether it exists. Never creates one. */
+	wake(): boolean {
+		if (!this.isBorn()) return false;
+		this.migrate();
+		return true;
+	}
+
+	/** What an unwritten ledger answers for its settings: the defaults, with nothing stored. */
+	static unbornSettings(): StoredSettings {
+		return defaultSettings;
+	}
+
 	// --- ownership ----------------------------------------------------------------------------
 
 	private owner(): OwnerRow | undefined {

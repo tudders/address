@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AgentListing } from '../domain/agent';
 import {
 	AgentNotFoundError,
 	ClientIdConflictError,
@@ -8,56 +7,48 @@ import {
 	InvalidMessageError
 } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
-import type { AgentDirectory } from '../ports/agent-directory';
-import type { AgentHomes, HomePost } from '../ports/agent-homes';
+import type { AgentHomes, HomeKey, HomePost } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
-import { inboxNotUsed, routesNotUsed, testIds } from './not-used.testing';
+import {
+	directoryNotRead,
+	inboxNotUsed,
+	ownerCheck,
+	routesNotUsed,
+	testIds
+} from './not-used.testing';
 import { openHome } from './open-home';
 import { sendMessage } from './send-message';
 
 const at = new Date('2026-12-09T10:00:00Z');
 
-const scout: AgentListing = {
-	agentId: 'agent-1',
-	address: 'agent:agent-1',
-	name: 'Scout',
-	purpose: 'Find forums',
-	organizationId: 'org-a',
-	bornByUserId: 'user-1',
-	bornAt: at
-};
+const scout = { agentId: 'agent-1', address: 'agent:agent-1', organizationId: 'org-a' } as const;
+const owned = ownerCheck(scout);
 
 function world(options: { homeFails?: 'unreachable' | 'conflict' } = {}) {
-	const posts: { agentId: string; post: HomePost }[] = [];
-	const reads: { agentId: string; after: string | null; limit: number }[] = [];
-
-	const directory: AgentDirectory = {
-		register: async () => {},
-		release: async () => {},
-		listForOrganisation: async () => ({ items: [scout], next: null }),
-		findInOrganisation: async (organizationId, agentId) =>
-			organizationId === scout.organizationId && agentId === scout.agentId ? scout : null,
-		findById: async () => null,
-		project: async () => {}
-	};
+	const posts: { key: HomeKey; post: HomePost }[] = [];
+	const reads: { key: HomeKey; after: string | null; limit: number }[] = [];
 
 	const homes: AgentHomes = {
 		birth: async () => {
 			throw new Error('Not used.');
 		},
-		profile: async () => null,
+		profile: async () => {
+			throw new Error('Not used.');
+		},
 		amend: async () => {
 			throw new Error('Not used.');
 		},
 		trail: async () => ({ items: [], next: null }),
-		async messages(agentId, after, limit) {
-			reads.push({ agentId, after, limit });
+		async messages(key, after, limit) {
+			owned(key);
+			reads.push({ key, after, limit });
 			return { items: [], next: null };
 		},
-		async post(agentId, post) {
+		async post(key, post) {
+			owned(key);
 			if (options.homeFails === 'unreachable') throw new Error('object unreachable');
 			if (options.homeFails === 'conflict') throw new ClientIdConflictError();
-			posts.push({ agentId, post });
+			posts.push({ key, post });
 			return {
 				message: {
 					id: 'm1',
@@ -88,7 +79,8 @@ function world(options: { homeFails?: 'unreachable' | 'conflict' } = {}) {
 	};
 
 	const deps: AgentsDependencies = {
-		directory,
+		// No directory read on the way to the home (stage 4): the home checks ownership.
+		directory: directoryNotRead,
 		homes,
 		routes: routesNotUsed,
 		...testIds(),
@@ -107,7 +99,7 @@ describe('sending a message to an agent', () => {
 
 		expect(posts).toEqual([
 			{
-				agentId: 'agent-1',
+				key: { agentId: 'agent-1', organizationId: 'org-a' },
 				post: {
 					draft: { body: 'Hello', clientId: 'c-1' },
 					author: 'user:user-9',
@@ -122,7 +114,7 @@ describe('sending a message to an agent', () => {
 		expect(result.value.receipt).toMatchObject({ verb: 'post', actor: 'user:user-9' });
 	});
 
-	it('answers not found for another organisation, exactly as for no agent', async () => {
+	it('answers not found for another organisation, exactly as for no agent, from the home', async () => {
 		const { deps, posts } = world();
 
 		const elsewhere = await sendMessage(deps, {
@@ -175,14 +167,23 @@ describe('sending a message to an agent', () => {
 describe("reading an agent's messages", () => {
 	it('reads the change feed after a cursor, with the page limit applied', async () => {
 		const { deps, reads } = world();
-		const home = await openHome(deps, { organizationId: 'org-a', agentId: 'agent-1' });
+		const home = openHome(deps, { organizationId: 'org-a', agentId: 'agent-1' });
 
-		await home?.messages('c9', 5000);
-		await home?.messages();
+		await home.messages('c9', 5000);
+		await home.messages();
 
+		const key = { agentId: 'agent-1', organizationId: 'org-a' };
 		expect(reads).toEqual([
-			{ agentId: 'agent-1', after: 'c9', limit: 200 },
-			{ agentId: 'agent-1', after: null, limit: 50 }
+			{ key, after: 'c9', limit: 200 },
+			{ key, after: null, limit: 50 }
 		]);
+	});
+
+	it("refuses another organisation's reads at the home, and opening reads nothing", async () => {
+		const { deps, reads } = world();
+		const home = openHome(deps, { organizationId: 'org-b', agentId: 'agent-1' });
+
+		await expect(home.messages()).rejects.toBeInstanceOf(AgentNotFoundError);
+		expect(reads).toEqual([]);
 	});
 });

@@ -2,58 +2,53 @@ import { describe, expect, it } from 'vitest';
 
 import { amendAgent } from './amend-agent';
 import type { AgentsDependencies } from './dependencies';
-import { inboxNotUsed, routesNotUsed, testIds } from './not-used.testing';
-import type { AgentListing } from '../domain/agent';
+import {
+	directoryNotRead,
+	inboxNotUsed,
+	ownerCheck,
+	routesNotUsed,
+	testIds
+} from './not-used.testing';
 import { AgentNotFoundError, HomeUnavailableError, InvalidAmendmentError } from '../domain/errors';
 import { chainReceipt } from '../domain/receipt';
-import type { AgentDirectory } from '../ports/agent-directory';
-import type { AgentHomes, HomeAmendment } from '../ports/agent-homes';
+import type { AgentHomes, HomeAmendment, HomeKey } from '../ports/agent-homes';
 
 const at = new Date('2026-12-09T10:00:00Z');
 
-const scout: AgentListing = {
+const scout = {
 	agentId: 'agent-1',
 	address: 'agent:agent-1',
 	name: 'Scout',
 	purpose: 'Find forums',
 	organizationId: 'org-a',
-	bornByUserId: 'user-1',
 	bornAt: at
-};
+} as const;
+const owned = ownerCheck(scout);
 
 function world(options: { homeFails?: boolean } = {}) {
-	const amendments: { agentId: string; change: HomeAmendment }[] = [];
+	const amendments: { key: HomeKey; change: HomeAmendment }[] = [];
 	const projections: unknown[] = [];
-
-	const directory: AgentDirectory = {
-		register: async () => {},
-		release: async () => {},
-		listForOrganisation: async () => ({ items: [scout], next: null }),
-		findInOrganisation: async (organizationId, agentId) =>
-			organizationId === scout.organizationId && agentId === scout.agentId ? scout : null,
-		findById: async () => null,
-		project: async (projection) => {
-			projections.push(projection);
-		}
-	};
 
 	const homes: AgentHomes = {
 		birth: async () => {
 			throw new Error('Not used by amend.');
 		},
-		profile: async () => null,
+		profile: async () => {
+			throw new Error('Not used by amend.');
+		},
 		trail: async () => ({ items: [], next: null }),
 		messages: async () => ({ items: [], next: null }),
 		post: async () => {
 			throw new Error('Not used by amend.');
 		},
 		...inboxNotUsed,
-		async amend(agentId, change) {
+		async amend(key, change) {
+			owned(key);
 			if (options.homeFails) throw new Error('object unreachable');
-			amendments.push({ agentId, change });
+			amendments.push({ key, change });
 			return {
 				profile: {
-					agentId,
+					agentId: key.agentId,
 					address: scout.address,
 					name: change.amendment.name ?? scout.name,
 					purpose: change.amendment.purpose ?? scout.purpose,
@@ -77,7 +72,12 @@ function world(options: { homeFails?: boolean } = {}) {
 	};
 
 	const deps: AgentsDependencies = {
-		directory,
+		directory: {
+			...directoryNotRead,
+			project: async (projection) => {
+				projections.push(projection);
+			}
+		},
 		homes,
 		routes: routesNotUsed,
 		...testIds(),
@@ -98,7 +98,7 @@ describe('amending an agent', () => {
 		if (!result.ok) return;
 		expect(amendments).toEqual([
 			{
-				agentId: 'agent-1',
+				key: { agentId: 'agent-1', organizationId: 'org-a' },
 				change: { amendment: { name: 'Scout II', discoverable: false }, actor: 'user:user-9', at }
 			}
 		]);

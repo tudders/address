@@ -30,11 +30,16 @@ export interface AgentDirectory {
 		cursor: string | null,
 		limit: number
 	): Promise<Page<AgentListing>>;
+	/**
+	 * The ids of the organisation's newest agents, at most `limit` of them: one bounded index range.
+	 * Enough to check a cap without counting (`count(*)` is banned).
+	 */
+	firstInOrganisation(organizationId: string, limit: number): Promise<readonly string[]>;
 	/** Null when the agent does not exist or belongs to another organisation. */
 	findInOrganisation(organizationId: string, agentId: AgentId): Promise<AgentListing | null>;
 	/**
-	 * Any organisation's agent, by id. Only for deliveries addressed to the agent itself (its webhook,
-	 * a voice call), never for a reader: what it returns is not the caller's to see.
+	 * Any organisation's agent, by id. Only for adopting a home born before stage 4, never for a
+	 * reader: what it returns is not the caller's to see.
 	 */
 	findById(agentId: AgentId): Promise<AgentListing | null>;
 	/**

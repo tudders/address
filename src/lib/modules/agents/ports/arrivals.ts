@@ -1,5 +1,3 @@
-import type { AgentListing } from '../domain/agent';
-
 // What the inbox needs from outside the agent's home to take an arrival in: somewhere to put files,
 // a way to check a webhook signature, and who the owners are. Each is wired in `server.ts`.
 
@@ -22,7 +20,8 @@ export interface HookVerifier {
 export interface OwnerContacts {
 	/**
 	 * The verified email addresses of the agent's owners: the members of its organisation. Mail from
-	 * any other address is content, never instructions.
+	 * any other address is content, never instructions. Asked only for mail whose sender's domain
+	 * already passed DMARC, so spam never costs a lookup.
 	 */
-	verifiedEmails(listing: AgentListing): Promise<readonly string[]>;
+	verifiedEmails(organizationId: string): Promise<readonly string[]>;
 }
