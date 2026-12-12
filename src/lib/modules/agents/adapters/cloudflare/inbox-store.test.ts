@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { chatLocale, parseInboxQuery, type ItemDraft } from '../../domain/item';
+import { chatLocale, inboxRules, parseInboxQuery, type ItemDraft } from '../../domain/item';
 import type { InterpretBatch } from '../../ports/interpreter';
 import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
@@ -256,6 +256,83 @@ describe('the inbox', () => {
 	it('treats a tampered cursor as the newest page', () => {
 		expect(query({ before: 'garbage' }).items).toHaveLength(3);
 	});
+
+	it('reads chat by the chat locale, and searches within a sender or a channel by exact terms', () => {
+		expect(query({ channel: 'chat' }).items.map((entry) => entry.author)).toEqual(['user:alice']);
+		expect(query({ q: 'allotment', author: 'person:owner@example.com' }).items).toHaveLength(1);
+		expect(query({ q: 'welcome', author: 'hook:zapier' }).items).toHaveLength(1);
+		expect(query({ q: 'welc', author: 'hook:zapier' }).items).toEqual([]);
+		expect(query({ q: 'welc', channel: 'webhook' }).items).toEqual([]);
+		expect(query({ q: 'welc' }).items).toHaveLength(1); // unfiltered, the last term is a prefix
+	});
+});
+
+describe('an inbox filter that finds little (scan-budget.md, fixes 5 and 6)', () => {
+	const many = inboxRules.pageReadMax + 200;
+	beforeEach(async () => {
+		await arrived(
+			email({
+				channel: 'voice',
+				locale: 'voice:call-1',
+				author: 'person:caller@example.com',
+				subject: null,
+				body: 'A voicemail about the quince tree',
+				contentHash: 'sha256:voice',
+				externalId: 'call-1',
+				attachments: [],
+				edges: []
+			}),
+			1
+		);
+		for (let i = 0; i < many; i++) {
+			await arrived(
+				email({
+					author: `person:grower${i % 2}@example.com`,
+					authorLabel: null,
+					body: `Allotment news ${i}`,
+					contentHash: `sha256:news-${i}`,
+					externalId: `news-${i}@example.com`,
+					attachments: [],
+					edges: []
+				}),
+				2
+			);
+		}
+	});
+
+	/** Every page of a query, following the cursor to the end. */
+	const pages = (input: Parameters<typeof query>[0]) => {
+		const out: string[][] = [];
+		let before: string | null = null;
+		do {
+			const page = store.inbox(parseInboxQuery({ limit: 20, ...input, before }));
+			out.push(page.items.map((entry) => entry.id));
+			before = page.next;
+		} while (before && out.length < 10);
+		return out;
+	};
+
+	it('pages a rare channel a window at a time, with a cursor past the windows that hold none', () => {
+		const found = pages({ channel: 'voice' });
+		expect(found[0]).toEqual([]);
+		expect(found.flat()).toHaveLength(1);
+		expect(found.at(-1)).toHaveLength(1);
+	});
+
+	it('pages a rare word in one sender the same way, and a search within a rare channel', () => {
+		expect(pages({ q: 'quince', author: 'person:caller@example.com' }).flat()).toHaveLength(1);
+		const sender = pages({ q: 'quince', author: 'person:grower0@example.com' });
+		expect(sender.flat()).toEqual([]);
+		expect(sender).toHaveLength(1); // the sender has fewer than a window of items: one page
+		const voice = pages({ q: 'quince', channel: 'voice' });
+		expect(voice[0]).toEqual([]);
+		expect(voice.flat()).toHaveLength(1);
+	});
+
+	it('fills a page from the window when the filter matches often', () => {
+		expect(pages({ channel: 'email' })[0]).toHaveLength(20);
+		expect(pages({ q: 'allotment', author: 'person:grower1@example.com' })[0]).toHaveLength(20);
+	});
 });
 
 describe('an item and the graph around it', () => {
@@ -509,6 +586,12 @@ describe('entities on first sight (stage 9)', () => {
 		await arrived(fromBob(1, 'Bob'), 1);
 		expect(await entityRows(fromBob(2, 'Robert'), 2)).toBe(1);
 		expect(entity(sender)?.label).toBe('Robert');
+	});
+
+	it('counts to one past the cap, which reads as more than it, with last seen the newest', async () => {
+		const cap = inboxRules.entityItemsCounted;
+		for (let n = 1; n <= cap + 5; n++) await arrived(fromBob(n, 'Bob'), n);
+		expect(entity(sender)).toMatchObject({ lastSeen: at(cap + 5), items: cap + 1 });
 	});
 
 	it('counts an item once however many roles name the key, and never counts a reply-to', async () => {

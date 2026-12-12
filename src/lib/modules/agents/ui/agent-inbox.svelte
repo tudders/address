@@ -209,7 +209,11 @@
 				<li>{@render row(item)}</li>
 			{:else}
 				<li class="p-4 text-sm text-muted-foreground">
-					{filtered || filters.channel ? 'Nothing matches.' : 'Nothing has arrived yet.'}
+					{filtered || filters.channel
+						? next
+							? 'Nothing matches among the newest items. Look at older ones.'
+							: 'Nothing matches.'
+						: 'Nothing has arrived yet.'}
 				</li>
 			{/each}
 		</ol>

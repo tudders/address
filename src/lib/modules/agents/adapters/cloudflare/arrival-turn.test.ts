@@ -305,6 +305,25 @@ describe('the arrival watermark', () => {
 		expect(store.rowsWritten).toBe(written);
 	});
 
+	it('moves past chat too, so a pass reads each item once, and never starts chat itself', async () => {
+		const mail = await mailed(ownerMail(), 1);
+		const first = await chat('Hello', 2);
+		const { begun, turns } = recordingTurns();
+		await pass(turns, 3);
+		// The chat message is the turn watermark's to hand on (that pass runs first); the arrival pass
+		// only moves past it.
+		expect(begun.map((turn) => turn.messageId)).toEqual([first.id, mail.item.id]);
+		expect(store.arrivalsPending(at(3))).toEqual([]);
+
+		const second = await chat('And then?', 4);
+		expect(store.arrivalsPending(at(4))).toEqual([
+			{ n: expect.any(Number), id: second.id, starts: false }
+		]);
+		await pass(turns, 4);
+		expect(begun.map((turn) => turn.messageId)).toEqual([first.id, mail.item.id, second.id]);
+		expect(store.arrivalsPending(at(4))).toEqual([]);
+	});
+
 	it('does not start owner mail still delivered more than a day after it arrived', async () => {
 		const old = await mailed();
 		store = new AgentStore(storage);

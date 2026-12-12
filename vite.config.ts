@@ -26,6 +26,7 @@ export default defineConfig({
 	],
 	test: {
 		expect: { requireAssertions: true },
+		globalSetup: ['./scripts/vitest-miniflare-cleanup.ts'],
 		projects: [
 			{
 				extends: './vite.config.ts',

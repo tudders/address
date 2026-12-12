@@ -12,3 +12,6 @@ bun.lockb
 
 # Agent worktrees
 /.claude/worktrees/
+
+# Vitest file snapshots must match byte for byte
+**/__snapshots__/

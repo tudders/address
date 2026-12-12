@@ -429,10 +429,13 @@ describe('rows written per turn (stage 9)', () => {
 		await complete(subject, proposed.action.id, 'Seed Library', 110);
 		subject.meter.print('Public forum: the grant and the action');
 
+		// The waiting turn writes 1 row more since home migration 10: the approval's entry in
+		// `approval_requested_idx`, so every approvals page is an index walk (scan-budget.md, fix 7).
+		// With the ledger's 7 that is 39, under the trigger of 40 per action.
 		expect({
 			waiting,
 			granted: subject.meter.total('home:grant', 'home:deliver', 'home:complete')
-		}).toEqual({ waiting: 31, granted: 26 });
+		}).toEqual({ waiting: 32, granted: 26 });
 	});
 
 	it('counts mail arriving: a short one and a 5 KB one', async () => {

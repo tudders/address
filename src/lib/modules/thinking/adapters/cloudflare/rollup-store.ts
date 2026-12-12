@@ -213,13 +213,18 @@ export class RollupStore {
 				report.seq,
 				report.at.getTime()
 			);
-			this.prune(report.at.getTime());
+			this.prune(report.agent.id, report.at.getTime());
 			return true;
 		});
 	}
 
-	/** Small, bounded clean-up on each report, so no sweep is ever needed. */
-	private prune(at: number): void {
+	/**
+	 * Small, bounded clean-up on each report, so no sweep is ever needed. `agent_day` is pruned for
+	 * the reporting agent only, by its primary key: every agent prunes its own days when it reports,
+	 * and a day-wide prune walked the whole table, whose key starts with the agent (scan-budget.md,
+	 * fix 10). An agent that stops reporting keeps its last few day marks, which nothing reads.
+	 */
+	private prune(agentId: string, at: number): void {
 		const sql = this.storage.sql;
 		const cutoff = dayOf(new Date(at - rollupRetentionDays * dayMs));
 		sql.exec(
@@ -229,7 +234,8 @@ export class RollupStore {
 		);
 		sql.exec(
 			`DELETE FROM agent_day WHERE rowid IN
-			 (SELECT rowid FROM agent_day WHERE day < ? ORDER BY day LIMIT 100)`,
+			 (SELECT rowid FROM agent_day WHERE agent_id = ? AND day < ? ORDER BY day LIMIT 100)`,
+			agentId,
 			cutoff
 		);
 	}

@@ -171,7 +171,10 @@ export interface Entity {
 	readonly label: string | null;
 	readonly firstSeen: Date;
 	readonly lastSeen: Date;
-	/** How many items touched it: as author, locale, recipient, or mention. */
+	/**
+	 * How many items touched it: as author, locale, recipient, mention, or path. Exact up to
+	 * `inboxRules.entityItemsCounted`; one more than that means "more than that" ("100+").
+	 */
 	readonly items: number;
 }
 
@@ -261,7 +264,18 @@ export const inboxRules = {
 	/** Explicit edges recorded per item; an email to 500 people records the first ones. */
 	edgesMax: 50,
 	/** Items a thread or a "caused" list shows in an item view. */
-	relatedMax: 20
+	relatedMax: 20,
+	/**
+	 * An entity's item count is exact up to this many; past it the count stops at one more, which
+	 * reads as "100+". Counting further would walk every item that ever named it (scan-budget.md).
+	 */
+	entityItemsCounted: 100,
+	/**
+	 * Rows a filtered inbox page reads at most: a channel filter reads this many of the newest items
+	 * (below the cursor), and a search within a sender or a thread this many of theirs. A page that
+	 * found fewer than it shows still has a cursor, so paging goes on past them (scan-budget.md).
+	 */
+	pageReadMax: 1000
 } as const;
 
 /** The receipt target for an item that arrived in an agent's inbox. Chat keeps `message/<id>`. */
@@ -355,13 +369,16 @@ export function parseInboxQuery(input: {
 /**
  * Turns what a person typed into an FTS5 query that can't be a syntax error or an operator: each
  * word becomes a quoted phrase, all must match, and the last matches as a prefix so results follow
- * typing. Null when nothing searchable is left.
+ * typing. Without `prefix` every term is exact: a search within one sender or thread probes FTS5
+ * once per item, and a prefix probe loads the term's whole doclist each time (scan-budget.md). Null
+ * when nothing searchable is left.
  */
-export function ftsQueryOf(q: string): string | null {
+export function ftsQueryOf(q: string, { prefix = true }: { prefix?: boolean } = {}): string | null {
 	const terms = q
 		.split(/[^\p{L}\p{N}_]+/u)
 		.filter(Boolean)
 		.slice(0, inboxRules.queryTerms);
 	if (terms.length === 0) return null;
-	return terms.map((term, index) => `"${term}"${index === terms.length - 1 ? '*' : ''}`).join(' ');
+	const last = terms.length - 1;
+	return terms.map((term, index) => `"${term}"${prefix && index === last ? '*' : ''}`).join(' ');
 }

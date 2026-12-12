@@ -143,7 +143,7 @@ describe('home migration 8, from production (migration 5)', () => {
 		expect(store.wake()).toBe(true);
 
 		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-		expect(schemaVersion).toBe(9);
+		expect(schemaVersion).toBe(10);
 		expect(snapshot(db)).toEqual({
 			...before,
 			// Migration 7: the agent's own words are `self`.
@@ -527,7 +527,7 @@ describe('home migration 9', () => {
 
 			new AgentStore(storage).wake();
 
-			expect(metaValue(db, 'schema_version')).toBe(9);
+			expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
 			expect(hookRow(db)).toEqual([
 				{
 					id: 'legacy',
@@ -559,7 +559,7 @@ describe('home migration 9', () => {
 			const { storage, db } = v === 7 ? await stage6Home() : await productionHome();
 			if (v === 8) new AgentStore(storage).migrate(8);
 			new AgentStore(storage).wake();
-			expect(metaValue(db, 'schema_version')).toBe(9);
+			expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
 			expect(hookRow(db)).toEqual([]);
 		}
 	);
@@ -649,7 +649,78 @@ describe('home migration 9', () => {
 
 		fail = false;
 		new AgentStore(flaky).wake();
-		expect(metaValue(db, 'schema_version')).toBe(9);
+		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
 		expect(hookRow(db).map((row) => row.id)).toEqual(['legacy']);
+	});
+});
+
+const indexColumns = (db: Db, index: string) =>
+	(
+		db.prepare(`SELECT name FROM pragma_index_info(?) ORDER BY seqno`).all(index) as {
+			name: string;
+		}[]
+	).map((row) => row.name);
+
+describe('home migration 10 (the scan budget)', () => {
+	it.each([5, 7, 9])(
+		'adds the approval index and extends the edge index of a home at version %i, keeping every row',
+		async (version) => {
+			const { storage, db } = version === 7 ? await stage6Home() : await productionHome();
+			if (version === 9) new AgentStore(storage).migrate(9);
+			const before = snapshot(db);
+			const approvals = version === 5 ? [] : tableRows(db, 'approval');
+
+			new AgentStore(storage).wake();
+
+			expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
+			expect(schemaVersion).toBe(10);
+			expect(indexColumns(db, 'approval_requested_idx')).toEqual(['requested_at', 'id']);
+			expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind', 'created_at']);
+			const after = snapshot(db);
+			expect(after.edge).toEqual(before.edge);
+			expect(after.entity).toEqual(before.entity);
+			expect(after.receipt).toEqual(before.receipt);
+			expect(tableRows(db, 'approval')).toEqual(approvals);
+		}
+	);
+
+	it('lists the same approvals, every page and status, before and after', async () => {
+		const { storage } = await stage6Home();
+		const store = new AgentStore(storage);
+		store.migrate(9);
+		const pages = () =>
+			[null, 'pending', 'granted'].map((status) =>
+				store.approvals(status as 'pending' | 'granted' | null, null, 10)
+			);
+		const before = pages();
+
+		store.migrate();
+		expect(pages()).toEqual(before);
+	});
+
+	it('keeps nothing when it fails partway, and the next wake runs it again', async () => {
+		const { storage, db } = await productionHome();
+		new AgentStore(storage).migrate(9);
+		let fail = true;
+		const flaky: AgentStorage = {
+			sql: {
+				exec(query, ...bindings) {
+					if (fail && /CREATE INDEX edge_to_idx/.test(query))
+						throw new Error('the object was reset');
+					return storage.sql.exec(query, ...bindings);
+				}
+			},
+			transactionSync: (closure) => storage.transactionSync(closure)
+		};
+
+		expect(() => new AgentStore(flaky).wake()).toThrow('the object was reset');
+		expect(metaValue(db, 'schema_version')).toBe(9);
+		expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind']);
+		expect(indexColumns(db, 'approval_requested_idx')).toEqual([]);
+
+		fail = false;
+		new AgentStore(flaky).wake();
+		expect(metaValue(db, 'schema_version')).toBe(10);
+		expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind', 'created_at']);
 	});
 });

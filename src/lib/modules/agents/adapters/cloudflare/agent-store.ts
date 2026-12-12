@@ -344,6 +344,19 @@ const migrations: readonly (readonly MigrationStep[])[] = [
 			WHERE verb = 'update' AND target = (SELECT 'agent:' || agent_id || '/hook' FROM profile)
 			ORDER BY occurred_at DESC, id DESC LIMIT 1)
 		 WHERE s.name = 'hook'`
+	],
+	// 10. The scan budget (docs/architecture/scan-budget.md): two indexes, so no read walks history.
+	// Indexes only; no table is rebuilt (`item`, `action`, and `receipt` are foreign-key parents), and
+	// code from before this migration reads a home after it unchanged.
+	// - Fix 7: every approval page, newest first, walks this index under its LIMIT. +1 row per
+	//   approval requested; resolving one changes neither column, so writes nothing to it.
+	// - Fix 4: when a key was last named by an edge is the newest entry of `(to_key, kind)`. The
+	//   index keeps its name and its entry count (one per edge), so an edge still writes 2 rows; the
+	//   rebuild writes one entry per edge the home holds, once.
+	[
+		`CREATE INDEX approval_requested_idx ON approval (requested_at, id)`,
+		`DROP INDEX edge_to_idx`,
+		`CREATE INDEX edge_to_idx ON edge (to_key, kind, created_at)`
 	]
 ];
 
@@ -711,9 +724,10 @@ export class AgentStore {
 	 */
 	private readonly turnClaims = new Map<string, number>();
 	/**
-	 * The arrival watermark (stage 7): the `n` of the last non-chat item the alarm has passed. In
-	 * memory only, like the turn watermark; null after a cold start until `recoverArrivalPosition`
-	 * reads it back. `arriveRows` holds what each turn-starting arrival wrote, for its turn's meter.
+	 * The arrival watermark (stage 7): the `n` of the last item the alarm has passed, chat included
+	 * (scan-budget.md, fix 2). In memory only, like the turn watermark; null after a cold start until
+	 * `recoverArrivalPosition` reads it back. `arriveRows` holds what each turn-starting arrival
+	 * wrote, for its turn's meter.
 	 */
 	private arrivalPosition: number | null = null;
 	private readonly arriveRows = new Map<string, number>();
@@ -893,12 +907,7 @@ export class AgentStore {
 				throw new Error('This home already belongs to another agent.');
 			}
 			// A retried birth: answer with the receipt already written, never a second one.
-			const first = sql
-				.exec<ReceiptRow>(
-					`SELECT * FROM receipt WHERE verb = 'create' AND target = ? ORDER BY occurred_at LIMIT 1`,
-					addressOf(birth.agentId)
-				)
-				.toArray()[0];
+			const first = this.birthReceipt(birth.agentId);
 			if (first) return toReceipt(first);
 		}
 
@@ -1302,24 +1311,63 @@ export class AgentStore {
 	/**
 	 * When an entity was last named and by how many items, read from what the item table already
 	 * indexes: author (`item_author_idx`), locale (`item_locale_idx`), and explicit edges other than
-	 * `reply-to` (`edge_to_idx`). `UNION` counts an item once however many roles it names the key in,
-	 * as stage 6's counters did.
+	 * `reply-to` (`edge_to_idx`), and never by walking them all (scan-budget.md, fix 4). Last seen is
+	 * the newest entry of each: the newest item by author and by locale, and the newest edge of each
+	 * kind that names the key. The count takes at most one more than `entityItemsCounted` from each,
+	 * and `UNION` counts an item once however many roles it names the key in, as stage 6's counters
+	 * did; so it is exact up to the cap, and one more means "more than that".
 	 */
 	private entitySeen(key: string): { lastSeen: number; items: number } {
-		const [seen] = this.sql
-			.exec<{ last_seen: number | null; items: number }>(
-				`SELECT MAX(at) AS last_seen, COUNT(*) AS items FROM (
-					SELECT n, received_at AS at FROM item WHERE author = ?
-					UNION SELECT n, received_at FROM item WHERE locale = ?
-					UNION SELECT i.n, i.received_at FROM edge e JOIN item i ON i.id = e.item_id
-					 WHERE e.to_key = ? AND e.kind <> 'reply-to'
-				)`,
-				key,
+		const take = inboxRules.entityItemsCounted + 1;
+		// The kinds of edge that name the key, one index probe each (a skip-scan of `edge_to_idx`).
+		const kinds = this.sql
+			.exec<{ kind: string }>(
+				`WITH RECURSIVE k(kind) AS (
+					SELECT (SELECT MIN(kind) FROM edge WHERE to_key = ?)
+					UNION ALL SELECT (SELECT MIN(kind) FROM edge WHERE to_key = ? AND kind > k.kind)
+					FROM k WHERE k.kind IS NOT NULL
+				)
+				SELECT kind FROM k WHERE kind IS NOT NULL AND kind <> 'reply-to'`,
 				key,
 				key
 			)
+			.toArray()
+			.map((row) => row.kind);
+
+		const newestEdges = kinds.map(
+			() => `UNION ALL SELECT (SELECT MAX(created_at) FROM edge WHERE to_key = ? AND kind = ?)`
+		);
+		const edgeItems = kinds.map(
+			() =>
+				`UNION SELECT n FROM (SELECT i.n FROM edge e JOIN item i ON i.id = e.item_id
+				 WHERE e.to_key = ? AND e.kind = ? LIMIT ${take})`
+		);
+		const byKind = kinds.flatMap((kind) => [key, kind]);
+		const [seen] = this.sql
+			.exec<{ last_seen: number | null; items: number }>(
+				`SELECT
+					(SELECT MAX(at) FROM (
+						SELECT (SELECT received_at FROM item WHERE author = ? ORDER BY n DESC LIMIT 1) AS at
+						UNION ALL SELECT (SELECT received_at FROM item WHERE locale = ? ORDER BY n DESC LIMIT 1)
+						${newestEdges.join('\n')}
+					)) AS last_seen,
+					(SELECT COUNT(*) FROM (
+						SELECT n FROM (SELECT n FROM item WHERE author = ? ORDER BY n DESC LIMIT ${take})
+						UNION SELECT n FROM (SELECT n FROM item WHERE locale = ? ORDER BY n DESC LIMIT ${take})
+						${edgeItems.join('\n')}
+					)) AS items`,
+				key,
+				key,
+				...byKind,
+				key,
+				key,
+				...byKind
+			)
 			.toArray();
-		return { lastSeen: Number(seen?.last_seen ?? 0), items: Number(seen?.items ?? 0) };
+		return {
+			lastSeen: Number(seen?.last_seen ?? 0),
+			items: Math.min(Number(seen?.items ?? 0), take)
+		};
 	}
 
 	/**
@@ -1537,10 +1585,13 @@ export class AgentStore {
 	}
 
 	/**
-	 * The arrival watermark's next page (stage 7): non-chat items past the position, oldest first,
-	 * each with whether it starts a turn (stored `delivered`: owner mail, or a delivery to an
-	 * `instruction` hook under its cap). One range read of the primary key, which writes nothing, so a
-	 * home full of stranger mail costs reads only. After a cold start the position is read back first.
+	 * The arrival watermark's next page (stage 7): every item past the position, oldest first, each
+	 * with whether it starts a turn (an arrival stored `delivered`: owner mail, or a delivery to an
+	 * `instruction` hook under its cap). Chat items come back too, never starting one (the turn
+	 * watermark hands chat on), so the position moves past them and each item is read once, ever,
+	 * however long since the last mail (scan-budget.md, fix 2). One range read of the primary key,
+	 * which writes nothing, so a home full of stranger mail costs reads only. After a cold start the
+	 * position is read back first.
 	 */
 	arrivalsPending(
 		now: Date,
@@ -1549,13 +1600,17 @@ export class AgentStore {
 		if (!this.profileRow()) return [];
 		this.arrivalPosition ??= this.recoverArrivalPosition(now).position;
 		return this.sql
-			.exec<Pick<ItemRow, 'n' | 'id' | 'status'>>(
-				`SELECT n, id, status FROM item WHERE n > ? AND channel <> 'chat' ORDER BY n LIMIT ?`,
+			.exec<Pick<ItemRow, 'n' | 'id' | 'channel' | 'status'>>(
+				`SELECT n, id, channel, status FROM item WHERE n > ? ORDER BY n LIMIT ?`,
 				this.arrivalPosition,
 				limit
 			)
 			.toArray()
-			.map((row) => ({ n: row.n, id: row.id, starts: row.status === 'delivered' }));
+			.map((row) => ({
+				n: row.n,
+				id: row.id,
+				starts: row.channel !== 'chat' && row.status === 'delivered'
+			}));
 	}
 
 	/** Moves the arrival watermark past `n`, once the item there was handed on or skipped. */
@@ -1868,9 +1923,13 @@ export class AgentStore {
 			];
 		}
 
+		// Every chat item is in the chat locale (`chatDraft`), so the history is one range of
+		// `item_locale_idx`, however much mail arrived in between (scan-budget.md, fix 1).
 		const history = this.sql
 			.exec<ItemRow>(
-				`SELECT ${itemColumns} FROM item WHERE channel = 'chat' AND n < ? ORDER BY n DESC LIMIT ?`,
+				`SELECT ${itemColumns} FROM item
+				 WHERE locale = ? AND channel = 'chat' AND n < ? ORDER BY n DESC LIMIT ?`,
+				chatLocale,
 				message.n,
 				turnRules.history - 1
 			)
@@ -2279,10 +2338,14 @@ export class AgentStore {
 		const ended = (action: ActionRow) => {
 			if (!action.receipt_id) return null;
 			const receipt = this.receiptOf(action.receipt_id);
+			// The reply is caused by the action's message (`insertReply`), and its receipt by the
+			// action's ending receipt: found by the message's few replies (`item_cause_idx`), not
+			// by every item (scan-budget.md, fix 8).
 			const replyRow = this.sql
 				.exec<ItemRow>(
 					`SELECT i.* FROM item i JOIN receipt r ON r.id = i.receipt_id
-					 WHERE r.cause_id = ? AND i.channel = 'chat' LIMIT 1`,
+					 WHERE i.cause_id = ? AND r.cause_id = ? AND i.channel = 'chat' LIMIT 1`,
+					action.message_id,
 					receipt.id
 				)
 				.toArray()[0];
@@ -2509,6 +2572,21 @@ export class AgentStore {
 	}
 
 	/**
+	 * The agent's birth receipt: the first `create` of its address. It is the home's first receipt,
+	 * so the trail index read oldest first finds it in a row or two. Without `INDEXED BY`, SQLite
+	 * (with no statistics) scans and sorts every receipt instead (scan-budget.md, fix 9).
+	 */
+	private birthReceipt(agentId: string): ReceiptRow | undefined {
+		return this.sql
+			.exec<ReceiptRow>(
+				`SELECT ${receiptColumns} FROM receipt INDEXED BY receipt_occurred_at_id_idx
+				 WHERE verb = 'create' AND target = ? ORDER BY occurred_at, id LIMIT 1`,
+				addressOf(agentId)
+			)
+			.toArray()[0];
+	}
+
+	/**
 	 * What the birth recorded: the profile, the birth receipt, and the owner's address. For a birth
 	 * that threw after the home committed, so the caller can tell success from failure. Null when the
 	 * home was never born.
@@ -2516,13 +2594,7 @@ export class AgentStore {
 	birthRecord(): { profile: AgentProfile; receipt: Receipt; ownerAddress: IssuedAddress } | null {
 		const profile = this.profileRow();
 		if (!profile) return null;
-		const receipt = this.sql
-			.exec<ReceiptRow>(
-				`SELECT ${receiptColumns} FROM receipt WHERE verb = 'create' AND target = ?
-				 ORDER BY occurred_at, id LIMIT 1`,
-				addressOf(profile.agent_id)
-			)
-			.toArray()[0];
+		const receipt = this.birthReceipt(profile.agent_id);
 		if (!receipt) return null;
 		const address = this.sql
 			.exec<AddressRow>(
@@ -2972,66 +3044,164 @@ export class AgentStore {
 	}
 
 	/**
-	 * Every channel, newest first. Without `q`, one range read of whichever index matches the filter
-	 * (`author` and `locale` have their own; `channel` filters the arrival order). With `q`, FTS5
-	 * walks its matches newest first and the item table is read by rowid for each.
+	 * Every channel, newest first. No page reads more than `inboxRules.pageReadMax` rows, however
+	 * rare what it looks for (scan-budget.md, fixes 5 and 6):
+	 *
+	 * - No filter: one range read of the arrival order; with `q`, FTS5 walks its matches newest first
+	 *   and the item table is read by rowid for each.
+	 * - An author or a locale (and `channel=chat`, which is the chat locale): that index drives, one
+	 *   entry at a time, newest first, and at most `pageReadMax` of them a page. A search then probes
+	 *   FTS5 for each entry with exact terms (a prefix would load the term's whole doclist each time).
+	 * - Any other channel: it has no index, so a page reads the `pageReadMax` newest items below the
+	 *   cursor, and with `q` probes FTS5 for each of them with exact terms.
+	 *
+	 * A capped page that found fewer than `limit` still returns a cursor when there is more to read,
+	 * so paging goes on past a stretch with no match.
 	 */
 	inbox(query: InboxQuery): Page<InboxEntry> {
 		const profile = this.profileRow();
 		if (!profile) return { items: [], next: null };
 
+		const before = decodeArrival(query.before);
+		const take = query.limit + 1;
+		const locale = query.locale ?? (query.channel === 'chat' ? chatLocale : null);
+		const driver: { column: 'author' | 'locale'; value: string } | null = query.author
+			? { column: 'author', value: query.author }
+			: locale
+				? { column: 'locale', value: locale }
+				: null;
+		// A search with any filter probes FTS5 once per candidate, so its terms are exact (a prefix
+		// probe loads the term's whole doclist each time). Unfiltered, the last term is a prefix.
+		const filtered = driver !== null || query.channel !== null;
+		const match = query.q ? ftsQueryOf(query.q, { prefix: !filtered }) : null;
+		const snippet = `snippet(item_fts, -1, ?, ?, '…', 16) AS snippet`;
+		const snippetBindings = match ? [snippetOpen, snippetClose] : [];
+
+		// Conditions on the item row itself, checked as each candidate is read.
 		const where: string[] = [];
 		const bindings: SqlValue[] = [];
-		const match = query.q ? ftsQueryOf(query.q) : null;
-		const before = decodeArrival(query.before);
-		if (match) {
-			where.push('item_fts MATCH ?');
-			bindings.push(match);
-		}
 		if (query.channel) {
 			where.push('i.channel = ?');
 			bindings.push(query.channel);
 		}
-		if (query.author) {
+		if (query.author && driver?.column !== 'author') {
 			where.push('i.author = ?');
 			bindings.push(query.author);
 		}
-		if (query.locale) {
+		if (locale && driver?.column !== 'locale') {
 			where.push('i.locale = ?');
-			bindings.push(query.locale);
+			bindings.push(locale);
 		}
-		if (before > 0) {
-			where.push(match ? 'item_fts.rowid < ?' : 'i.n < ?');
-			bindings.push(before);
-		}
-		const filter = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
-		const rows = match
-			? this.sql
-					.exec<EntryRow>(
-						`SELECT ${entryColumns},
-							snippet(item_fts, -1, ?, ?, '…', 16) AS snippet
-						 FROM item_fts JOIN item i ON i.n = item_fts.rowid
-						 ${filter} ORDER BY item_fts.rowid DESC LIMIT ?`,
-						snippetOpen,
-						snippetClose,
-						...bindings,
-						query.limit + 1
-					)
-					.toArray()
-			: this.sql
-					.exec<EntryRow>(
-						`SELECT ${entryColumns} FROM item i ${filter} ORDER BY i.n DESC LIMIT ?`,
-						...bindings,
-						query.limit + 1
+		const page = (rows: EntryRow[], more: () => number | null): Page<InboxEntry> => {
+			const shown = rows.slice(0, query.limit);
+			const next = rows.length > query.limit ? shown[shown.length - 1].n : more();
+			return {
+				items: shown.map((row) => toEntry(row, profile.agent_id)),
+				next: next === null ? null : encodeArrival(next)
+			};
+		};
+
+		if (driver) {
+			const window = `(SELECT n FROM item WHERE ${driver.column} = ? AND n < ?
+				ORDER BY n DESC LIMIT ${inboxRules.pageReadMax})`;
+			const upper = before > 0 ? before : Number.MAX_SAFE_INTEGER;
+			if (match) {
+				where.push('item_fts MATCH ?');
+				bindings.push(match);
+			}
+			const rows = this.sql
+				.exec<EntryRow>(
+					`SELECT ${entryColumns}${match ? `, ${snippet}` : ''}
+					 FROM ${window} w
+					 ${match ? 'CROSS JOIN item_fts ON item_fts.rowid = w.n' : ''}
+					 CROSS JOIN item i ON i.n = w.n
+					 ${where.length > 0 ? `WHERE ${where.join(' AND ')}` : ''}
+					 ORDER BY w.n DESC LIMIT ?`,
+					...snippetBindings,
+					driver.value,
+					upper,
+					...bindings,
+					take
+				)
+				.toArray();
+			// A short page read the whole window: the next one starts below it, if anything is there.
+			return page(rows, () => {
+				const [read] = this.sql
+					.exec<{ floor: number | null; seen: number }>(
+						`SELECT MIN(n) AS floor, COUNT(*) AS seen FROM ${window}`,
+						driver.value,
+						upper
 					)
 					.toArray();
+				if (!read || read.floor === null || read.seen < inboxRules.pageReadMax) return null;
+				const below = this.sql
+					.exec(
+						`SELECT 1 AS found FROM item WHERE ${driver.column} = ? AND n < ? LIMIT 1`,
+						driver.value,
+						read.floor
+					)
+					.toArray();
+				return below.length > 0 ? read.floor : null;
+			});
+		}
 
-		const page = rows.slice(0, query.limit);
-		return {
-			items: page.map((row) => toEntry(row, profile.agent_id)),
-			next: rows.length > query.limit ? encodeArrival(page[page.length - 1].n) : null
-		};
+		if (query.channel) {
+			// No index for a channel: read a window of the newest items below the cursor.
+			const upper =
+				before > 0
+					? before
+					: Number(
+							this.sql
+								.exec<{ top: number }>(`SELECT COALESCE(MAX(n), 0) + 1 AS top FROM item`)
+								.toArray()[0].top
+						);
+			const floor = Math.max(upper - inboxRules.pageReadMax, 1);
+			where.push('i.n < ?', 'i.n >= ?');
+			bindings.push(upper, floor);
+			// FTS5 does not stop at a rowid range, so a search here probes it for each item in the
+			// window instead, with exact terms, as under an author or a locale.
+			if (match) {
+				where.push('item_fts MATCH ?');
+				bindings.push(match);
+			}
+			const rows = this.sql
+				.exec<EntryRow>(
+					`SELECT ${entryColumns}${match ? `, ${snippet}` : ''} FROM item i
+					 ${match ? 'CROSS JOIN item_fts ON item_fts.rowid = i.n' : ''}
+					 WHERE ${where.join(' AND ')} ORDER BY i.n DESC LIMIT ?`,
+					...snippetBindings,
+					...bindings,
+					take
+				)
+				.toArray();
+			return page(rows, () => (floor > 1 ? floor : null));
+		}
+
+		if (match) {
+			const rows = this.sql
+				.exec<EntryRow>(
+					`SELECT ${entryColumns}, ${snippet}
+					 FROM item_fts JOIN item i ON i.n = item_fts.rowid
+					 WHERE item_fts MATCH ? ${before > 0 ? 'AND item_fts.rowid < ?' : ''}
+					 ORDER BY item_fts.rowid DESC LIMIT ?`,
+					...snippetBindings,
+					match,
+					...(before > 0 ? [before] : []),
+					take
+				)
+				.toArray();
+			return page(rows, () => null);
+		}
+		const rows = this.sql
+			.exec<EntryRow>(
+				`SELECT ${entryColumns} FROM item i ${before > 0 ? 'WHERE i.n < ?' : ''}
+				 ORDER BY i.n DESC LIMIT ?`,
+				...(before > 0 ? [before] : []),
+				take
+			)
+			.toArray();
+		return page(rows, () => null);
 	}
 
 	private entries(where: string, ...bindings: SqlValue[]): InboxEntry[] {

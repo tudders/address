@@ -190,6 +190,26 @@ describe('the rollup', () => {
 		]);
 	});
 
+	it("prunes the reporting agent's day marks past retention, by its key, and no other agent's", () => {
+		const old = { day: '2024-01-01', rows: [total({ day: '2024-01-01' })] };
+		store.report(report({ ...old, at: new Date('2024-01-01T10:00:00Z') }));
+		store.report(
+			report({
+				...old,
+				agent: { id: 'agent-2', name: 'Atlas' },
+				at: new Date('2024-01-01T10:00:00Z')
+			})
+		);
+		store.report(report({ seq: 2 }));
+		const marks = storage.db
+			.prepare(`SELECT agent_id, day FROM agent_day ORDER BY agent_id, day`)
+			.all();
+		expect(marks).toEqual([
+			{ agent_id: 'agent-1', day: '2026-12-09' },
+			{ agent_id: 'agent-2', day: '2024-01-01' }
+		]);
+	});
+
 	it("belongs to one organisation and refuses another's reports", () => {
 		store.report(report());
 		expect(() => store.report(report({ organizationId: 'org-2', seq: 2 }))).toThrow(

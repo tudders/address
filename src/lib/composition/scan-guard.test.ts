@@ -6,7 +6,7 @@ import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-o
 import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/hook-signature';
 import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import { placeIdOf, type PlaceKey } from '$lib/modules/agents/domain/action';
-import { chatLocale, type ItemDraft } from '$lib/modules/agents/domain/item';
+import { inboxRules, type ItemDraft } from '$lib/modules/agents/domain/item';
 import type { ActorKey } from '$lib/modules/places/domain/place';
 import { PlaceStore, type PlaceStorage } from '$lib/modules/places/adapters/cloudflare/place-store';
 import { LedgerStore } from '$lib/modules/thinking/adapters/cloudflare/ledger-store';
@@ -36,7 +36,8 @@ import type { ModelProfile } from '$lib/modules/thinking/domain/model';
 //
 //   - a statement's plan has `SCAN <growing table>` with no index, or walks an index with no
 //     LIMIT to stop it; or
-//   - an operation reads more than `bounded` allows at 100k against what it read at 1k.
+//   - an operation reads more than `bounded` allows at 100k against what it read at 1k, or, for an
+//     inbox page whose filter finds little (`capped`), more than its fixed read cap.
 //
 // Known offenders are listed below with their measured numbers. The guard holds them to those
 // numbers (they may not get worse), and fails when one is fixed, so the list stays exact.
@@ -296,6 +297,20 @@ function aliases(query: string): Map<string, string> {
 	return map;
 }
 
+/**
+ * The common table expressions a statement names (`WITH [RECURSIVE] k(...) AS (...)`): rows the
+ * statement makes itself, whose reads of real tables the plan shows separately.
+ */
+function commonTables(query: string): Set<string> {
+	const names = new Set<string>();
+	const head = /\bWITH(?:\s+RECURSIVE)?\s+(\w+)/i.exec(query);
+	if (head) names.add(head[1].toLowerCase());
+	for (const match of query.matchAll(/\)\s*,\s*(\w+)\s*(?:\([^)]*\))?\s+AS\s*\(/gi)) {
+		names.add(match[1].toLowerCase());
+	}
+	return names;
+}
+
 type Access = 'search' | 'walk' | 'scan' | 'fts';
 
 /**
@@ -350,6 +365,22 @@ function planVerdict(op: Measured): 'indexed' | 'walk' | 'fts' | 'SCAN' {
 
 /** O(1) or O(log n): 100 times the history may cost at most twice the rows, plus a little. */
 const bounded = (at1k: number, at100k: number) => at100k <= 2 * at1k + 25;
+
+/**
+ * Inbox pages whose filter finds little: they read up to a fixed cap at any size past it, so their
+ * reads at 1k say nothing about 100k. A page reads at most `inboxRules.pageReadMax` index entries
+ * (or newest items, for a channel), the item row of each to check the rest of the filter, and, when
+ * it found less than a page, the window again for the next cursor (scan-budget.md, fixes 5 and 6).
+ */
+const pageCap = 3 * inboxRules.pageReadMax + 25;
+const capped = new Set([
+	'home (mixed inbox): inbox (channel with no items: voice)',
+	'home (mixed inbox): inbox (channel with no items: voice, the next page)',
+	'home (mixed inbox): inbox (author: the owner, channel email)',
+	'home (mixed inbox): inbox search (rare word + one sender)',
+	'home (mixed inbox): inbox search (rare word + channel chat)',
+	'home (mixed inbox): inbox search (common word + channel with no items: voice)'
+]);
 
 // --- fixtures ------------------------------------------------------------------------------------
 
@@ -803,9 +834,6 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 		store.inbox({ q: null, channel: null, author: null, locale: null, before: null, limit: 20 })
 	);
 	await op('item (chat message: owner and chat locale)', () => store.item(message.id));
-	await op('fix: entity seen, capped (owner and chat locale)', () =>
-		[owner, chatLocale].map((key) => entitySeenCapped(bench, key))
-	);
 
 	if (kind === 'mission') return bench.ops;
 	if (kind === 'mailbox') {
@@ -813,16 +841,6 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 		if (!owned || !('item' in owned)) throw new Error('expected owner mail');
 		await op('alarm (warm, owner mail)', () => deliverOutbox(store, stub(t(31).getTime())));
 		await op('turnContext (owner mail)', () => store.turnContext(owned.item.id));
-		await op('fix: turn history read by the chat locale', () =>
-			bench.storage.sql
-				.exec(
-					`SELECT n, id, author, trust, subject, body, meta FROM item
-					 WHERE locale = ? AND channel = 'chat' AND n < ? ORDER BY n DESC LIMIT 9`,
-					chatLocale,
-					Number.MAX_SAFE_INTEGER
-				)
-				.toArray()
-		);
 		await op('inbox (channel: chat)', () =>
 			store.inbox({ q: null, channel: 'chat', author: null, locale: null, before: null, limit: 20 })
 		);
@@ -873,6 +891,22 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 			q: 'allotment',
 			channel: 'webhook'
 		})
+	);
+	// Filters that find little: each page reads at most `inboxRules.pageReadMax` rows (`capped`).
+	const voice = inbox({ channel: 'voice' })();
+	await op(
+		'inbox (channel with no items: voice, the next page)',
+		inbox({ before: voice.next, channel: 'voice' })
+	);
+	await op('inbox (author: the owner, channel email)', inbox({ author: owner, channel: 'email' }));
+	await op(
+		'inbox search (rare word + one sender)',
+		inbox({ q: 'quince', author: 'person:grower7@example.com' })
+	);
+	await op('inbox search (rare word + channel chat)', inbox({ q: 'quince', channel: 'chat' }));
+	await op(
+		'inbox search (common word + channel with no items: voice)',
+		inbox({ q: 'allotment', channel: 'voice' })
 	);
 
 	const mail = strangerMail(100_000);
@@ -972,112 +1006,7 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 	);
 	await op('alarm (listing)', () => deliverOutbox(store, stub(t(96).getTime())));
 
-	// Proposed fixes, measured on the same history. None changes production code; the two that need
-	// an index create it here first, unmeasured.
-	const sql = bench.storage.sql;
-	const entry = `i.n, i.id, i.channel, i.locale, i.author, i.subject, substr(i.body, 1, 560) AS head`;
-	await op('fix: inbox search + one thread, thread index first, exact term', () =>
-		sql
-			.exec(
-				`SELECT ${entry} FROM item i CROSS JOIN item_fts ON item_fts.rowid = i.n
-				 WHERE i.locale = ? AND item_fts MATCH ? ORDER BY i.n DESC LIMIT 21`,
-				'email:<thread-3@example.com>',
-				'"allotment"'
-			)
-			.toArray()
-	);
-	await op('fix: inbox search + one sender, sender index first, exact term', () =>
-		sql
-			.exec(
-				`SELECT ${entry} FROM item i CROSS JOIN item_fts ON item_fts.rowid = i.n
-				 WHERE i.author = ? AND item_fts MATCH ? ORDER BY i.n DESC LIMIT 21`,
-				'person:grower7@example.com',
-				'"allotment"'
-			)
-			.toArray()
-	);
-	const newestN = bench.count('item');
-	await op('fix: inbox channel filter, at most 1,000 rows a page', () =>
-		sql
-			.exec(
-				`SELECT ${entry} FROM item i WHERE i.channel = ? AND i.n <= ? AND i.n > ?
-				 ORDER BY i.n DESC LIMIT 21`,
-				'voice',
-				newestN,
-				newestN - 1000
-			)
-			.toArray()
-	);
-	const completed = store.actionContext(proposed.action.id)!.action;
-	await op('fix: complete (retry), reply found through its cause', () =>
-		sql
-			.exec(
-				`SELECT i.* FROM item i JOIN receipt r ON r.id = i.receipt_id
-				 WHERE i.cause_id = ? AND r.cause_id = ? AND i.channel = 'chat' LIMIT 1`,
-				completed.messageId,
-				completed.receiptId
-			)
-			.toArray()
-	);
-	await op('fix: birth receipt, INDEXED BY the trail index', () =>
-		sql
-			.exec(
-				`SELECT * FROM receipt INDEXED BY receipt_occurred_at_id_idx
-				 WHERE verb = 'create' AND target = ? ORDER BY occurred_at, id LIMIT 1`,
-				agent
-			)
-			.toArray()
-	);
-	const mailKeys = store.item(arrived.item.id)!.entities.map((entity) => entity.key);
-	await bench.seed(`CREATE INDEX edge_to_at_idx ON edge (to_key, kind, created_at)`);
-	await op('fix: entity seen, capped (sender, thread, agent, address)', () =>
-		mailKeys.map((key) => entitySeenCapped(bench, key))
-	);
-	await bench.seed(`CREATE INDEX approval_requested_idx ON approval (requested_at, id)`);
-	await op('fix: approvals (all), with approval (requested_at, id)', () =>
-		store.approvals(null, null, 20)
-	);
-	await op('fix: approvals (granted), with approval (requested_at, id)', () =>
-		store.approvals('granted', null, 20)
-	);
 	return bench.ops;
-}
-
-/**
- * The proposed `entitySeen`: when a key was last named, from the newest entry of each index (one row
- * each, given `edge (to_key, kind, created_at)`), and how many items name it, counted to 101 at
- * most ("100+"). Writes nothing.
- */
-function entitySeenCapped(bench: Bench, key: string) {
-	const sql = bench.storage.sql;
-	const [seen] = sql
-		.exec<{ last_seen: number | null }>(
-			`SELECT MAX(at) AS last_seen FROM (
-				SELECT (SELECT received_at FROM item WHERE author = ? ORDER BY n DESC LIMIT 1) AS at
-				UNION ALL SELECT (SELECT received_at FROM item WHERE locale = ? ORDER BY n DESC LIMIT 1)
-				UNION ALL SELECT MAX(created_at) FROM edge WHERE to_key = ? AND kind = 'sent-to'
-				UNION ALL SELECT MAX(created_at) FROM edge WHERE to_key = ? AND kind = 'mentions'
-				UNION ALL SELECT MAX(created_at) FROM edge WHERE to_key = ? AND kind = 'via')`,
-			key,
-			key,
-			key,
-			key,
-			key
-		)
-		.toArray();
-	const [count] = sql
-		.exec<{ items: number }>(
-			`SELECT COUNT(*) AS items FROM (
-				SELECT n FROM (SELECT n FROM item WHERE author = ? ORDER BY n DESC LIMIT 101)
-				UNION SELECT n FROM (SELECT n FROM item WHERE locale = ? ORDER BY n DESC LIMIT 101)
-				UNION SELECT n FROM (SELECT i.n FROM edge e JOIN item i ON i.id = e.item_id
-					WHERE e.to_key = ? AND e.kind <> 'reply-to' LIMIT 101))`,
-			key,
-			key,
-			key
-		)
-		.toArray();
-	return { seen, count };
 }
 
 // --- ThinkingLedger and ThinkingRollup ------------------------------------------------------------
@@ -1254,15 +1183,6 @@ async function rollupOps(n: number): Promise<Measured[]> {
 			new Date(end).toISOString().slice(0, 10)
 		)
 	);
-	await bench.op('fix: prune the reporting agent only, by its primary key', () =>
-		storage.sql
-			.exec(
-				`DELETE FROM agent_day WHERE agent_id = ? AND day < ?`,
-				'agent-1',
-				new Date(end - 400 * day).toISOString().slice(0, 10)
-			)
-			.toArray()
-	);
 	return bench.ops;
 }
 
@@ -1402,108 +1322,32 @@ interface Offender {
 	readonly rows: readonly [number, number, number];
 	/** Part of the offence is a plan that scans a growing table. */
 	readonly scans?: true;
-	/** The fix, in short; scan-budget.md has it in full. */
-	readonly fix: string;
+	/** Why it stays, and the way out; scan-budget.md has it in full. */
+	readonly why: string;
 }
 
 /**
- * Every operation that reads more as history grows, with what it read (agents stage 7 in progress,
- * 2026-12-12). The guard holds each to its numbers (it may not get worse) and fails once it is fixed,
- * so this list stays exact. Fixes: docs/architecture/scan-budget.md.
+ * Every operation that still reads more as history grows, with what it read (2026-12-12, after the
+ * scan budget's fixes 1, 2, 4 to 10). Each stays by decision (Sam, 2026-12-12): offender 3 grows
+ * with a day's traffic, not with history, and offender 11 with the organisation's agents. The guard
+ * holds each to its numbers (it may not get worse) and fails once it is fixed, so this list stays
+ * exact. See docs/architecture/scan-budget.md.
  */
 const knownOffenders: Record<string, Offender> = {
-	// Per turn: the model context and the settle that re-reads it.
-	'home (mailbox: mail, no chat): turnContext (chat)': {
-		rows: [1005, 9987, 99807],
-		fix: 'turnParts history: add `locale = chatLocale` so it reads item_locale_idx'
-	},
-	'home (mailbox: mail, no chat): turnContext (chat, warm)': {
-		rows: [1005, 9987, 99807],
-		fix: 'as turnContext (chat)'
-	},
-	'home (mailbox: mail, no chat): settle (chat)': {
-		rows: [1010, 9992, 99812],
-		fix: 'as turnContext (chat): settle re-reads the turn parts for taint'
-	},
-	'home (mailbox: mail, no chat): turnContext (owner mail)': {
-		rows: [1006, 9988, 99808],
-		fix: 'as turnContext (chat)'
-	},
-	'home (mission: chat every 30 s): alarm (warm)': {
-		rows: [1015, 5761, 5761],
-		fix: 'arrivalsPending: read every item past the watermark and pass chat rows too'
-	},
-	'home (mission: chat every 30 s): alarm (first after cold start)': {
-		rows: [1064, 5809, 5809],
-		fix: 'as alarm (warm); recovery reads a day of items (see wake)'
-	},
+	// Offender 3: a cold start reads back a day of items.
 	'home (mission: chat every 30 s): wake (cold start)': {
 		rows: [1057, 5806, 5806],
-		fix: 'recoverArrivalPosition reads back a day of items; a partial index on turn roots'
+		why: 'recoverArrivalPosition reads back at most a day of items (turnRules.arrivalRecoveryMs), once per cold start: it grows with daily traffic, never with history, and a busy agent stays warm. Way out, if the meters show busy agents cold-starting: a partial index on turn roots (+1 row per turn-starting arrival, so re-open the row diet first)'
 	},
-	// Per view.
-	'home (mixed inbox): item (chat message: owner and chat locale)': {
-		rows: [1793, 17489, 174449],
-		fix: 'entitySeen: newest entry per index for lastSeen, and a count capped at 100+'
+	'home (mission: chat every 30 s): alarm (first after cold start)': {
+		rows: [1084, 5923, 5923],
+		why: 'as wake (cold start): the first arrival pass after a cold start reads forward from the recovered position over the same day of items; every later pass reads only what is new (fix 2)'
 	},
-	'home (mission: chat every 30 s): item (chat message: owner and chat locale)': {
-		rows: [3049, 30049, 300049],
-		fix: 'as the mixed inbox item view'
-	},
-	'home (mixed inbox): item (mail: sender, thread, agent)': {
-		rows: [2613, 25689, 256449],
-		fix: 'as the item view, with edge_to_idx extended to (to_key, kind, created_at)'
-	},
-	'home (mixed inbox): inbox search (common word + one thread)': {
-		rows: [1747, 17443, 174403],
-		fix: 'with a locale or author filter, drive from its index: item CROSS JOIN item_fts'
-	},
-	'home (mixed inbox): inbox search (common word + one sender)': {
-		rows: [1747, 4506, 4506],
-		fix: 'as search + one thread'
-	},
-	'home (mixed inbox): inbox (channel with no items: voice)': {
-		rows: [1006, 10015, 100105],
-		fix: 'a channel filter reads at most 1,000 rows a page and returns a cursor'
-	},
-	'home (mailbox: mail, no chat): inbox (channel: chat)': {
-		rows: [1006, 9988, 99808],
-		fix: 'as the channel filter; or route channel=chat to item_locale_idx'
-	},
-	'home (mixed inbox): approvals (all)': {
-		rows: [132, 1293, 12903],
-		scans: true,
-		fix: 'index approval (requested_at, id): +1 row per approval requested'
-	},
-	'home (mixed inbox): approvals (granted)': {
-		rows: [130, 1291, 12901],
-		scans: true,
-		fix: 'as approvals (all)'
-	},
-	// Retries and recovery.
-	'home (mixed inbox): complete (retry)': {
-		rows: [1255, 12361, 123421],
-		fix: 'find the reply by item_cause_idx (cause_id = the message) and its receipt cause'
-	},
-	'home (mixed inbox): birthRecord': {
-		rows: [1114, 10897, 108727],
-		scans: true,
-		fix: 'INDEXED BY receipt_occurred_at_id_idx: the birth receipt is the first one'
-	},
-	'home (mixed inbox): birth (retry)': {
-		rows: [1111, 10894, 108724],
-		scans: true,
-		fix: 'as birthRecord'
-	},
-	// The organisation's rollup: grows with agents, not with one agent's history.
-	'rollup: report (one agent-day)': {
-		rows: [1007, 10007, 100007],
-		fix: 'prune agent_day for the reporting agent only: agent_id = ? AND day < ?'
-	},
+	// Offender 11: the organisation's rollup grows with agents, not with one agent's history.
 	'rollup: read (30 days)': {
 		rows: [161, 1601, 16001],
 		scans: true,
-		fix: 'reads every agent: bounded by the agent cap; scale.md moves it to Analytics Engine'
+		why: 'reads every agent of the organisation: bounded by the five-agent cap today, and a known ceiling in scale.md, whose decided way out is the move to Analytics Engine'
 	}
 };
 
@@ -1593,9 +1437,17 @@ describe('scan guard', () => {
 		for (const row of rows) {
 			for (const statement of row.large.statements) {
 				const names = aliases(statement.sql);
+				// Rows the statement makes itself: its common tables, and subqueries in FROM, which the
+				// plan names as a co-routine or a materialised view.
+				const named = commonTables(statement.sql);
+				for (const detail of statement.plan) {
+					const made = /^(?:CO-ROUTINE|MATERIALIZE) (\w+)/.exec(detail);
+					if (made) named.add(made[1].toLowerCase());
+				}
 				for (const detail of statement.plan) {
 					const match = /^(?:SCAN|SEARCH) (\w+)/.exec(detail);
 					if (!match || detail.includes('(subquery') || match[1] === 'CONSTANT') continue;
+					if (named.has(match[1].toLowerCase())) continue;
 					const table = names.get(match[1].toLowerCase()) ?? match[1].toLowerCase();
 					if (!growing.has(table) && !(table in tinyTables)) unclassified.add(table);
 				}
@@ -1621,14 +1473,18 @@ describe('scan guard', () => {
 		const grows = rows
 			.filter((row) => !bounded(row.small.read, row.large.read))
 			.filter((row) => !knownOffenders[row.key])
+			.filter((row) => !(capped.has(row.key) && row.large.read <= pageCap))
 			.map((row) => `${row.key}: ${row.small.read} -> ${row.large.read}`);
 		expect(grows).toEqual([]);
 	});
 
-	it('every proposed fix is bounded and indexed', () => {
-		const fixes = rows.filter((row) => row.key.includes(': fix: '));
-		expect(fixes.length).toBeGreaterThan(5);
-		for (const row of fixes) expect(bounded(row.small.read, row.large.read), row.key).toBe(true);
+	it('a page whose filter finds little reads no more than its cap, at any size', () => {
+		const over = rows
+			.filter((row) => capped.has(row.key))
+			.filter((row) => Math.max(row.small.read, row.large.read) > pageCap)
+			.map((row) => `${row.key}: ${row.small.read}, ${row.large.read} (cap ${pageCap})`);
+		expect(over).toEqual([]);
+		expect(rows.filter((row) => capped.has(row.key))).toHaveLength(capped.size);
 	});
 
 	it('every known offender is still measured, no worse, and not yet fixed', () => {

@@ -58,10 +58,12 @@ async function handOnTurns(store: AgentStore, targets: OutboxTargets): Promise<v
 }
 
 /**
- * The arrival watermark (stage 7): every non-chat item past the position, oldest first, and each
- * one still `delivered` (owner mail, a delivery to an `instruction` hook under its cap) handed on
- * once, as chat is: send first, mark second. It reads rows and writes none but the marks, so stranger
- * mail costs reads only. A throw stops the pass where it is, and the alarm's retry sends it.
+ * The arrival watermark (stage 7): every item past the position, oldest first, and each arrival
+ * still `delivered` (owner mail, a delivery to an `instruction` hook under its cap) handed on once,
+ * as chat is: send first, mark second. Chat items are passed over (the turn watermark hands them on),
+ * so the position moves past them too and the next pass reads only what is new. It reads rows and
+ * writes none but the marks, so stranger mail costs reads only. A throw stops the pass where it is,
+ * and the alarm's retry sends it.
  */
 async function handOnArrivals(store: AgentStore, targets: OutboxTargets): Promise<void> {
 	const page = 50;
