@@ -25,6 +25,10 @@ export const inboxNotUsed: Pick<
 	| 'approvals'
 	| 'resolveApproval'
 	| 'birthOf'
+	| 'latest'
+	| 'opening'
+	| 'live'
+	| 'dropViewer'
 > = {
 	arrive: notUsed,
 	receiveHook: notUsed,
@@ -40,7 +44,12 @@ export const inboxNotUsed: Pick<
 	revokeAddress: notUsed,
 	approvals: notUsed,
 	resolveApproval: notUsed,
-	birthOf: notUsed
+	birthOf: notUsed,
+	// Live chat's reads and sockets (stage 8): no use case here opens a socket or a history page.
+	latest: notUsed,
+	opening: notUsed,
+	live: notUsed,
+	dropViewer: notUsed
 };
 
 /**

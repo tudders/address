@@ -54,6 +54,7 @@ import {
 	type IssuedAddress,
 	type MailPolicy
 } from '../../domain/mail-address';
+import { liveRules } from '../../domain/live';
 import {
 	chatLocale,
 	ftsQueryOf,
@@ -93,6 +94,7 @@ import {
 import type {
 	AddressIssue,
 	Admission,
+	AgentOpening,
 	ArriveResult,
 	Arrived,
 	HomeAmendment,
@@ -103,6 +105,7 @@ import type {
 	HookIssue,
 	HookReceived,
 	ItemView,
+	LatestMessages,
 	LegacyHook,
 	ListedHook,
 	MailSeen,
@@ -113,12 +116,16 @@ import type { ActionContext, Completed, Proposed, Settled } from '../../ports/tu
 import type { Turn } from '../../ports/turns';
 import { verifyDelivery } from './hook-signature';
 import {
+	cursorTag,
 	decodeArrival,
-	decodeSeq,
 	encodeArrival,
+	encodeHistory,
+	encodeSeq,
 	entryColumns,
 	inboxMigration,
 	itemColumns,
+	readFeedCursor,
+	readHistoryCursor,
 	snippetClose,
 	snippetOpen,
 	toEdge,
@@ -596,6 +603,30 @@ function toApproval(row: ApprovalRow): Approval {
 	};
 }
 
+/** An approval as the activity shows it, from its row and its action's: no read of its own. */
+function toApprovalView(
+	row: ApprovalRow,
+	action: Pick<ActionRow, 'id' | 'tool' | 'destination' | 'initiator' | 'input' | 'tainted'>
+): ApprovalView {
+	const input = JSON.parse(action.input) as ActionInput;
+	return {
+		id: row.id,
+		status: row.status as ApprovalStatus,
+		reason: row.reason as ApprovalReason,
+		tainted: action.tainted === 1,
+		action: {
+			id: action.id,
+			tool: action.tool as RecordedTool,
+			summary: actionSummary({ input, destination: action.destination as PlaceKey | null }),
+			destination: action.destination,
+			initiator: action.initiator
+		},
+		requestedAt: new Date(row.requested_at),
+		resolvedBy: row.resolved_by,
+		resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at)
+	};
+}
+
 /** The text of an inbox item as a turn reads it: subject first, and never more than a turn holds. */
 function partText(row: Pick<ItemRow, 'subject' | 'body'>): string {
 	return cut(row.subject ? `Subject: ${row.subject}\n\n${row.body}` : row.body);
@@ -694,6 +725,35 @@ function chatDraft(
 
 const settledActions: readonly ActionStatus[] = ['completed', 'refused', 'failed'];
 
+/**
+ * What committed writes changed that a live socket shows (agents stage 8): each chat message a
+ * write gave a new place in the feed, in feed order, and each approval it created or changed.
+ */
+export interface Published {
+	readonly messages: readonly Message[];
+	readonly approvals: readonly ApprovalView[];
+}
+
+/**
+ * The most the publish queue holds. The home empties it at the end of every call that writes, so it
+ * never holds more than one call's changes; the bound is for a store nothing empties (a test).
+ */
+const publishedMax = 256;
+
+/** What a turn reads, as the store knows it: `live` is the home's to add (it holds the sockets). */
+export type StoredTurnContext = Omit<TurnContext, 'live'>;
+
+/**
+ * What a live socket opening from a feed cursor is sent first (agents stage 8): the feed's head,
+ * and the changes since the cursor. `complete: false` means more than `liveRules.catchUpMax`
+ * changed: none are sent, and the client reloads from `latest`.
+ */
+export interface CatchUp {
+	readonly head: string;
+	readonly changes: readonly Message[];
+	readonly complete: boolean;
+}
+
 type RefusalReason = Extract<Gate, { decision: 'refused' }>['reason'];
 
 export class AgentStore {
@@ -731,9 +791,24 @@ export class AgentStore {
 	 */
 	private arrivalPosition: number | null = null;
 	private readonly arriveRows = new Map<string, number>();
+	/**
+	 * Publish after commit (agents stage 8). A write stages each chat row it gives a `seq`, and each
+	 * approval it creates or changes, while its transaction runs; they join `published` only once
+	 * the transaction has returned, so nothing uncommitted is ever shown. The home takes the queue
+	 * at the end of the call and sends it to its sockets. In memory only: a frame lost to a crash is
+	 * recovered by the client's catch-up from its cursor.
+	 */
+	private staged: { messages: Message[]; approvals: ApprovalView[] } | null = null;
+	private published: { messages: Message[]; approvals: ApprovalView[] } = {
+		messages: [],
+		approvals: []
+	};
+	/** The agent this home is, once any call has read the profile: it never changes. */
+	private knownAgentId: string | null = null;
+	private readonly storage: AgentStorage;
 
 	constructor(
-		private readonly storage: AgentStorage,
+		storage: AgentStorage,
 		// Time-ordered and monotonic, so receipts written in the same millisecond still read in order.
 		private readonly newId: () => string = monotonicIds(),
 		// Every place id is a UUID. Allocated here for a forum an action creates.
@@ -749,6 +824,59 @@ export class AgentStore {
 			return { toArray: () => rows };
 		};
 		this.sql = { exec };
+		// Every transaction goes through here, so what it staged is published only if it committed.
+		this.storage = {
+			sql: storage.sql,
+			transactionSync: <T>(closure: () => T): T => {
+				if (this.staged) return storage.transactionSync(closure);
+				const staged = { messages: [] as Message[], approvals: [] as ApprovalView[] };
+				this.staged = staged;
+				let result: T;
+				try {
+					result = storage.transactionSync(closure);
+				} finally {
+					this.staged = null;
+				}
+				this.enqueue(staged);
+				return result;
+			}
+		};
+	}
+
+	private enqueue(staged: Published): void {
+		if (staged.messages.length === 0 && staged.approvals.length === 0) return;
+		this.published.messages.push(...staged.messages);
+		this.published.approvals.push(...staged.approvals);
+		const over = (list: unknown[]) => list.splice(0, Math.max(0, list.length - publishedMax));
+		over(this.published.messages);
+		over(this.published.approvals);
+	}
+
+	/** What committed since the last call, oldest first; empties the queue. Runs no SQL. */
+	takePublished(): Published {
+		const taken = this.published;
+		this.published = { messages: [], approvals: [] };
+		return taken;
+	}
+
+	/**
+	 * Stages a chat row the running transaction gave a new `seq`. A row with no place in the feed (an
+	 * arrival) is never a message, and is never staged.
+	 */
+	private stageMessage(row: ItemRow): void {
+		if (!this.staged || row.channel !== 'chat' || row.seq === null) return;
+		const agentId = this.agentId();
+		if (agentId) this.staged.messages.push(toMessage(row, agentId));
+	}
+
+	/** Stages an approval the running transaction created or changed, from rows it already holds. */
+	private stageApproval(row: ApprovalRow, action: ActionRow): void {
+		this.staged?.approvals.push(toApprovalView(row, action));
+	}
+
+	/** This home's agent id, from the profile read once. Null: never born. */
+	private agentId(): string | null {
+		return this.knownAgentId ?? this.profileRow()?.agent_id ?? null;
 	}
 
 	/** Rows written through this store since it was made. A call's meter is the difference. */
@@ -872,7 +1000,9 @@ export class AgentStore {
 	}
 
 	private profileRow(): ProfileRow | undefined {
-		return this.sql.exec<ProfileRow>('SELECT * FROM profile LIMIT 1').toArray()[0];
+		const row = this.sql.exec<ProfileRow>('SELECT * FROM profile LIMIT 1').toArray()[0];
+		if (row) this.knownAgentId = row.agent_id;
+		return row;
 	}
 
 	private insertReceipt(receipt: Receipt): void {
@@ -1305,7 +1435,9 @@ export class AgentStore {
 				row.received_at
 			);
 		}
-		return { ...row, n };
+		const stored = { ...row, n };
+		this.stageMessage(stored);
+		return stored;
 	}
 
 	/**
@@ -1450,19 +1582,139 @@ export class AgentStore {
 		return this.legacyThrough;
 	}
 
-	/** The change feed after `after`, oldest change first. One range read of the chat `seq` index. */
-	messages(after: string | null, limit: number): Page<Message> {
-		const profile = this.profileRow();
-		if (!profile) return { items: [], next: null };
-		const rows = this.sql
+	/**
+	 * Where a feed cursor points, strictly (agents stage 8). No cursor is the start (`seq` 0), and
+	 * reads nothing. A cursor is checked against the feed's head (one read of the index's end): one
+	 * that is unreadable, the wrong kind, another agent's, or ahead of the head is null, so it can
+	 * never replay the conversation. An untagged cursor from before stage 8 passes the same check.
+	 */
+	private feedPosition(
+		after: string | null,
+		agentId: string
+	): { seq: number; head: number | null } | null {
+		const read = readFeedCursor(after, cursorTag(agentId));
+		if (!read.ok) return null;
+		if (read.seq === null) return { seq: 0, head: null };
+		const head = this.nextSeq() - 1;
+		return read.seq > head ? null : { seq: read.seq, head };
+	}
+
+	/** Chat rows changed after a feed position, oldest change first: one range of the `seq` index. */
+	private changesAfter(seq: number, limit: number): ItemRow[] {
+		return this.sql
 			.exec<ItemRow>(
 				`SELECT ${itemColumns} FROM item WHERE channel = 'chat' AND seq > ? ORDER BY seq LIMIT ?`,
-				decodeSeq(after),
-				limit + 1
+				seq,
+				limit
 			)
 			.toArray();
-		const items = rows.slice(0, limit).map((row) => toMessage(row, profile.agent_id));
+	}
+
+	/**
+	 * The change feed after `after`, oldest change first. One range read of the chat `seq` index,
+	 * after the cursor's check. `invalid_cursor`: the home never gave that cursor out for this feed.
+	 * No cursor is always the start, and never refused.
+	 */
+	messages(after: null, limit: number): Page<Message>;
+	messages(after: string | null, limit: number): Page<Message> | 'invalid_cursor';
+	messages(after: string | null, limit: number): Page<Message> | 'invalid_cursor' {
+		const agentId = this.agentId();
+		if (!agentId) return { items: [], next: null };
+		const from = this.feedPosition(after, agentId);
+		if (!from) return 'invalid_cursor';
+		const rows = this.changesAfter(from.seq, limit + 1);
+		const items = rows.slice(0, limit).map((row) => toMessage(row, agentId));
 		return { items, next: rows.length > limit ? (items.at(-1)?.cursor ?? null) : null };
+	}
+
+	/**
+	 * The newest chat messages by arrival, a page at a time, with the feed's head (agents stage 8).
+	 * It is `turnParts`'s statement: one range of `item_locale_idx` in the chat locale, which every
+	 * chat item has (replies to mail and webhooks included), so a home full of mail is never walked.
+	 * Reads `limit + 1` rows, the head, and, for a cursor, the end of the arrival order to check it
+	 * against. Writes nothing. `invalid_cursor`: a `before` this conversation never gave out, or one
+	 * past the newest item. Null when the home was never born.
+	 */
+	latest(before: string | null, limit: number): LatestMessages | 'invalid_cursor' | null {
+		const agentId = this.agentId();
+		if (!agentId) return null;
+		const tag = cursorTag(agentId);
+		const read = readHistoryCursor(before, tag);
+		if (!read.ok) return 'invalid_cursor';
+		if (read.n !== null) {
+			const top =
+				this.sql
+					.exec<{ top: number }>(`SELECT COALESCE(MAX(n), 0) + 1 AS top FROM item`)
+					.toArray()[0]?.top ?? 1;
+			if (read.n >= top) return 'invalid_cursor';
+		}
+		const take = Math.min(Math.max(1, Math.trunc(limit)), liveRules.historyMax);
+		const rows = this.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item
+				 WHERE locale = ? AND channel = 'chat' AND n < ? ORDER BY n DESC LIMIT ?`,
+				chatLocale,
+				read.n ?? Number.MAX_SAFE_INTEGER,
+				take + 1
+			)
+			.toArray();
+		const page = rows.slice(0, take);
+		return {
+			items: page.reverse().map((row) => toMessage(row, agentId)),
+			older: rows.length > take ? encodeHistory(rows[take - 1].n, tag) : null,
+			head: encodeSeq(this.nextSeq() - 1, tag)
+		};
+	}
+
+	/**
+	 * What a live socket opening at `after` starts from (agents stage 8): the feed's head, and the
+	 * changes since the cursor, at most `liveRules.catchUpMax`. More than that is `complete: false`
+	 * with no changes: the client reloads from `latest` instead of paging forward through everything
+	 * it missed (scale rule 1). No cursor sends nothing but the head. Reads the head and at most
+	 * `catchUpMax + 1` rows. Null when the home was never born.
+	 */
+	catchUp(after: string | null): CatchUp | 'invalid_cursor' | null {
+		const agentId = this.agentId();
+		if (!agentId) return null;
+		const tag = cursorTag(agentId);
+		const read = readFeedCursor(after, tag);
+		if (!read.ok) return 'invalid_cursor';
+		const top = this.nextSeq() - 1;
+		if (read.seq !== null && read.seq > top) return 'invalid_cursor';
+		const head = encodeSeq(top, tag);
+		if (read.seq === null) return { head, changes: [], complete: true };
+		const rows = this.changesAfter(read.seq, liveRules.catchUpMax + 1);
+		if (rows.length > liveRules.catchUpMax) return { head, changes: [], complete: false };
+		return { head, changes: rows.map((row) => toMessage(row, agentId)), complete: true };
+	}
+
+	/**
+	 * Every first read of the agent page, in one synchronous call (agents stage 8): each slice is an
+	 * existing read, unchanged, and is the page its own route answers. The same for every member, so
+	 * it never reads the legacy hook's secret (`legacyHook`). Writes nothing. Null when the home was
+	 * never born.
+	 */
+	opening(now: Date): AgentOpening | null {
+		const profile = this.profile();
+		if (!profile) return null;
+		const chat = this.latest(null, liveRules.historyDefault);
+		if (!chat || chat === 'invalid_cursor') return null;
+		return {
+			profile,
+			chat,
+			approvals: this.approvals('pending', null, 50),
+			inbox: this.inbox({
+				q: null,
+				channel: null,
+				author: null,
+				locale: null,
+				before: null,
+				limit: 25
+			}),
+			addresses: this.addresses(null, 50),
+			hooks: this.hooks(null, 50, now),
+			trail: this.trail(null, 50)
+		};
 	}
 
 	/**
@@ -1500,12 +1752,16 @@ export class AgentStore {
 		if (!row) return;
 		this.storage.transactionSync(() => {
 			if (row.channel === 'chat') {
+				const seq = this.nextSeq();
 				this.sql.exec(
 					`UPDATE item SET status = 'thinking', seq = ?
 					 WHERE id = ? AND channel = 'chat' AND status = 'delivered'`,
-					this.nextSeq(),
+					seq,
 					messageId
 				);
+				// The row was read in this same synchronous call, so the update moved it exactly when
+				// it was `delivered`. An arrival has no place in the feed, and publishes nothing.
+				if (row.status === 'delivered') this.stageMessage({ ...row, status: 'thinking', seq });
 			} else {
 				this.sql.exec(
 					`UPDATE item SET status = 'thinking'
@@ -1797,6 +2053,7 @@ export class AgentStore {
 			seq,
 			current.id
 		);
+		this.stageMessage({ ...current, status, reason, seq });
 		return { seq, replySeq: seq + 1 };
 	}
 
@@ -1804,11 +2061,12 @@ export class AgentStore {
 	 * Where the instruction a reply answers came from, when it was not chat (stage 7): the mail's
 	 * subject, or the hook's `givenTo`. Written into the reply's meta, in its own insert.
 	 */
-	private answeringOf(root: ItemRow): MessageAnswering | null {
+	private answeringOf(root: ItemRow, known?: HookRow | null): MessageAnswering | null {
 		if (root.channel === 'email')
 			return { channel: 'email', label: root.subject ?? '(no subject)' };
 		if (root.channel === 'webhook') {
-			const hook = this.hookOf(root.author);
+			// `known`: the root's hook row, when the caller already read it (null: there is none).
+			const hook = known === undefined ? this.hookOf(root.author) : known;
 			return { channel: 'webhook', label: hook?.given_to ?? root.author };
 		}
 		return null;
@@ -1870,8 +2128,8 @@ export class AgentStore {
 	 * Who asked for what a root started, read now: a hook's revocation is the home's own record. Fails
 	 * closed: an author that can name no initiator reads as a revoked hook, which never acts.
 	 */
-	private initiatorFor(author: string): Initiator {
-		const hook = author.startsWith('hook:') ? this.hookOf(author) : undefined;
+	private initiatorFor(author: string, known?: HookRow | null): Initiator {
+		const hook = known === undefined ? this.hookOf(author) : known;
 		return (
 			initiatorOf(author, !hook || hook.revoked_at !== null) ?? {
 				kind: 'hook',
@@ -2021,7 +2279,7 @@ export class AgentStore {
 	 * Reads only. Null when there is nothing to answer: the message is unknown, settled, or the
 	 * agent's own, or the home has no owner yet.
 	 */
-	turnContext(messageId: string, attempt?: number): TurnContext | null {
+	turnContext(messageId: string, attempt?: number): StoredTurnContext | null {
 		const profile = this.profileRow();
 		const row = this.turnRoot(messageId);
 		if (!profile || !row || isSettled(row.status as MessageStatus)) return null;
@@ -2040,6 +2298,8 @@ export class AgentStore {
 		// Reads only, but the first context for a message reports what the alarm wrote handing it on.
 		const handedOn = this.alarmRows.get(messageId) ?? 0;
 		this.alarmRows.delete(messageId);
+		// The root's hook, read once: who asked, and what the reply will say it answers (stage 8).
+		const hook = this.hookOf(row.author) ?? null;
 		return {
 			agent,
 			message: {
@@ -2047,13 +2307,15 @@ export class AgentStore {
 				author: row.author,
 				receiptId: row.receipt_id,
 				trust: row.trust as Trust,
-				channel: row.channel as TurnChannel
+				channel: row.channel as TurnChannel,
+				receivedAt: new Date(row.received_at)
 			},
-			initiator: this.initiatorFor(row.author),
+			initiator: this.initiatorFor(row.author, hook),
 			parts,
 			tainted: turnTaint(row, parts),
 			action: action ? toAction(action) : null,
-			meter: this.meterSince(this.written - handedOn)
+			meter: this.meterSince(this.written - handedOn),
+			answering: this.answeringOf(row, hook)
 		};
 	}
 
@@ -2212,6 +2474,7 @@ export class AgentStore {
 			);
 
 			let approval: Approval | null = null;
+			let waits: ApprovalRow | null = null;
 			let reply: Message | null = null;
 			if (gate.decision === 'approval') {
 				const approvalId = this.newId();
@@ -2223,7 +2486,8 @@ export class AgentStore {
 					gate.reason,
 					time
 				);
-				approval = toApproval(this.approvalRow(approvalId)!);
+				waits = this.approvalRow(approvalId)!;
+				approval = toApproval(waits);
 				const settled = this.markSettled(current, 'answered', null);
 				reply = this.insertReply(
 					agentId,
@@ -2264,8 +2528,10 @@ export class AgentStore {
 					});
 				}
 			}
+			const recordedAction = this.actionRow(id)!;
+			if (waits) this.stageApproval(waits, recordedAction);
 			return {
-				action: toAction(this.actionRow(id)!),
+				action: toAction(recordedAction),
 				gate,
 				approval,
 				reply,
@@ -2422,8 +2688,11 @@ export class AgentStore {
 				seq,
 				tainted: current.tainted === 1
 			});
+			const completed = this.actionRow(actionId)!;
+			// An action an admin granted: its card now shows where it went, and that it ran.
+			if (approval) this.stageApproval(approval, completed);
 			return {
-				action: toAction(this.actionRow(actionId)!),
+				action: toAction(completed),
 				receipt,
 				reply,
 				meter: this.meterSince(from)
@@ -2502,9 +2771,12 @@ export class AgentStore {
 					action.id
 				);
 			}
+			const resolved = this.approvalRow(approvalId)!;
+			const resolvedAction = this.actionRow(action.id)!;
+			this.stageApproval(resolved, resolvedAction);
 			return {
-				approval: toApproval(this.approvalRow(approvalId)!),
-				action: toAction(this.actionRow(action.id)!),
+				approval: toApproval(resolved),
+				action: toAction(resolvedAction),
 				fresh: true
 			};
 		});
@@ -2549,25 +2821,16 @@ export class AgentStore {
 				limit + 1
 			)
 			.toArray();
-		const views = rows.map((row): ApprovalView => {
-			const input = JSON.parse(row.a_input) as ActionInput;
-			return {
-				id: row.id,
-				status: row.status as ApprovalStatus,
-				reason: row.reason as ApprovalReason,
-				tainted: row.a_tainted === 1,
-				action: {
-					id: row.action_id,
-					tool: row.a_tool as RecordedTool,
-					summary: actionSummary({ input, destination: row.a_destination as PlaceKey | null }),
-					destination: row.a_destination,
-					initiator: row.a_initiator
-				},
-				requestedAt: new Date(row.requested_at),
-				resolvedBy: row.resolved_by,
-				resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at)
-			};
-		});
+		const views = rows.map((row) =>
+			toApprovalView(row, {
+				id: row.action_id,
+				tool: row.a_tool,
+				destination: row.a_destination,
+				initiator: row.a_initiator,
+				input: row.a_input,
+				tainted: row.a_tainted
+			})
+		);
 		return pageFrom(views, limit, (view) => ({ at: view.requestedAt, id: view.id }));
 	}
 

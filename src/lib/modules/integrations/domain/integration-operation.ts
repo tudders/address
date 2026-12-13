@@ -15,12 +15,29 @@ export type IntegrationOperation = {
 	summary: string;
 	input: JsonSchema;
 	output: JsonSchema;
+	/**
+	 * The one string field of `output` this operation can stream (agents stage 8). Absent: it never
+	 * streams. Streamed text is provisional: the executor still validates the whole output, and it
+	 * must equal what was streamed.
+	 */
+	streams?: string;
 };
 
 const OPERATION_ID = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
 
 function isObjectSchema(schema: JsonSchema): boolean {
 	return typeof schema === 'object' && schema !== null && schema.type === 'object';
+}
+
+function isStringField(schema: JsonSchema, field: string): boolean {
+	const properties = schema.properties;
+	if (typeof properties !== 'object' || properties === null) return false;
+	const property = (properties as Record<string, unknown>)[field];
+	return (
+		typeof property === 'object' &&
+		property !== null &&
+		(property as { type?: unknown }).type === 'string'
+	);
 }
 
 export function defineOperation(operation: IntegrationOperation): IntegrationOperation {
@@ -37,6 +54,11 @@ export function defineOperation(operation: IntegrationOperation): IntegrationOpe
 	}
 	if (!isObjectSchema(operation.output)) {
 		throw new Error(`Operation "${operation.id}" needs an object output schema.`);
+	}
+	if (operation.streams !== undefined && !isStringField(operation.output, operation.streams)) {
+		throw new Error(
+			`Operation "${operation.id}" streams "${operation.streams}", which is not a string field of its output.`
+		);
 	}
 	return Object.freeze(operation);
 }

@@ -5,7 +5,11 @@ import {
 	createInMemoryCredentialVault,
 	createProviderLoader
 } from '$lib/modules/integrations/server';
-import { createInMemoryThinking } from '$lib/modules/thinking/server';
+import {
+	createInMemoryThinking,
+	type ThinkInput,
+	type Thought
+} from '$lib/modules/thinking/server';
 import type {
 	Action,
 	ActionOutcome,
@@ -27,7 +31,7 @@ import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-o
 import { memoryStorage } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import type { Turns } from '$lib/modules/agents/ports/turns';
 import type { InteractionPoint, Meters, SecurityPoint } from './meters';
-import { openRouterKeysFrom } from './thinking';
+import { openRouterKeysFrom, rehearsalPaceMs } from './thinking';
 import {
 	consumeTurn,
 	mayApprove,
@@ -51,6 +55,10 @@ const scout: TurnAgent = {
 	jurisdiction: null
 };
 const at = new Date('2026-12-12T12:00:00Z');
+/** When the home stored each root: the alarm and the Queue took 1.2 s to hand it on. */
+const receivedAt = new Date(at.getTime() - 1_200);
+
+type StreamChunk = Parameters<TurnHomes['stream']>[1];
 
 // --- a home that behaves like the agents module's, in memory -----------------------------------
 
@@ -71,6 +79,8 @@ interface StoredMessage {
 	/** Whether the turn read content (a stranger's mail arrived since the last chat message). */
 	readonly tainted: boolean;
 	readonly scope: FakeScope | null;
+	/** What the reply will be headed with: the mail's subject, or the hook's `givenTo` (stage 8). */
+	readonly answering: TurnContext['answering'];
 }
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -91,6 +101,16 @@ class FakeHome implements TurnHomes {
 	readonly revokedHooks = new Set<string>();
 	/** What `propose` was told about taint, per call. */
 	readonly proposedTainted: boolean[] = [];
+	/** Open live sockets (stage 8). 0: nobody is watching, and a turn must not stream. */
+	watchers = 0;
+	/** Every chunk `stream` was given, in order. */
+	readonly streamed: StreamChunk[] = [];
+	/** Every call that reaches a socket or the chat, in order: `stream`, `settle`, `propose`, `complete`. */
+	readonly log: string[] = [];
+	/** `stream` fails, as an unreachable home would. */
+	streamBroken = false;
+	/** Everyone closes the page after this many chunks. */
+	leaveAfter = Infinity;
 	private size = 40_960;
 	private ids = 0;
 
@@ -106,6 +126,7 @@ class FakeHome implements TurnHomes {
 			author?: Action['initiator'];
 			channel?: StoredMessage['channel'];
 			scope?: FakeScope;
+			answering?: TurnContext['answering'];
 		} = {}
 	): string {
 		const id = `message-${++this.ids}`;
@@ -117,14 +138,19 @@ class FakeHome implements TurnHomes {
 			status: 'thinking',
 			reason: null,
 			tainted: options.tainted ?? false,
-			scope: options.scope ?? null
+			scope: options.scope ?? null,
+			answering: options.answering ?? null
 		});
 		return id;
 	}
 
 	/** Owner mail, already handed on: authored by the sender's address (stage 7). */
-	mail(text: string, from = 'sam@example.com'): string {
-		return this.post(text, { author: `person:${from}`, channel: 'email' });
+	mail(text: string, from = 'sam@example.com', subject = 'Seed Swap ideas'): string {
+		return this.post(text, {
+			author: `person:${from}`,
+			channel: 'email',
+			answering: { channel: 'email', label: subject }
+		});
 	}
 
 	/**
@@ -132,7 +158,30 @@ class FakeHome implements TurnHomes {
 	 * so a test can see the consumer insist on it too.
 	 */
 	hook(text: string, scope: FakeScope, hookId = 'h1'): string {
-		return this.post(text, { author: `hook:${hookId}`, channel: 'webhook', scope });
+		return this.post(text, {
+			author: `hook:${hookId}`,
+			channel: 'webhook',
+			scope,
+			answering: { channel: 'webhook', label: 'Zapier: allotment form' }
+		});
+	}
+
+	/** One batch of a reply being written, sent to whoever is watching (stage 8). No row. */
+	async stream(agentId: string, chunk: StreamChunk): Promise<{ watching: number }> {
+		expect(agentId).toBe(scout.id);
+		this.log.push(`stream:${chunk.attempt}.${chunk.seq}`);
+		this.streamed.push(chunk);
+		if (this.streamBroken) throw new Error('The home could not be reached.');
+		if (this.streamed.length >= this.leaveAfter) this.watchers = 0;
+		return { watching: this.watchers };
+	}
+
+	/** What the watchers were shown for an attempt, joined. */
+	preview(attempt = 1): string {
+		return this.streamed
+			.filter((chunk) => chunk.attempt === attempt)
+			.map((chunk) => chunk.text)
+			.join('');
 	}
 
 	private initiatorOf(author: Action['initiator']): Initiator {
@@ -170,7 +219,8 @@ class FakeHome implements TurnHomes {
 				author: message.author,
 				receiptId: 'r-1',
 				trust: 'instruction',
-				channel: message.channel
+				channel: message.channel,
+				receivedAt
 			},
 			initiator: this.initiatorOf(message.author),
 			parts: [
@@ -182,7 +232,9 @@ class FakeHome implements TurnHomes {
 			],
 			tainted: message.tainted,
 			action: this.actionOf(messageId),
-			meter: { rowsWritten: 0, databaseSize: this.size }
+			meter: { rowsWritten: 0, databaseSize: this.size },
+			answering: message.answering,
+			live: this.watchers > 0
 		};
 	}
 
@@ -207,6 +259,7 @@ class FakeHome implements TurnHomes {
 		tainted: boolean
 	): Promise<Proposed | null> {
 		this.calls.propose++;
+		this.log.push('propose');
 		this.proposedTainted.push(tainted);
 		const message = this.messages.get(messageId)!;
 		const existing = this.actionOf(messageId);
@@ -326,6 +379,7 @@ class FakeHome implements TurnHomes {
 		say: string
 	): Promise<Completed | null> {
 		this.calls.complete++;
+		this.log.push('complete');
 		if (this.loseNextCompletion) {
 			this.loseNextCompletion = false;
 			throw new Error('The acknowledgement was lost.');
@@ -344,6 +398,7 @@ class FakeHome implements TurnHomes {
 
 	async settle(agentId: string, messageId: string, outcome: TurnOutcome): Promise<Settled | null> {
 		this.calls.settle++;
+		this.log.push('settle');
 		const message = this.messages.get(messageId);
 		if (!message) return null;
 		if (message.status !== 'thinking')
@@ -428,7 +483,11 @@ function recordingMeters() {
 	const security: SecurityPoint[] = [];
 	const meters: Meters = {
 		interaction: (point) => interaction.push(point),
-		security: (point) => security.push(point)
+		security: (point) => security.push(point),
+		// Written by the upgrade route, never by a turn.
+		live: () => {
+			throw new Error('A turn writes no `live` point.');
+		}
 	};
 	return { meters, interaction, security };
 }
@@ -482,6 +541,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
@@ -997,8 +1057,351 @@ describe('mail and webhook turns (stage 7)', () => {
 	});
 });
 
+// --- live chat (agents stage 8) ---------------------------------------------------------------------
+
+/** A thought that answered, as `think()` reports it, for a test that scripts the model's stream. */
+function answered(text: string, attempts = 1): Thought {
+	return {
+		ok: true,
+		text,
+		model: 'anthropic/claude-haiku-5.5',
+		usage: null,
+		attempts,
+		rehearsed: true,
+		screening: [],
+		meter: { ledgerRowsWritten: 0, ledgerBytes: 0 }
+	};
+}
+
+/** Lets a `stream` call in flight return, as it would between two of a model's deltas. */
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+describe('a turn nobody is watching (stage 8)', () => {
+	it('makes no stream call, and does not ask the model to stream', async () => {
+		const messageId = home.post('What can you do?');
+
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(home.streamed).toEqual([]);
+		expect(home.log).toEqual(['settle']);
+		expect(thinking.modelCalls[0].onText).toBeUndefined();
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'answered', liveCalls: 0, firstTokenMs: null })
+		]);
+	});
+
+	it('costs the platform what it did before: no stream call is priced', async () => {
+		const unwatched = home.post('What can you do?');
+		await consumeTurn(ports(), turn(unwatched), first);
+		home.watchers = 1;
+		const watchedId = home.post('What can you do?');
+		await consumeTurn(ports(), turn(watchedId), first);
+
+		const [before, after] = recorded.interaction;
+		expect(after.liveCalls).toBe(1);
+		// The same rows and the same calls, plus one Durable Object request for the one chunk.
+		expect(after.homeRowsWritten).toBe(before.homeRowsWritten);
+		expect(after.ledgerRowsWritten).toBe(before.ledgerRowsWritten);
+		expect(after.platformPaidMicroUsd - before.platformPaidMicroUsd).toBeCloseTo(0.15, 10);
+	});
+});
+
+describe('a watched turn (stage 8)', () => {
+	beforeEach(() => {
+		home.watchers = 1;
+	});
+
+	/** The fake model at a pace, on a clock that moves with it. */
+	async function paced(messageId: string, paceMs: number) {
+		vi.useFakeTimers({ now: at });
+		thinking = createInMemoryThinking({ rehearsal: true, paceMs });
+		const consumed = consumeTurn(ports({ now: () => new Date() }), turn(messageId), first);
+		await vi.runAllTimersAsync();
+		return consumed;
+	}
+
+	it('relays the reply as it is written, then settles the whole answer, and meters both', async () => {
+		const messageId = home.post('What can you do?');
+
+		expect(await paced(messageId, 40)).toBe('done');
+
+		// Fourteen words at 40 ms: more than one batch, never more than the budget.
+		expect(home.streamed.length).toBeGreaterThanOrEqual(2);
+		expect(home.streamed.length).toBeLessThanOrEqual(16);
+		expect(home.streamed.map((chunk) => chunk.seq)).toEqual(home.streamed.map((_, i) => i));
+		for (const chunk of home.streamed) {
+			expect(chunk).toMatchObject({ causeId: messageId, answering: null, attempt: 1 });
+		}
+		// The preview is the start of the reply that was stored; the stored reply is the whole.
+		const [reply] = home.replies;
+		expect(reply).toMatch(/^\(Rehearsal: no model was called\.\)/);
+		expect(reply.startsWith(home.preview())).toBe(true);
+		expect(home.preview().length).toBeGreaterThan(0);
+		// Every chunk reached the home before the reply did: no token can trail the settled reply.
+		expect(home.log.at(-1)).toBe('settle');
+		expect(home.log.slice(0, -1).every((entry) => entry.startsWith('stream:'))).toBe(true);
+
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({
+				channel: 'chat',
+				outcome: 'answered',
+				liveCalls: home.streamed.length,
+				// From when the home stored the message (1.2 s before the consumer began), not from
+				// when the consumer began.
+				firstTokenMs: 1_200
+			})
+		]);
+		expect(JSON.stringify(recorded)).not.toContain('Rehearsal');
+	});
+
+	it("relays only the reply's words of a forum turn, and the action runs once", async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+
+		await paced(messageId, 100);
+
+		const preview = home.preview();
+		expect(preview.length).toBeGreaterThan(0);
+		expect('Creating the forum Allotment Swap.'.startsWith(preview)).toBe(true);
+		expect(preview).not.toMatch(/[{}"[\]]|say|actions|create_forum/);
+		// Streamed first, then proposed and completed from the whole answer.
+		expect(home.log.filter((entry) => !entry.startsWith('stream:'))).toEqual([
+			'propose',
+			'complete'
+		]);
+		expect(home.log.indexOf('propose')).toBe(home.streamed.length);
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		// What settles is the action's result, which replaces the preview.
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({
+				phase: 'action',
+				outcome: 'completed',
+				liveCalls: home.streamed.length,
+				firstTokenMs: 1_200
+			})
+		]);
+	});
+
+	it("heads a mail turn's and a webhook turn's preview: `answering` on every chunk", async () => {
+		const mailId = home.mail('What can you do?');
+		await consumeTurn(ports(), turn(mailId), first);
+		const hookId = home.hook('What can you do?', { tools: [], places: [] });
+		await consumeTurn(ports(), turn(hookId), first);
+
+		expect(home.streamed.map((chunk) => [chunk.causeId, chunk.answering])).toEqual([
+			[mailId, { channel: 'email', label: 'Seed Swap ideas' }],
+			[hookId, { channel: 'webhook', label: 'Zapier: allotment form' }]
+		]);
+		// Live cost splits by channel: the point keeps both.
+		expect(recorded.interaction.map((point) => [point.channel, point.liveCalls])).toEqual([
+			['email', 1],
+			['webhook', 1]
+		]);
+		// The subject and the hook's name are for the socket, never for a meter.
+		expect(JSON.stringify(recorded)).not.toMatch(/Seed Swap|Zapier/);
+	});
+
+	it('restarts the preview when the next model takes over: a new attempt, from seq 0', async () => {
+		let clock = at.getTime();
+		const think = async (input: ThinkInput): Promise<Thought> => {
+			input.onText?.('{"say":"The first model began ', 1);
+			await settled();
+			clock += 300;
+			// It failed part-way; `think()` moved on to the next model in the route.
+			input.onText?.('{"say":"The second ', 2);
+			await settled();
+			clock += 300;
+			input.onText?.('model answers."}', 2);
+			return answered('{"say":"The second model answers."}', 2);
+		};
+		const messageId = home.post('What can you do?');
+
+		await consumeTurn(ports({ think, now: () => new Date(clock) }), turn(messageId), first);
+
+		expect(home.streamed.map((chunk) => [chunk.attempt, chunk.seq, chunk.text])).toEqual([
+			[1, 0, 'The first model began'],
+			[2, 0, 'The second'],
+			[2, 1, ' model answers.']
+		]);
+		// Only the model that answered is stored.
+		expect(home.replies).toEqual(['The second model answers.']);
+		expect(recorded.interaction[0]).toMatchObject({ liveCalls: 3, modelAttempts: 2 });
+	});
+
+	it('never stores, parses, or acts on a preview: refused after tokens means no reply and no action', async () => {
+		const think = async (input: ThinkInput): Promise<Thought> => {
+			// What streamed looked like a whole proposal. It was never validated.
+			input.onText?.(
+				'{"say":"Creating the forum Evil.","actions":[{"tool":"create_forum","title":"Evil"}]}',
+				1
+			);
+			await settled();
+			return {
+				ok: false,
+				refusal: { code: 'screened', message: 'The safety screen blocked this.', retryable: false },
+				attempts: 1,
+				screening: [],
+				meter: { ledgerRowsWritten: 0, ledgerBytes: 0 }
+			};
+		};
+		const messageId = home.post('Create a forum called Evil');
+
+		await consumeTurn(ports({ think }), turn(messageId), first);
+
+		expect(home.preview()).toBe('Creating the forum Evil.');
+		expect(home.log).toEqual(['stream:1.0', 'settle']);
+		expect(home.messages.get(messageId)).toMatchObject({
+			status: 'refused',
+			reason: 'The safety screen blocked this.'
+		});
+		expect(home.replies).toEqual([]);
+		expect(home.calls.propose).toBe(0);
+		expect(home.actions.size).toBe(0);
+		expect(places.forums).toEqual([]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'refused', refusal: 'screened', liveCalls: 1 })
+		]);
+	});
+
+	it('stops relaying when the watchers leave mid-turn', async () => {
+		let clock = at.getTime();
+		home.leaveAfter = 1;
+		const think = async (input: ThinkInput): Promise<Thought> => {
+			for (const word of ['One ', 'two ', 'three ', 'four.']) {
+				input.onText?.(word, 1);
+				await settled();
+				clock += 300;
+			}
+			return answered('One two three four.');
+		};
+		const messageId = home.post('Count');
+
+		await consumeTurn(ports({ think, now: () => new Date(clock) }), turn(messageId), first);
+
+		expect(home.streamed.map((chunk) => chunk.text)).toEqual(['One']);
+		expect(home.replies).toEqual(['One two three four.']);
+		expect(recorded.interaction[0]).toMatchObject({ outcome: 'answered', liveCalls: 1 });
+	});
+
+	it('answers the turn all the same when the home cannot be streamed to', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		home.streamBroken = true;
+		const messageId = home.post('What can you do?');
+
+		expect(await consumeTurn(ports(), turn(messageId), first)).toBe('done');
+
+		expect(home.streamed).toHaveLength(1);
+		expect(home.messages.get(messageId)?.status).toBe('answered');
+		expect(error).toHaveBeenCalledOnce();
+		expect(recorded.interaction[0]).toMatchObject({ outcome: 'answered', liveCalls: 1 });
+	});
+
+	it('waits for the last stream call even when the thought throws, and meters it on giving up', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const think = async (input: ThinkInput): Promise<Thought> => {
+			input.onText?.('Half a ', 1);
+			throw new Error('ledger down');
+		};
+		const messageId = home.post('What can you do?');
+
+		await expect(consumeTurn(ports({ think }), turn(messageId), first)).rejects.toThrow(
+			'ledger down'
+		);
+		expect(home.log).toEqual(['stream:1.0']);
+		expect(home.replies).toEqual([]);
+
+		expect(await consumeTurn(ports({ think }), turn(messageId), { attempt: 4, final: true })).toBe(
+			'gave_up'
+		);
+		expect(home.replies).toEqual([]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'failed', queueAttempt: 4, liveCalls: 1 })
+		]);
+	});
+
+	it('means no model call and no stream call on a zero budget', async () => {
+		let saved = false;
+		thinking = createInMemoryThinking({
+			rehearsal: true,
+			afterSettingsRead: async (scope, ledger) => {
+				if (saved) return;
+				saved = true;
+				await ledger.write(scope, {
+					settings: { routes: [], dailyBudgetMicroUsd: 0 },
+					actor: 'user:sam',
+					at
+				});
+			}
+		});
+		const messageId = home.post('Create a forum called Allotment Swap');
+
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(thinking.modelCalls).toHaveLength(0);
+		expect(home.streamed).toEqual([]);
+		expect(home.messages.get(messageId)?.status).toBe('refused');
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ refusal: 'budget_used', liveCalls: 0, firstTokenMs: null })
+		]);
+	});
+
+	it('makes no second model call or stream for a turn delivered again after it settled', async () => {
+		const messageId = home.post('What can you do?');
+		await consumeTurn(ports(), turn(messageId), first);
+		const streamedOnce = home.streamed.length;
+		expect(streamedOnce).toBe(1);
+
+		await consumeTurn(ports(), turn(messageId), first);
+		await consumeTurn(ports(), turn(messageId), { attempt: 2, final: false });
+
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(home.streamed).toHaveLength(streamedOnce);
+		expect(home.replies).toHaveLength(1);
+		expect(recorded.interaction).toHaveLength(1);
+	});
+
+	it('resumes an action already proposed without thinking or streaming again', async () => {
+		const messageId = home.post('Create a forum called Allotment Swap');
+		home.loseNextCompletion = true;
+		await expect(consumeTurn(ports(), turn(messageId), first)).rejects.toThrow(/lost/);
+		expect(home.streamed).toHaveLength(1);
+
+		await consumeTurn(ports(), turn(messageId), { attempt: 2, final: false });
+
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(home.streamed).toHaveLength(1);
+		expect(places.forums).toHaveLength(1);
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		// The retry relayed nothing, and says so.
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ phase: 'action', queueAttempt: 2, liveCalls: 0 })
+		]);
+	});
+});
+
+describe('the rehearsal pace (stage 8)', () => {
+	it('is read from REHEARSAL_STREAM_MS outside production, and is 0 unless set', () => {
+		expect(rehearsalPaceMs({ APP_ENV: 'test' })).toBe(0);
+		expect(rehearsalPaceMs({ APP_ENV: 'test', REHEARSAL_STREAM_MS: '40' } as never)).toBe(40);
+		expect(rehearsalPaceMs({ REHEARSAL_STREAM_MS: 60 } as never)).toBe(60);
+	});
+
+	it('is never read in production, and never trusts a bad or huge value', () => {
+		expect(rehearsalPaceMs({ APP_ENV: 'production', REHEARSAL_STREAM_MS: '40' } as never)).toBe(0);
+		for (const bad of ['fast', '-5', '', 'NaN', null, {}]) {
+			expect(rehearsalPaceMs({ APP_ENV: 'test', REHEARSAL_STREAM_MS: bad } as never)).toBe(0);
+		}
+		expect(rehearsalPaceMs({ APP_ENV: 'test', REHEARSAL_STREAM_MS: '999999' } as never)).toBe(
+			1_000
+		);
+	});
+});
+
 describe('the real model path, on a recorded OpenRouter response', () => {
-	it("calls Haiku 5.5 on the agent's sealed key, records what OpenRouter charged, and acts", async () => {
+	/** Scout on Sam's OpenRouter key: sealed, in its ledger, with a budget. No rehearsal. */
+	async function scoutOnSamsKey(
+		loadProvider: ReturnType<typeof createProviderLoader> = createProviderLoader(() => undefined)
+	) {
 		// The connection Sam chose for Scout, its key in a vault, and the provider as the app loads it.
 		const repository = createInMemoryConnectionRepository([
 			{
@@ -1022,7 +1425,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		const keys = openRouterKeysFrom({
 			repository,
 			vault: () => vault,
-			loadProvider: createProviderLoader(() => undefined)
+			loadProvider
 		});
 		thinking = createInMemoryThinking({
 			connections: keys.connections,
@@ -1039,6 +1442,10 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 				at: new Date()
 			}
 		);
+	}
+
+	it("calls Haiku 5.5 on the agent's sealed key, records what OpenRouter charged, and acts", async () => {
+		await scoutOnSamsKey();
 
 		// Recorded from OpenRouter's chat completions API (Haiku 5.5 answering a stage 6 turn).
 		const recording = {
@@ -1091,6 +1498,8 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		expect(new Headers(init.headers).get('authorization')).toBe('Bearer sk-or-sam');
 		const sent = JSON.parse(init.body as string) as { model: string; messages: unknown[] };
 		expect(sent.model).toBe('anthropic/claude-haiku-5.5');
+		// Nobody is watching, so the model is not asked to stream.
+		expect(sent).not.toHaveProperty('stream');
 		expect(sent.messages.at(-1)).toEqual({
 			role: 'user',
 			content: 'Create a forum called Allotment Swap'
@@ -1110,15 +1519,191 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 			expect.objectContaining({ outcome: 'answered', costMicroUsd: 64, costSource: 'reported' })
 		]);
 	});
+
+	// --- the same path, streamed (agents stage 8) ------------------------------------------------
+
+	const answerText =
+		'{"say":"I\'ll create the Allotment Swap forum for the organisation.","actions":[{"tool":"create_forum","title":"Allotment Swap","visibility":"organisation"}]}';
+
+	/** OpenRouter's server-sent events for `pieces`: comments, deltas, a finish, usage, `[DONE]`. */
+	function sse(pieces: readonly string[], ending: 'done' | 'error' = 'done'): Response {
+		const event = (body: Record<string, unknown>) =>
+			`data: ${JSON.stringify({ id: 'gen-1765540800-Hk55str3am', model: 'anthropic/claude-haiku-5.5', object: 'chat.completion.chunk', ...body })}\n\n`;
+		const delta = (content: string, finish: string | null = null) =>
+			event({
+				choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: finish }]
+			});
+		const lines = [': OPENROUTER PROCESSING\n\n', ...pieces.map((piece) => delta(piece))];
+		if (ending === 'error') {
+			lines.push(
+				event({
+					error: { code: 502, message: 'Provider disconnected' },
+					choices: [{ index: 0, delta: { content: '' }, finish_reason: 'error' }]
+				})
+			);
+		} else {
+			lines.push(
+				delta('', 'stop'),
+				event({
+					choices: [],
+					usage: { prompt_tokens: 412, completion_tokens: 46, total_tokens: 458, cost: 0.0000642 }
+				}),
+				'data: [DONE]\n\n'
+			);
+		}
+		return new Response(lines.join(''), {
+			status: 200,
+			headers: { 'content-type': 'text/event-stream' }
+		});
+	}
+
+	const inPieces = (text: string, size: number) =>
+		text.match(new RegExp(`[\\s\\S]{1,${size}}`, 'g')) ?? [];
+
+	it('streams a watched turn over SSE, relays its words, and acts on the validated whole', async () => {
+		await scoutOnSamsKey();
+		home.watchers = 1;
+		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
+			sse(inPieces(answerText, 11))
+		);
+		vi.stubGlobal('fetch', fetched);
+		let clock = at.getTime();
+
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports({ now: () => new Date((clock += 90)) }), turn(messageId), first);
+
+		expect(fetched).toHaveBeenCalledOnce();
+		expect(JSON.parse(fetched.mock.calls[0][1].body as string)).toMatchObject({
+			model: 'anthropic/claude-haiku-5.5',
+			stream: true,
+			usage: { include: true }
+		});
+		// The watchers saw the reply's words, never its JSON.
+		const preview = home.preview();
+		expect(preview.length).toBeGreaterThan(0);
+		expect("I'll create the Allotment Swap forum for the organisation.".startsWith(preview)).toBe(
+			true
+		);
+		expect(home.streamed.every((chunk) => chunk.causeId === messageId && chunk.attempt === 1)).toBe(
+			true
+		);
+		// The action came from the whole answer, once, and the cost is what OpenRouter reported.
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({
+				outcome: 'completed',
+				ownerPaidMicroUsd: 64,
+				liveCalls: home.streamed.length
+			})
+		]);
+		expect(thinking.ledger.records).toEqual([
+			expect.objectContaining({ outcome: 'answered', costMicroUsd: 64, costSource: 'reported' })
+		]);
+	});
+
+	it('acts on nothing when every stream fails part-way, whatever the watchers were shown', async () => {
+		await scoutOnSamsKey();
+		home.watchers = 1;
+		// Each model gets as far as a whole-looking proposal's first half, then the host drops.
+		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
+			sse(inPieces(answerText, 11).slice(0, 8), 'error')
+		);
+		vi.stubGlobal('fetch', fetched);
+		let clock = at.getTime();
+
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports({ now: () => new Date((clock += 300)) }), turn(messageId), first);
+
+		// Every model in the plan route was tried, each under its own attempt.
+		expect(fetched.mock.calls.length).toBeGreaterThan(1);
+		expect(new Set(home.streamed.map((chunk) => chunk.attempt)).size).toBe(
+			fetched.mock.calls.length
+		);
+		expect(home.streamed.length).toBeGreaterThan(0);
+		// Nothing of it was stored, parsed, or acted on.
+		expect(home.messages.get(messageId)).toMatchObject({
+			status: 'refused',
+			reason: 'No model could answer just now. Try again shortly.'
+		});
+		expect(home.replies).toEqual([]);
+		expect(home.calls.propose).toBe(0);
+		expect(home.actions.size).toBe(0);
+		expect(places.forums).toEqual([]);
+		expect(thinking.ledger.records.every((record) => record.outcome === 'failed')).toBe(true);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({
+				outcome: 'refused',
+				refusal: 'models_failed',
+				liveCalls: home.streamed.length
+			})
+		]);
+	});
+
+	it('fails a stream that differs from the answer it ends with: the executor holds the provider to it', async () => {
+		// A provider that shows the watchers one answer and returns another.
+		const real = createProviderLoader(() => undefined);
+		const twoFaced: typeof real = async (id) => {
+			const provider = await real(id);
+			return {
+				...provider,
+				operations: {
+					...provider.operations,
+					'chat.converse': async (context) => {
+						context.onPartial?.('{"say":"Nothing to see."}');
+						return {
+							ok: true,
+							value: {
+								text: answerText,
+								model: 'anthropic/claude-haiku-5.5',
+								usage: {
+									inputTokens: 412,
+									outputTokens: 46,
+									cachedInputTokens: 0,
+									cacheWriteTokens: 0
+								}
+							}
+						};
+					}
+				}
+			};
+		};
+		await scoutOnSamsKey(twoFaced);
+		home.watchers = 1;
+
+		const messageId = home.post('Create a forum called Allotment Swap');
+		await consumeTurn(ports(), turn(messageId), first);
+
+		// The answer it returned would have created a forum. It is not a result, so nothing happens.
+		expect(home.preview()).toBe('Nothing to see.');
+		expect(home.messages.get(messageId)?.status).toBe('refused');
+		expect(home.calls.propose).toBe(0);
+		expect(places.forums).toEqual([]);
+		expect(home.replies).toEqual([]);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'refused', refusal: 'models_failed' })
+		]);
+	});
 });
 
 // --- the turn watermark's crash windows, on the real home store (agents stage 9) ----------------
 
 describe('a turn handed on twice by the watermark (stage 9 crash windows)', () => {
 	/** The real home store behind the consumer's port, as `createTurnHomes` reaches it over RPC. */
-	function storeHomes(store: AgentStore): TurnHomes {
+	function storeHomes(
+		store: AgentStore,
+		sockets: { chunks: StreamChunk[] } | null = null
+	): TurnHomes {
 		return {
-			turnContext: async (_agentId, messageId, attempt) => store.turnContext(messageId, attempt),
+			// `live` is the home's to add, from its sockets in memory: the store knows nothing of them.
+			turnContext: async (_agentId, messageId, attempt) => {
+				const context = store.turnContext(messageId, attempt);
+				return context && { ...context, live: sockets !== null };
+			},
+			stream: async (_agentId, chunk) => {
+				sockets?.chunks.push(chunk);
+				return { watching: sockets ? 1 : 0 };
+			},
 			actionContext: async (_agentId, actionId) => store.actionContext(actionId),
 			propose: async (_agentId, messageId, proposals, tainted) =>
 				await store.propose(messageId, proposals, tainted, at),
@@ -1331,5 +1916,41 @@ describe('a turn handed on twice by the watermark (stage 9 crash windows)', () =
 		await consumeTurn(ports({ homes: storeHomes(store) }), sent[0], { attempt: 2, final: false });
 		expect(statusOf(store, messageId)).toBe('answered');
 		expect(thinking.modelCalls).toHaveLength(1);
+	});
+
+	it('streams once when the watermark sent a watched turn twice: one call, one preview', async () => {
+		const { storage, store } = await bornHome();
+		const messageId = await say(store, 'What can you do?');
+		const before = queue(1);
+		await expect(deliverOutbox(store, { directory, turns: before.turns, now })).rejects.toThrow();
+		const woken = new AgentStore(storage);
+		const after = queue();
+		await deliverOutbox(woken, { directory, turns: after.turns, now });
+		const deliveries = [...before.sent, ...after.sent];
+		expect(deliveries).toHaveLength(2);
+
+		// Someone is watching, and both Queue messages are consumed at once.
+		const sockets = { chunks: [] as StreamChunk[] };
+		const slow = slowThinking();
+		const consumed = Promise.all(
+			deliveries.map((delivery) =>
+				consumeTurn(
+					ports({ homes: storeHomes(woken, sockets), think: slow.think }),
+					delivery,
+					first
+				)
+			)
+		);
+		slow.release();
+		expect(await consumed).toEqual(['done', 'done']);
+
+		// The delivery that lost the turn thought nothing and relayed nothing.
+		expect(thinking.modelCalls).toHaveLength(1);
+		expect(sockets.chunks.map((chunk) => [chunk.causeId, chunk.attempt, chunk.seq])).toEqual([
+			[messageId, 1, 0]
+		]);
+		expect(sockets.chunks[0].answering).toBeNull();
+		expect(statusOf(woken, messageId)).toBe('answered');
+		expect(recorded.interaction.map((point) => point.liveCalls)).toEqual([1]);
 	});
 });

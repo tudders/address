@@ -1,5 +1,6 @@
 import type { Action } from './action';
 import type { Trust } from './item';
+import type { MessageAnswering } from './message';
 
 // A turn answers one turn root (agents stage 6, widened in stage 7): a member's chat message, owner
 // mail, or a delivery to an `instruction` hook. The home builds what the turn reads, because it knows
@@ -60,6 +61,11 @@ export interface TurnContext {
 		readonly receiptId: string;
 		readonly trust: Trust;
 		readonly channel: TurnChannel;
+		/**
+		 * When the home stored the root (agents stage 8): where a turn's time to first token is
+		 * measured from. Already on the row the home reads.
+		 */
+		readonly receivedAt: Date;
 	};
 	readonly initiator: Initiator;
 	/** Oldest first; starts with the constitution, and ends with the root (and any quoted part). */
@@ -68,6 +74,16 @@ export interface TurnContext {
 	/** Already proposed for this message: resume it, don't think again. */
 	readonly action: Action | null;
 	readonly meter: HomeMeter;
+	/**
+	 * What the reply will carry as `Message.answering` (agents stage 8): the mail's subject or the
+	 * hook's `givenTo`; null for a chat root. A live preview is headed with it before a reply exists.
+	 */
+	readonly answering: MessageAnswering | null;
+	/**
+	 * The home had an open live socket when the context was read (agents stage 8). In memory; no
+	 * row. False: nobody is watching, and the turn relays no tokens.
+	 */
+	readonly live: boolean;
 }
 
 /** A turn is tainted when it reads content, or a reply a tainted turn wrote. */

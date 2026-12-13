@@ -161,6 +161,47 @@ describe('running a sealed connection', () => {
 		expect(result).toMatchObject({ ok: false, error: { code: 'authentication' } });
 	});
 
+	it("passes a streaming operation's partials through, as the executor gives them", async () => {
+		const tell = defineOperation({
+			id: 'story.tell',
+			capability: 'data.read',
+			summary: 'Tells a story, a piece at a time.',
+			streams: 'text',
+			input: { type: 'object', additionalProperties: false, properties: {} },
+			output: {
+				type: 'object',
+				required: ['text'],
+				additionalProperties: false,
+				properties: { text: { type: 'string' } }
+			}
+		});
+		const streaming: IntegrationProvider = {
+			...provider,
+			manifest: { ...provider.manifest, operations: [echo, tell] },
+			operations: {
+				...provider.operations,
+				'story.tell': async (context) => {
+					context.onPartial?.('Once ');
+					context.onPartial?.('more.');
+					return { ok: true, value: { text: 'Once more.' } };
+				}
+			}
+		};
+		const deltas: string[] = [];
+		const result = await executeSealed(
+			{ open: vault.open, loadProvider: async () => streaming },
+			await sealedFor(),
+			{
+				organizationId: 'tenant-1',
+				operationId: 'story.tell',
+				input: {},
+				onPartial: (delta) => deltas.push(delta)
+			}
+		);
+		expect(deltas).toEqual(['Once ', 'more.']);
+		expect(result).toEqual({ ok: true, value: { text: 'Once more.' } });
+	});
+
 	it('is an unknown connection when the seal is not one', async () => {
 		const result = await executeSealed(
 			{ open: vault.open, loadProvider: async () => provider },

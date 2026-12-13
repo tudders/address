@@ -2,11 +2,25 @@ import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { AgentStore, type AgentStorage } from '$lib/modules/agents/adapters/cloudflare/agent-store';
-import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
+import {
+	approvalFrame,
+	broadcast,
+	dropViewer,
+	messageFrame,
+	openLive,
+	tokenFrame,
+	watching
+} from '$lib/modules/agents/adapters/cloudflare/live-sockets';
+import {
+	memorySockets,
+	memoryStorage as homeMemory
+} from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
 import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/hook-signature';
 import { placeIdOf } from '$lib/modules/agents/domain/action';
 import type { ItemDraft } from '$lib/modules/agents/domain/item';
+import { liveRules } from '$lib/modules/agents/domain/live';
+import type { MessageAnswering } from '$lib/modules/agents/domain/message';
 import type { ResolvedProposal } from '$lib/modules/agents/domain/proposal';
 import type { LedgerScope } from '$lib/modules/thinking/domain/agent';
 import type { ModelProfile } from '$lib/modules/thinking/domain/model';
@@ -116,6 +130,8 @@ function summary(query: string): string {
 interface Counted {
 	readonly phase: string;
 	readonly total: number;
+	/** How many SQL statements the phase ran, reads included. */
+	readonly ran: number;
 	readonly statements: { readonly rows: number; readonly sql: string }[];
 }
 
@@ -131,6 +147,13 @@ class Meter {
 	/** Each object's `databaseSize` after its latest replayed phase. */
 	readonly sizes = new Map<string, number>();
 	readonly counted: Counted[] = [];
+	/**
+	 * Stage 8: what every `AgentHome` entry point ends with once it has sockets. When set, it runs
+	 * after each home phase's work, inside that phase, so anything it wrote would be counted there.
+	 */
+	publish: (() => void) | null = null;
+	/** SQL statements `publish` ran, over every phase. It must stay 0. */
+	publishRan = 0;
 
 	storage(name: string, inner: AgentStorage): AgentStorage {
 		const storage = recording(inner);
@@ -143,6 +166,11 @@ class Meter {
 		const storage = this.objects.get(object)!;
 		const from = storage.log.length;
 		const result = await work();
+		if (object === 'home' && this.publish) {
+			const before = storage.log.length;
+			this.publish();
+			this.publishRan += storage.log.length - before;
+		}
 		const entries = storage.log.slice(from);
 		const response = await miniflare.dispatchFetch(`http://replay/${this.prefix}${object}`, {
 			method: 'POST',
@@ -157,6 +185,7 @@ class Meter {
 		this.counted.push({
 			phase: `${object}:${phase}`,
 			total: written.reduce((sum, rows) => sum + rows, 0),
+			ran: sqls.length,
 			statements
 		});
 		return result;
@@ -166,6 +195,13 @@ class Meter {
 		return this.counted
 			.filter((counted) => phases.includes(counted.phase))
 			.reduce((sum, counted) => sum + counted.total, 0);
+	}
+
+	/** SQL statements the named phases ran, reads included. */
+	ran(...phases: string[]): number {
+		return this.counted
+			.filter((counted) => phases.includes(counted.phase))
+			.reduce((sum, counted) => sum + counted.ran, 0);
 	}
 
 	print(title: string): void {
@@ -810,5 +846,369 @@ describe('rows written per turn (stage 7)', () => {
 			plain,
 			forum: subject.meter.total(...homeTurn, 'home:propose', 'home:complete')
 		}).toEqual({ plain: 24, forum: 33 });
+	});
+});
+
+// --- stage 8: live chat --------------------------------------------------------------------------
+//
+// The same turns with someone watching: a socket open on the home, every write published to it, and
+// the reply relayed as `token` frames while the model writes. None of it may write a row
+// (features/agents/stage8/docs/plan.md, "Rows and cost"). The home's own sockets are the runtime's
+// (`ctx.getWebSockets`), so here a stand-in set takes their place and the store's statements are
+// replayed as before: what is proved is that the upgrade's reads, `publish`, `stream`, `opening`,
+// `latest`, and `dropViewer` add nothing to what a turn writes.
+
+const liveNow = t0.getTime();
+
+/**
+ * Opens one viewer's socket on the home, as `AgentHome.fetch` does (the cursor check and the
+ * catch-up read, then the socket), and from then on ends every home phase with `publish`.
+ */
+async function watch(subject: Agent, after: string | null = null) {
+	const host = memorySockets();
+	// Whatever earlier, unwatched writes staged: a home with no sockets empties it after every call.
+	subject.home.takePublished();
+	const opened = await subject.meter.phase('home', 'upgrade', () => {
+		const opening = subject.home.catchUp(after);
+		if (!opening || opening === 'invalid_cursor') throw new Error('expected an opening');
+		return openLive(
+			host,
+			() => {
+				const server = host.socket();
+				return { client: server, server };
+			},
+			{
+				organizationId: 'org-a',
+				viewer: 'user:sam',
+				until: liveNow + liveRules.leaseMs,
+				after
+			},
+			opening,
+			liveNow
+		);
+	});
+	if (opened === 'too_many') throw new Error('expected a socket');
+	subject.meter.publish = () => {
+		const { messages, approvals } = subject.home.takePublished();
+		broadcast(host, [...messages.map(messageFrame), ...approvals.map(approvalFrame)], liveNow);
+	};
+	return { host, socket: opened.client, caughtUp: opened.sent };
+}
+
+type Watch = Awaited<ReturnType<typeof watch>>;
+
+/** The relay's calls for one reply: three `stream` RPCs, each one Durable Object event. */
+async function relay(
+	subject: Agent,
+	live: Watch,
+	causeId: string,
+	answering: MessageAnswering | null
+) {
+	const words = ['Happy ', 'to ', 'help.'];
+	for (const [seq, text] of words.entries()) {
+		const reached = await subject.meter.phase('home', 'stream', () =>
+			broadcast(live.host, [tokenFrame({ causeId, answering, attempt: 1, seq, text })], liveNow)
+		);
+		if (reached !== 1) throw new Error('expected the token to reach the socket');
+	}
+}
+
+/** What the socket was sent, as `type` or `type:status`, so a test reads the order at a glance. */
+function sent(live: Watch, from = 0): string[] {
+	return live.socket.frames.slice(from).map((frame) => {
+		if (frame.type === 'message') {
+			const mine = frame.message.author === 'agent:agent-1' ? 'reply' : frame.message.status;
+			return `message:${mine}`;
+		}
+		if (frame.type === 'approval') return `approval:${frame.approval.status}`;
+		return frame.type;
+	});
+}
+
+const tokens = ['token', 'token', 'token'];
+
+describe('rows written per turn (stage 8: watched and streamed)', () => {
+	it('a plain chat turn streamed to one socket writes what an unwatched one does', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+		expect(watching(live.host)).toBe(1);
+
+		const id = await ownerSays(subject, 'And what else?', 60);
+		await think(subject, 61);
+		await relay(subject, live, id, null);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(id, { kind: 'answered', body: 'Happy to help.' }, at(63))
+		);
+		subject.meter.print('Plain turn, a later one, streamed to one socket');
+
+		expect({
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn),
+			live: subject.meter.total('home:upgrade', 'home:stream'),
+			streamRan: subject.meter.ran('home:stream'),
+			publishRan: subject.meter.publishRan
+		}).toEqual({ home: 24, ledger: 7, live: 0, streamRan: 0, publishRan: 0 });
+		// The socket saw the whole turn, in order: so the turn above really was published.
+		expect(sent(live)).toEqual([
+			'ready',
+			'message:delivered',
+			'message:thinking',
+			...tokens,
+			'message:answered',
+			'message:reply'
+		]);
+	});
+
+	it('a forum turn, and a public one that waits, streamed', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+
+		const forum = await ownerSays(subject, 'Create a forum called Allotment Swap', 60);
+		await think(subject, 61);
+		await relay(subject, live, forum, null);
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				forum,
+				[{ tool: 'create_forum', title: 'Allotment Swap' }],
+				false,
+				at(63)
+			)
+		);
+		await complete(subject, proposed!.action.id, 'Allotment Swap', 70);
+		subject.meter.print('Forum turn, streamed');
+		const forumRows = {
+			home: subject.meter.total(...homeTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		subject.meter.counted.length = 0;
+		const from = live.socket.frames.length;
+
+		const waits = await ownerSays(subject, 'Create a public forum called Seed Library', 120);
+		await think(subject, 121);
+		await relay(subject, live, waits, null);
+		const waiting = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				waits,
+				[{ tool: 'create_forum', title: 'Seed Library', visibility: 'public' }],
+				false,
+				at(123)
+			)
+		);
+		expect(waiting?.approval?.status).toBe('pending');
+		const waitingRows = {
+			home: subject.meter.total(...homeTurn, 'home:propose'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+
+		expect({ forumRows, waitingRows, publishRan: subject.meter.publishRan }).toEqual({
+			forumRows: { home: 33, ledger: 7 },
+			waitingRows: { home: 32, ledger: 7 },
+			publishRan: 0
+		});
+		// The approval is pushed with the turn that asked for it.
+		expect(sent(live, from)).toContain('approval:pending');
+		expect(sent(live, from).filter((type) => type === 'token')).toHaveLength(3);
+	});
+
+	it('owner mail, plain and forum, streamed with its header', async () => {
+		const subject = await agent();
+		const first = await ownerMails(subject, 10);
+		await subject.meter.phase('home', 'setup', () =>
+			subject.home.settle(first, { kind: 'answered', body: 'Hello.' }, at(13))
+		);
+		await think(subject, 11);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+
+		const plain = await ownerMails(
+			subject,
+			60,
+			ownerMail(60, { subject: 'Seed Swap ideas', body: 'What can you do?' })
+		);
+		// What the consumer is told, and copies onto every chunk: 0 rows, from rows already read.
+		const context = subject.home.turnContext(plain);
+		expect(context?.answering).toEqual({ channel: 'email', label: 'Seed Swap ideas' });
+		expect(context?.message.receivedAt).toEqual(at(60));
+		await think(subject, 61);
+		await relay(subject, live, plain, context!.answering);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(plain, { kind: 'answered', body: 'Happy to help.' }, at(63))
+		);
+		const plainRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		// The mail itself is not in the chat feed: tokens, then only the reply, both headed.
+		expect(sent(live)).toEqual(['ready', ...tokens, 'message:reply']);
+		expect(
+			live.socket.frames.slice(1).map((frame) => 'answering' in frame && frame.answering)
+		).toEqual([context!.answering, context!.answering, context!.answering, false]);
+		const reply = live.socket.frames.at(-1);
+		expect(reply?.type === 'message' && reply.message.answering).toEqual(context!.answering);
+		subject.meter.counted.length = 0;
+
+		const forum = await ownerMails(subject, 120);
+		await think(subject, 121);
+		await relay(subject, live, forum, { channel: 'email', label: 'Create a forum' });
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				forum,
+				[{ tool: 'create_forum', title: 'Allotment Swap' }],
+				false,
+				at(123)
+			)
+		);
+		await complete(subject, proposed!.action.id, 'Allotment Swap', 130);
+		const forumRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+
+		expect({ plainRows, forumRows, publishRan: subject.meter.publishRan }).toEqual({
+			plainRows: { home: 24, ledger: 7 },
+			forumRows: { home: 33, ledger: 7 },
+			publishRan: 0
+		});
+	});
+
+	it('an instruction webhook streamed: plain, a post, and one refused out of scope', async () => {
+		const subject = await agent();
+		const setup = <T>(work: () => T | Promise<T>) => subject.meter.phase('home', 'setup', work);
+		await setup(() => subject.home.issueHook(zapier));
+		// As in stage 7's case: the first delivery's post is granted, so the place is one the agent
+		// has acted on and a later tainted post there runs.
+		const first = await hookDelivers(subject, 10, zapier, 'Post the welcome');
+		await think(subject, 11);
+		const granted = await setup(() =>
+			subject.home.propose(
+				first,
+				[{ tool: 'post', place: zapier.places[0], body: 'Welcome!' }],
+				false,
+				at(12)
+			)
+		);
+		await setup(() => {
+			subject.home.resolveApproval(granted!.approval!.id, {
+				decision: 'grant',
+				actor: 'user:sam',
+				at: at(13)
+			});
+			subject.home.delivered(subject.home.pending(1)[0].id);
+		});
+		const posted = (second: number) => ({
+			ok: true as const,
+			result: {
+				kind: 'posted' as const,
+				placeId: placeIdOf(zapier.places[0]),
+				threadId: 'thread-1',
+				postId: `post-${second}`,
+				placeReceiptId: 'place-receipt'
+			}
+		});
+		await setup(() => subject.home.complete(granted!.action.id, posted(14), 'Posted.', at(14)));
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+		const answering = { channel: 'webhook' as const, label: zapier.givenTo };
+
+		const plain = await hookDelivers(subject, 60, zapier, 'Say hello');
+		expect(subject.home.turnContext(plain)?.answering).toEqual(answering);
+		await think(subject, 61);
+		await relay(subject, live, plain, answering);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(plain, { kind: 'answered', body: 'Hello.' }, at(63))
+		);
+		const plainRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		subject.meter.counted.length = 0;
+
+		const post = await hookDelivers(subject, 120, zapier, 'Post again');
+		await think(subject, 121);
+		await relay(subject, live, post, answering);
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				post,
+				[{ tool: 'post', place: zapier.places[0], body: 'Again!' }],
+				false,
+				at(123)
+			)
+		);
+		await subject.meter.phase('home', 'complete', () =>
+			subject.home.complete(proposed!.action.id, posted(130), 'Posted.', at(130))
+		);
+		const postRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+		subject.meter.counted.length = 0;
+		const from = live.socket.frames.length;
+
+		// Outside what the hook may ask for: the gate refuses, and the reason is told in chat.
+		const outside = await hookDelivers(subject, 180, zapier, 'Create a forum called Tool Library');
+		await think(subject, 181);
+		await relay(subject, live, outside, answering);
+		const refused = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(
+				outside,
+				[{ tool: 'create_forum', title: 'Tool Library' }],
+				false,
+				at(183)
+			)
+		);
+		expect(refused?.action.status).toBe('refused');
+		subject.meter.print('Instruction webhook refused out of scope, streamed');
+		const refusedRows = {
+			home: subject.meter.total(...arrivalTurn, 'home:propose'),
+			ledger: subject.meter.total(...ledgerTurn)
+		};
+
+		expect({ plainRows, postRows, refusedRows, publishRan: subject.meter.publishRan }).toEqual({
+			plainRows: { home: 21, ledger: 7 },
+			postRows: { home: 30, ledger: 7 },
+			refusedRows: { home: 29, ledger: 7 },
+			publishRan: 0
+		});
+		// The refusal's reply is stage 7's row, published at no cost; the delivery itself never is.
+		expect(sent(live, from)).toEqual([...tokens, 'message:reply']);
+	});
+
+	it('the upgrade, the first read, the history, stream, and dropViewer write no row', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		// The cursor a client held before two more turns: its upgrade catches up from there.
+		const head = subject.home.latest(null, 50);
+		if (!head || head === 'invalid_cursor') throw new Error('expected the latest page');
+		await plainTurn(subject, 'And what else?', 60);
+		await plainTurn(subject, 'And then?', 120);
+		subject.meter.counted.length = 0;
+
+		const live = await watch(subject, head.head);
+		expect(live.caughtUp).toBe(4);
+		await subject.meter.phase('home', 'opening', () => subject.home.opening(at(200)));
+		const newest = await subject.meter.phase('home', 'latest', () => subject.home.latest(null, 2));
+		if (!newest || newest === 'invalid_cursor') throw new Error('expected a page');
+		await subject.meter.phase('home', 'latest', () => subject.home.latest(newest.older, 2));
+		await subject.meter.phase('home', 'messages', () => subject.home.messages(head.head, 50));
+		await relay(subject, live, 'no-such-root', null);
+		const closed = await subject.meter.phase('home', 'dropViewer', () =>
+			dropViewer(live.host, 'user:sam')
+		);
+
+		expect(closed).toBe(1);
+		expect(live.socket.closed).toEqual({ code: 4403, reason: 'not_a_member' });
+		const phases = ['upgrade', 'opening', 'latest', 'messages', 'stream', 'dropViewer'];
+		expect(
+			Object.fromEntries(phases.map((phase) => [phase, subject.meter.total(`home:${phase}`)]))
+		).toEqual({ upgrade: 0, opening: 0, latest: 0, messages: 0, stream: 0, dropViewer: 0 });
+		// The reads did run (and were replayed in workerd); `stream` and `dropViewer` ran no SQL.
+		expect(subject.meter.ran('home:upgrade')).toBeGreaterThan(0);
+		expect(subject.meter.ran('home:opening')).toBeGreaterThan(0);
+		expect(subject.meter.ran('home:stream', 'home:dropViewer')).toBe(0);
+		expect(subject.meter.publishRan).toBe(0);
 	});
 });

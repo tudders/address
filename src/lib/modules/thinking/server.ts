@@ -64,6 +64,11 @@ export interface ThinkingWiring {
 	 * flow can be run and seen. Never set in production.
 	 */
 	readonly rehearseWithoutKey: boolean;
+	/**
+	 * Milliseconds between the rehearsal model's words (agents stage 8), so a browser test can see a
+	 * reply arrive. Read only with `rehearseWithoutKey`; 0 or absent means no delay.
+	 */
+	readonly rehearsalPaceMs?: number;
 }
 
 /**
@@ -86,7 +91,9 @@ export function createThinking(env: Env, wiring: ThinkingWiring) {
 	const real = createOpenRouterGateway(wiring.connections);
 	return thinkingFrom({
 		catalogue: createOpenRouterCatalogue(),
-		gateway: wiring.rehearseWithoutKey ? withRehearsal(real) : real,
+		gateway: wiring.rehearseWithoutKey
+			? withRehearsal(real, { paceMs: wiring.rehearsalPaceMs })
+			: real,
 		keys: wiring.keys,
 		rehearsal: wiring.rehearseWithoutKey,
 		ledger,
@@ -107,6 +114,8 @@ export interface InMemoryThinkingOptions {
 	readonly keys?: KeyCatalogue;
 	/** As `rehearseWithoutKey`: an agent with no key is answered by the fake model. */
 	readonly rehearsal: boolean;
+	/** As `rehearsalPaceMs`: the fake model's delay between words. */
+	readonly paceMs?: number;
 	readonly now?: () => Date;
 	/**
 	 * Called after each read of an agent's settings, before the thought reserves: where a test saves
@@ -128,7 +137,7 @@ export function createInMemoryThinking(options: InMemoryThinkingOptions) {
 		complete: async () => ({ ok: false, kind: 'no_key', message: 'No key.', retryable: false })
 	};
 	const real = options.connections ? createOpenRouterGateway(options.connections) : unkeyed;
-	const routed = options.rehearsal ? withRehearsal(real) : real;
+	const routed = options.rehearsal ? withRehearsal(real, { paceMs: options.paceMs }) : real;
 	const gateway: ModelGateway = {
 		host: routed.host,
 		complete: (request) => {

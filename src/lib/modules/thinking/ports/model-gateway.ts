@@ -25,7 +25,9 @@ export interface ModelRequest {
 	readonly signal?: AbortSignal;
 	/**
 	 * Streaming, when the gateway supports it: called with each piece of the answer as it arrives. A
-	 * gateway that cannot stream calls it once with the whole answer.
+	 * gateway that cannot stream calls it once with the whole answer. What it is given is
+	 * provisional: a failure after some text means the caller discards it (agents stage 8). `think`
+	 * adds the attempt number for its own caller; a gateway knows of one call only.
 	 */
 	readonly onText?: (delta: string) => void;
 }

@@ -156,6 +156,90 @@ describe('think', () => {
 		]);
 	});
 
+	it('tags every streamed delta with its attempt, and a fallback starts a new one', async () => {
+		const world = deps((request) =>
+			request.model.id === fast.id
+				? {
+						kind: 'unavailable',
+						message: 'Went away part-way.',
+						retryable: true,
+						streamed: 'Half an answer that '
+					}
+				: { text: 'Backup here, whole.', reportedCostMicroUsd: 10 }
+		);
+		const streamed: [string, number][] = [];
+
+		const thought = await think(
+			world,
+			ask('hello', { onText: (delta, attempt) => streamed.push([delta, attempt]) })
+		);
+
+		expect(thought).toMatchObject({ ok: true, text: 'Backup here, whole.', attempts: 2 });
+		const said = (attempt: number) =>
+			streamed
+				.filter(([, n]) => n === attempt)
+				.map(([delta]) => delta)
+				.join('');
+		expect(said(1)).toBe('Half an answer that ');
+		expect(said(2)).toBe('Backup here, whole.');
+		// Attempt 1 is over before attempt 2 says a word: the numbers never interleave.
+		expect(streamed.map(([, attempt]) => attempt)).toEqual(
+			[...streamed.map(([, attempt]) => attempt)].sort()
+		);
+		// The failed attempt's words are in no answer and no record.
+		expect(thought.ok && thought.text).not.toContain('Half');
+		expect(ledger.records.map((r) => [r.model, r.outcome])).toEqual([
+			[fast.id, 'failed'],
+			[backup.id, 'answered']
+		]);
+	});
+
+	it('refuses after streaming when every model fails part-way, with nothing to keep', async () => {
+		const world = deps(() => ({
+			kind: 'error',
+			message: 'The stream did not match the result.',
+			retryable: false,
+			streamed: 'Not what I will say '
+		}));
+		const streamed: [string, number][] = [];
+
+		const thought = await think(
+			world,
+			ask('hello', { onText: (delta, attempt) => streamed.push([delta, attempt]) })
+		);
+
+		expect(thought).toMatchObject({ ok: false, refusal: { code: 'models_failed' }, attempts: 2 });
+		expect(thought).not.toHaveProperty('text');
+		expect(new Set(streamed.map(([, attempt]) => attempt))).toEqual(new Set([1, 2]));
+	});
+
+	it('gives the gateway no listener when the caller has none', async () => {
+		const world = deps(() => ({ text: 'ok' }));
+		await think(world, ask('hello'));
+		expect(world.gateway.requests[0].onText).toBeUndefined();
+	});
+
+	it('does not let a listener that throws lose the thought', async () => {
+		const world = deps(() => ({ text: 'Still answered.' }));
+		const thought = await think(
+			world,
+			ask('hello', {
+				onText: () => {
+					throw new Error('the preview broke');
+				}
+			})
+		);
+		expect(thought).toMatchObject({ ok: true, text: 'Still answered.', attempts: 1 });
+	});
+
+	it('says nothing more for an attempt once it has answered', async () => {
+		const world = deps(() => ({ text: 'Done.' }));
+		const streamed: string[] = [];
+		await think(world, ask('hello', { onText: (delta) => streamed.push(delta) }));
+		world.gateway.requests[0].onText?.(' A late word.');
+		expect(streamed.join('')).toBe('Done.');
+	});
+
 	it('refuses with "no key connected" without calling a model, and records why', async () => {
 		const world = deps(undefined, false);
 		const thought = await think(world, ask('hello'));

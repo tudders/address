@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 
+import type { LiveFrame } from '../../domain/live';
 import type { AgentStorage } from './agent-store';
+import type { LiveSocket, LiveSocketHost } from './live-sockets';
 
 // For tests only. The AgentHome Durable Object is a thin RPC shell over AgentStore, so tests run the
 // store's real SQL against Node's SQLite, standing in for Durable Object storage's `sql.exec` and
@@ -51,6 +53,67 @@ export function memoryStorage(db = new DatabaseSync(':memory:')): AgentStorage &
 				db.exec('ROLLBACK');
 				throw error;
 			}
+		}
+	};
+}
+
+/** One side of a live socket as a test sees it: what the home sent it, and how it was closed. */
+export interface FakeSocket extends LiveSocket {
+	readonly tags: readonly string[];
+	/** Every frame sent, parsed. */
+	readonly frames: LiveFrame[];
+	closed: { code: number | undefined; reason: string | undefined } | null;
+	readyState: number;
+}
+
+/**
+ * For tests only: the set of hibernatable sockets a Durable Object holds (`ctx.acceptWebSocket`,
+ * `ctx.getWebSockets`), standing in for `DurableObjectState`. An attachment is copied through JSON,
+ * as the runtime serialises it, so a test sees what would survive hibernation. With `linger`, a
+ * closed socket stays listed in the closing state, as the runtime may list one for a moment.
+ */
+export function memorySockets(options: { linger?: boolean } = {}): LiveSocketHost<FakeSocket> & {
+	readonly accepted: FakeSocket[];
+	/** A socket not yet accepted, as `new WebSocketPair()` makes one. */
+	socket(): FakeSocket;
+} {
+	const accepted: FakeSocket[] = [];
+	const listed = (socket: FakeSocket) => socket.closed === null || options.linger === true;
+	return {
+		accepted,
+		socket() {
+			let attachment: string | null = null;
+			const socket: FakeSocket = {
+				tags: [],
+				frames: [],
+				closed: null,
+				readyState: 1,
+				send(message) {
+					if (socket.closed) throw new TypeError('The socket is closed.');
+					socket.frames.push(JSON.parse(message) as LiveFrame);
+				},
+				close(code, reason) {
+					if (socket.closed) throw new TypeError('The socket is already closed.');
+					socket.closed = { code, reason };
+					socket.readyState = 2;
+				},
+				serializeAttachment(value) {
+					attachment = JSON.stringify(value);
+				},
+				deserializeAttachment() {
+					return attachment === null ? null : JSON.parse(attachment);
+				}
+			};
+			return socket;
+		},
+		acceptWebSocket(socket, tags = []) {
+			(socket as { tags: readonly string[] }).tags = tags;
+			accepted.push(socket);
+		},
+		getWebSockets(tag) {
+			return accepted.filter(
+				(socket) => listed(socket) && (tag === undefined || socket.tags.includes(tag))
+			);
 		}
 	};
 }

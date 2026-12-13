@@ -302,7 +302,9 @@ before code starts; anything that changes a shipped contract is also under "Need
     rehearsal gateway reads `REHEARSAL_STREAM_MS` (outside production only, default 0), and
     `preview:e2e` passes `--var REHEARSAL_STREAM_MS:40`. That is a `package.json` script, not a
     deploy config. A twenty-word rehearsal reply then streams over about 0.8 s, in three or four
-    frames.
+    frames. As built: the rehearsal reply to "What can you do?" is 14 words (0.52 s, two or three
+    frames), a forum turn's `say` is previewed by its first word or two, and the variable is read
+    in composition (`rehearsalPaceMs`), which hands the pace to the gateway (models.md, Thinking).
 15. **The `thinking` status is still written.** Stage 9 listed "stop writing `thinking` once stage 8
     pushes it live" as a way below the row floor that needs Sam's OK. It is not taken: the mark is
     stage 9's durable "handed on" record, and polling clients and the Expo app read it. The pushed
@@ -362,9 +364,31 @@ hooks)`, used by the loaded list and the live card alike. `person:` shows the ad
 - **Chat already renders time after mount.** Bug 9(a) was fixed in stage 5. Bug 9(b), the replay
   from `seq = 0` on every open, is what decisions 7–9 close.
 - **A removed member's HTTP reads** go through `ownerOf`, which trusts the session's active
-  organisation. Whether Better Auth clears it on removal is not checked here. The socket does not
-  depend on it (decision 6), but C checks it once. If the session keeps a stale organisation, that
-  is a finding for the handover.
+  organisation. The socket does not depend on it (decision 6). **Checked (C, 2026-12-13), and it is
+  a finding for the handover: the session keeps a stale organisation.** Better Auth 1.6.23's
+  `removeMember` (`plugins/organization/routes/crud-members.mjs`) calls
+  `setActiveOrganization(token, null)` only when the caller removes **themselves**, and only on the
+  caller's own session; `/organization/leave` does the same. When an admin removes someone else,
+  that person's sessions keep `activeOrganizationId`. Nothing downstream looks again:
+  `ensureActiveOrganisation` returns "active" for any id already on the session, and `ownerOf` and
+  the agent page take it as given. So a removed member's `GET /messages`, `/messages/latest`, the
+  agent page, and `POST /messages` (the `send` action too) keep working until their session ends or
+  they switch organisation. What already holds: their socket closes `4403` and cannot reopen (the
+  member row), anything an admin alone may do is refused (their role resolves to null), and an
+  action they ask for is refused at the authority check (stage 6). **Fixed in stage 8 (Sam,
+  2026-12-13):** `afterRemoveMember` now clears the organisation from each of the removed person's
+  sessions that has it active (`activeOrganisations` in `create-auth.ts`, through Better Auth's
+  `listSessions` and `updateSession`), before the sockets are closed. Sessions on another
+  organisation are untouched and the person stays signed in. It binds once the 60-second cookie
+  cache lapses, the delay the cached role already has. Rejected: revoking all their sessions (signs
+  them out of their other organisations), and a member-row read in `ownerOf` (one D1 read per
+  request, against rule 10). A failure to clear is logged and fails nothing; the socket close and
+  the authority check still hold. **Proven on preview (D, 2026-12-13):** with the cache cookie
+  gone (deleted in the E2E, lapsed by itself in the browser check), her `GET /messages`,
+  `GET /messages/latest`, and `POST /messages` answer `403 no_organisation`, she is still signed
+  in, and the app gives her an organisation of her own, where the agent's page answers 404. Inside
+  the 60 seconds a reload still renders the conversation from the cached session, while the socket
+  is refused `4403` and the page says she is no longer a member.
 - **`createAuth` is built in `hooks.server.ts`** (twice: the lazy `locals.auth` and the `/api/auth`
   handler), so passing it `MembershipEvents` is a `hooks.server.ts` change, owned by C.
 - **`TurnContext` lives in `domain/turn.ts`,** not `ports/turn-homes.ts`; `StreamChunk` and
@@ -602,30 +626,119 @@ Measured as stages 6 and 9 were: `rows-per-turn.test.ts` (replayed in Miniflare)
 lines on `bun run preview:e2e` for the browser check. Rows read come from the scan guard
 (`SCAN_GUARD=full SCAN_GUARD_REPORT=1`), at 1k and 100k.
 
-| Measure                                                                                                                           | Budget              | After (replay) | After (preview) |
-| --------------------------------------------------------------------------------------------------------------------------------- | ------------------- | -------------- | --------------- |
-| Home + ledger rows, plain turn, streamed to one socket                                                                            | 31                  |                |                 |
-| Home + ledger rows, forum turn, streamed                                                                                          | 40                  |                |                 |
-| Home + ledger rows, public forum that waits, streamed                                                                             | 39                  |                |                 |
-| Home + ledger rows, owner mail plain / forum, streamed                                                                            | 31 / 40             |                |                 |
-| Home + ledger rows, webhook plain / post / refused out of scope, streamed                                                         | 28 / 37 / 36        |                |                 |
-| Home + ledger rows, plain turn, no socket                                                                                         | 31                  |                |                 |
-| Rows written by upgrade, `stream`, `publish`, `opening`, `latest`, `dropViewer`                                                   | 0                   |                |                 |
-| `stream` calls per watched turn (fake model, 40 ms a word)                                                                        | ≤ 16                |                |                 |
-| `stream` calls per watched turn (real model, if a key)                                                                            | ≤ 16                |                |                 |
-| Token frames per turn, and bytes per frame                                                                                        | —                   |                |                 |
-| Send to first token frame (ms, `firstTokenMs` from `receivedAt`), and its split (alarm, Queue, `turnContext`, ledger, model TTFB) | —                   |                |                 |
-| A mail-started turn's preview is headed from `token.answering` (yes/no)                                                           | yes                 |                |                 |
-| Send to settled reply on the socket (ms)                                                                                          | —                   |                |                 |
-| Home calls for the agent page's first load (stage 7: 7)                                                                           | 1 + upgrade         |                |                 |
-| Rows read by `opening`, at 1k and 100k, in the mixed, mission, and mailbox histories                                              | bounded (about 155) |                |                 |
-| Rows read by `latest` (50, and an older page), at 1k and 100k, in all three histories                                             | bounded (≤ 53)      |                |                 |
-| Rows read by the strict `messages` check and the upgrade's catch-up, at 1k and 100k                                               | bounded (≤ 52)      |                |                 |
-| Scan guard: new operations, none a known offender or `capped`                                                                     | 0 growing           |                |                 |
-| HTTP requests per idle open chat over 10 minutes (stage 7: 120)                                                                   | ≤ 1                 |                |                 |
-| Reconnect and catch-up after the preview restarts (ms, and messages missed: 0)                                                    | 0 missed            |                |                 |
-| Estimated platform-paid per watched plain turn (µUSD)                                                                             | ≤ 33 + 2.4          |                |                 |
-| Spike: 101 through SvelteKit on preview; on dev; Playwright frames; SSE fixture                                                   | —                   |                |                 |
+| Measure                                                                                                                           | Budget              | After (replay)                                                       | After (preview)                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home + ledger rows, plain turn, streamed to one socket                                                                            | 31                  | 24 + 7 = 31 ✓                                                        | 24 + 7 = 31 ✓ (a later turn; a new home's first turn 27 + 9, as stage 9)                                                                                                                                                          |
+| Home + ledger rows, forum turn, streamed                                                                                          | 40                  | 33 + 7 = 40 ✓                                                        | 33 + 7 = 40 ✓ (first message of a new agent 36 + 9, as stage 9)                                                                                                                                                                   |
+| Home + ledger rows, public forum that waits, streamed                                                                             | 39                  | 32 + 7 = 39 ✓                                                        | 32 + 7 = 39 ✓ (first turn 35 + 9)                                                                                                                                                                                                 |
+| Home + ledger rows, owner mail plain / forum, streamed                                                                            | 31 / 40             | 24 + 7 / 33 + 7 ✓                                                    | plain 24 + 7 = 31 ✓ (the sender's first mail 26 + 7, a new home's first 28 + 9, as stage 7); forum only as a first turn, 37 + 9                                                                                                   |
+| Home + ledger rows, webhook plain / post / refused out of scope, streamed                                                         | 28 / 37 / 36        | 21 + 7 / 30 + 7 / 29 + 7 ✓                                           | not watched on preview: unwatched, post 31 + 7 (the hook's first), refused 29 + 7 = 36 ✓                                                                                                                                          |
+| Home + ledger rows, plain turn, no socket                                                                                         | 31                  | 24 + 7 = 31 ✓                                                        | 24 + 7 = 31 ✓ (376 turns on one preview)                                                                                                                                                                                          |
+| Rows written by upgrade, `stream`, `publish`, `opening`, `latest`, `dropViewer`                                                   | 0                   | 0 ✓ (`stream`, `publish`, and `dropViewer` run no statement at all)  | 0: a watched turn's rows equal an unwatched one's                                                                                                                                                                                 |
+| `stream` calls per watched turn (fake model, 40 ms a word)                                                                        | ≤ 16                | —                                                                    | plain 3 (2–4 over 23 watched plain turns; owner mail, whose reply is longer, 4); forum and waiting 2 (1–2 over 19)                                                                                                                |
+| `stream` calls per watched turn (real model, if a key)                                                                            | ≤ 16                | —                                                                    | **not run**: no key. The OpenRouter SSE fixture is hand-built, not recorded                                                                                                                                                       |
+| Token frames per turn, and bytes per frame                                                                                        | —                   | —                                                                    | one per `stream` call (3 plain, 2 forum, 4 mail); 110–137 bytes each for a chat root                                                                                                                                              |
+| Send to first token frame (ms, `firstTokenMs` from `receivedAt`), and its split (alarm, Queue, `turnContext`, ledger, model TTFB) | —                   | —                                                                    | `firstTokenMs` 1,009–1,035 in the browser check; p50 1,025, p95 1,852 over 42 watched turns in the suite. Split below: alarm 2, Queue about 1,000 (local), `turnContext` + ledger ≤ 8, fake TTFB 0                                |
+| A mail-started turn's preview is headed from `token.answering` (yes/no)                                                           | yes                 | yes (every token frame carries it)                                   | yes: "Answering your email “Seed Swap ideas”" on the preview, then on the reply                                                                                                                                                   |
+| Send to settled reply on the socket (ms)                                                                                          | —                   | —                                                                    | 1,406 (forum), 1,614–1,667 (plain): about 1,000 local Queue wait plus the paced fake's 0.3–0.6 s                                                                                                                                  |
+| Home calls for the agent page's first load (stage 7: 7)                                                                           | 1 + upgrade         | 1 (`opening`; `agent-page.test.ts`)                                  | one document request and one socket; no other request. `ready` 192 ms after navigation began                                                                                                                                      |
+| Rows read by `opening`, at 1k and 100k, in the mixed, mission, and mailbox histories                                              | bounded (about 155) | 158 / 136 / 91, the same at 1k and 100k ✓                            | —                                                                                                                                                                                                                                 |
+| Rows read by `latest` (50, and an older page), at 1k and 100k, in all three histories                                             | bounded (≤ 53)      | first page 52 / 52 / 7; older page 53 / 53 / 6 ✓                     | —                                                                                                                                                                                                                                 |
+| Rows read by the strict `messages` check and the upgrade's catch-up, at 1k and 100k                                               | bounded (≤ 52)      | `messages` 52 / 52 / 6; catch-up 5 / 5 / 5; far behind 52 / 52 / 6 ✓ | —                                                                                                                                                                                                                                 |
+| Scan guard: new operations, none a known offender or `capped`                                                                     | 0 growing           | 6 operations × 3 histories, all `bounded` ✓                          | —                                                                                                                                                                                                                                 |
+| HTTP requests per idle open chat over 10 minutes (stage 7: 120)                                                                   | ≤ 1                 | —                                                                    | **0** in 608 s (a whole window, not scaled): no request, no frame, one socket, one `ping`                                                                                                                                         |
+| Reconnect and catch-up after the preview restarts (ms, and messages missed: 0)                                                    | 0 missed            | —                                                                    | down 18.2 s; reconnected on the fourth attempt, 17.2 s after the drop (1.1, 3.5, 7.8 s refused); `ready` 40 ms after that attempt; **0 missed**, no reload. A deploy-like `1012` (E2E): back in about 1 s, `catchUp: 2`, 0 missed |
+| Estimated platform-paid per watched plain turn (µUSD)                                                                             | ≤ 33 + 2.4          | —                                                                    | 33.40 (32.95 unwatched + 3 calls); forum 42.55; mail 33.55                                                                                                                                                                        |
+| Spike: 101 through SvelteKit on preview; on dev; Playwright frames; SSE fixture                                                   | —                   | SSE fixture parsed in the provider's unit tests (Node, not workerd)  | preview **yes**, the route as built; dev **no** (polls); Playwright frames **yes**; details below                                                                                                                                 |
+
+How it was measured (workstream D, 2026-12-13), as stages 7 and 9 were:
+
+- **Replay:** `rows-per-turn.test.ts`, five new cases ("stage 8: watched and streamed"). A stand-in
+  socket set is opened on the store as `AgentHome.fetch` opens one, every home phase ends with
+  `publish` as every home entry point does, and three `stream` calls run between the thought and
+  the settle. The statements are replayed in workerd as before. The socket's frames are asserted
+  too, so each turn really was published: `ready`, `delivered`, `thinking`, three tokens,
+  `answered`, the reply. `publish`, `stream`, and `dropViewer` ran **no SQL statement**; the
+  upgrade's catch-up, `opening`, `latest`, and `messages` ran reads only, 0 rows written.
+- **Preview:** the `meter` lines of `bun run preview:e2e`, for a browser check with a new admin
+  (Scout born with no key, thirty seeded turns, then the page open) and for the E2E suite on the
+  same build (one run of the new file and three full runs: 424 unwatched plain turns, 42 watched
+  turns, 161 `live` points).
+- **Rows read:** `SCAN_GUARD=full SCAN_GUARD_REPORT=1 bunx vitest run
+src/lib/composition/scan-guard.test.ts --reporter=verbose`. Each number is the same at 1k and at
+  100k.
+
+**First token, and the ledger fold (decision 16).** One watched plain turn in the browser, from the
+click: `delivered` frame, then `thinking` 2 ms later (the alarm hands on at once); first `token`
+1,012 ms after that; tokens at about 280 ms intervals; `answered` and the reply 52 ms after the last
+token. The meter agrees: `firstTokenMs` 1,022, consumer `latencyMs` 626. Of that first second:
+
+| Part                                         | ms                  | How it is known                                                                                                                                                                |
+| -------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Alarm (store to hand-on)                     | 2                   | `delivered` to `thinking` on the socket                                                                                                                                        |
+| Queue wait                                   | about 1,000         | the remainder; it is Miniflare's local batch wait, not Cloudflare's                                                                                                            |
+| `turnContext`, ledger settings and `reserve` | ≤ 8 warm, ≤ 16 cold | the **whole** consumer of an unwatched turn takes 4 ms at p50, 16 at p95, 32 at most (n = 424), `settle` and the ledger's `settle` included; a new ledger's first turn took 16 |
+| Model time to first word                     | 0                   | the fake says its first word at once; a real model's is not measured                                                                                                           |
+
+So locally the ledger, cold or warm, adds under 16 ms to first token, against decision 16's line of
+250 ms. **Keep two objects.** What local numbers cannot show is a cross-region hop between the
+consumer and a ledger placed elsewhere; `firstTokenMs` is on every watched turn's `interaction`
+point, so production answers that without new code.
+
+**The client's two rules, confirmed** (builder note: without a `ping`, a browser's `close` lags
+about 10 s in local workerd):
+
+- **A removed member:** the `closing` frame reached her page 66 ms after the admin's click, the
+  browser's `close` event 7 ms after that (the one `ping` at `ready` had been sent), and the page
+  said "You are no longer a member of this organisation." at 117 ms. No request followed.
+- **A lease end:** a socket idle past its lease stays open and is sent nothing, as designed. The
+  first frame due to it became `closing { lease_ended }` 22 ms after the message was posted; the
+  page opened a new socket 4 ms later (`resume=4001&gap=0`), was `ready` 14 ms after that, and was
+  sent the message as catch-up (`catchUp: 1`). Shown once, nothing missed, no reload.
+
+**Spike results (build step 0).**
+
+1. **On `bun run preview:e2e`: yes, with the route as built.** The `101` that `AgentHomes.live`
+   re-wraps is returned by `+server.ts`, passes `hooks.server.ts` (which appends the D1 bookmark
+   cookie to it) and `adapter-cloudflare`, and reaches the browser; frames flow both ways (`ready`
+   in, `ping` out, `pong` in). The route's own refusals (accepted and closed `4401`, `4403`, `4404`,
+   `4400`) pass the same way, with their codes and reasons readable in the browser. The `handle`
+   fallback was not needed and is not built.
+2. **On `bun run dev`: no, and not fixable without a change this stage may not make.** Under Vite
+   the app runs in Node, and Vite's dev server never hands a WebSocket upgrade to SvelteKit: the
+   handshake to `/api/agents/<id>/live` is never answered (no `101`, no refusal, not even the
+   Origin check; a plain `GET` does answer `426`). The page's socket stays `connecting` for good,
+   `chat-live` shows neither "Live" nor "Reconnecting…", and the chat polls as in stage 7 (a reply
+   arrived by the poll in 0.5 s; no console error). Holding the socket in dev needs the upgrade
+   proxied to a Worker that can run `upgradeLive`, which is a change under `workers/**` or to how
+   dev runs the app: **stopped and reported, for Sam.** Seen once: Vite exited with an unhandled
+   `read ECONNRESET` when a browser with such a pending handshake was killed; a clean abort of the
+   same handshake did not reproduce it.
+3. **Playwright 1.60 sees the frames: yes.** `page.on('websocket')` and `framereceived` see every
+   frame of the page's own socket and of sockets opened by hand in the page.
+   `page.routeWebSocket` stands in for the server: `connectToServer()` passes frames through, and
+   closing the page's side with `1012`, or every attempt with `1011` without connecting, reaches
+   the client as those codes (E2E.md, "As built").
+4. **The Origin check: confirmed.** The page's own socket opens at `http://127.0.0.1:4173`, the
+   address the suite uses. A handshake with a signed-in member's cookies and
+   `Origin: https://evil.example` answers `403 forbidden_origin` as plain HTTP; with the app's
+   origin, or with no `Origin`, it answers `101`. On dev the check cannot run (item 2).
+5. **The SSE stream:** the fixture is hand-built, not recorded, and is parsed in the provider's
+   unit tests (`stream.test.ts`), not under workerd. **No real streamed call was made:** there is
+   no key.
+
+**Found while proving the removed member's HTTP half (fixed, one file).** With her organisation
+cleared, the removed member's next request for the agent page answered **500 "No active organisation
+for this session."**: the page load read the session before the layout above it had given the
+session an organisation, as it does for any session without one. `+page.server.ts` now waits for
+the layout only in that case and asks as the organisation it was given, so she gets **404 "Agent not
+found."** (`agent-page.test.ts`, two cases). Five other pages under `/app` still answer that 500 on
+such a session's first request to them (`agents`, `places`, `integrations`, `diagnostics`,
+`settings/thinking`); a second request works, because the layout has by then set an organisation.
+Not changed here: they are outside this stage.
+
+Not measured, and left open: a real model's stream (calls per turn, time to first word); watched
+webhook turns on preview (the replay covers them); a real deploy against open sockets.
 
 ## Out of scope
 

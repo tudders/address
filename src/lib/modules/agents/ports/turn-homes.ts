@@ -1,6 +1,6 @@
 import type { Action, ActionOutcome } from '../domain/action';
 import type { Approval } from '../domain/approval';
-import type { TurnOutcome, Message } from '../domain/message';
+import type { TurnOutcome, Message, MessageAnswering } from '../domain/message';
 import type { Gate } from '../domain/policy';
 import type { ResolvedProposal } from '../domain/proposal';
 import type { Receipt } from '../domain/receipt';
@@ -46,6 +46,23 @@ export interface Settled {
 	readonly meter: HomeMeter;
 }
 
+/**
+ * One batch of a reply being written (agents stage 8), relayed from the consumer to the home's live
+ * sockets as a `token` frame. A preview: never parsed, stored, or acted on.
+ */
+export interface StreamChunk {
+	/** The turn root's id. */
+	readonly causeId: string;
+	/** From `TurnContext.answering`, unchanged. */
+	readonly answering: MessageAnswering | null;
+	/** 1-based; a higher attempt replaces the preview. */
+	readonly attempt: number;
+	/** 0-based, per attempt. */
+	readonly seq: number;
+	/** At most `liveRules.tokenTextMax` characters. */
+	readonly text: string;
+}
+
 export interface TurnHomes {
 	/**
 	 * What the turn reads, whether it is tainted, and any action already proposed for the message.
@@ -78,4 +95,9 @@ export interface TurnHomes {
 	): Promise<Completed | null>;
 	/** A plain reply, a refusal, or a failure. Idempotent. */
 	settle(agentId: string, messageId: string, outcome: TurnOutcome): Promise<Settled | null>;
+	/**
+	 * Sends one batch of a reply being written to the home's live sockets (agents stage 8). Runs no
+	 * SQL and writes no row. `watching` is how many sockets it was sent to: at 0 the relay stops.
+	 */
+	stream(agentId: string, chunk: StreamChunk): Promise<{ watching: number }>;
 }

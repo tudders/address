@@ -28,11 +28,28 @@ const provider = 'openrouter';
 
 export function thinkingFor(env: Env): Thinking {
 	const keys = openRouterKeys(env);
+	const rehearse = env.APP_ENV !== 'production';
 	return createThinking(env, {
 		connections: keys.connections,
 		keys: keys.catalogue,
-		rehearseWithoutKey: env.APP_ENV !== 'production'
+		rehearseWithoutKey: rehearse,
+		rehearsalPaceMs: rehearse ? rehearsalPaceMs(env) : 0
 	});
+}
+
+/** The longest the fake model waits between words, however the var is set. */
+const paceMaxMs = 1_000;
+
+/**
+ * `REHEARSAL_STREAM_MS`: how long the fake model waits between words, so the E2E run can see a
+ * reply arrive (agents stage 8; `preview:e2e` sets 40). Outside production only, and 0 unless set.
+ * A var the Worker is started with, not a binding or a secret.
+ */
+export function rehearsalPaceMs(env: { readonly APP_ENV?: string }): number {
+	if (env.APP_ENV === 'production') return 0;
+	const raw = (env as { readonly REHEARSAL_STREAM_MS?: unknown }).REHEARSAL_STREAM_MS;
+	const ms = Number(typeof raw === 'string' || typeof raw === 'number' ? raw : 0);
+	return Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), paceMaxMs) : 0;
 }
 
 /**
@@ -109,14 +126,18 @@ export function openRouterKeysFrom(parts: {
 				requestId,
 				trace,
 				price,
-				signal
+				signal,
+				onPartial
 			}) =>
 				executeSealed({ open: (material) => vaultOf().open(material), loadProvider }, sealed, {
 					organizationId,
 					operationId: 'chat.converse',
 					input: { model, messages, maxTokens, trace, price },
 					idempotencyKey: requestId,
-					signal
+					signal,
+					// `chat.converse` declares `streams: 'text'`: with a listener, the executor streams the
+					// reply and still validates the whole (agents stage 8).
+					onPartial
 				})
 		}
 	};

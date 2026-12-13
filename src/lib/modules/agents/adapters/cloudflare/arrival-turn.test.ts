@@ -347,7 +347,8 @@ describe('what a mail-started turn reads', () => {
 			author: 'person:sam@example.com',
 			receiptId: arrived.receipt.id,
 			trust: 'instruction',
-			channel: 'email'
+			channel: 'email',
+			receivedAt: at(3)
 		});
 		expect(context?.initiator).toEqual({
 			kind: 'address',

@@ -45,10 +45,19 @@ a test uses a fence: another socket, or another member's page, that does see a l
 orders the check after the event. Requests are counted with `page.on('request')`, filtered to
 `/api/agents/<id>/messages`.
 
-The fake model's answers are known: "What can you do?" gets the rehearsal text (plain, about twenty
-words), and "Create a forum called <X>" gets `{"say":"Creating the forum <X>.","actions":[…]}`. The
+The fake model's answers are known: "What can you do?" gets the rehearsal text (plain, 14 words),
+and "Create a forum called <X>" gets `{"say":"Creating the forum <X>.","actions":[…]}`. The
 paced fake keeps stage 7's rule of reading the instruction under a mail's or a webhook's header
 (`From: …`, `Webhook "…"`), through paragraphs and lines.
+
+**A preview is a prefix, never the whole reply.** The relay has no timer (models.md, "The relay",
+as built): it sends when a word arrives and 250 ms have passed since its last call began, so the
+words of the last quarter second are never a `token` frame and the settled reply carries them. At
+40 ms a word the rehearsal reply (0.52 s) gives two or three token frames, and a forum turn's `say`
+gives one or two ("Creating", then usually " the forum <X>."). Every assertion on streamed text is
+therefore "the frames' text, joined, is a non-empty prefix of the reply's words". A preview also
+lives for about half a second, so a test records it with a `MutationObserver` as it changes and
+does not look for it afterwards.
 
 Mail and webhooks are sent as `agent-mail-hooks.e2e.ts` sends them: mail to the local endpoint
 `POST /cdn-cgi/handler/email?from=…&to=…` (wrangler 4.110; `preview:e2e` sets
@@ -71,13 +80,16 @@ test's admin was given once.
 
 ## Journey: open on the latest messages
 
-Sam births Scout. The test posts 120 chat messages through `POST /api/agents/<id>/messages` (each
-with its own `clientId`; the fake model answers each, so there are about 240 messages). Sam opens
-Scout's page. The chat shows the latest 50, oldest at the top, and the newest is the last reply. The
-request log shows no `GET /messages` without `after`. Sam presses "Load earlier messages" four
-times. Each press adds the 50 before, in order, with no duplicate ids. On the fifth press the button
-disappears. A unit test (`+page.server.ts` with a counting fake home) asserts that the page load
-makes one home call. E2E cannot count Durable Object calls.
+Sam births Scout. The test posts 55 chat messages through `POST /api/agents/<id>/messages` (each
+with its own `clientId`; the fake model answers each, so there are 110 messages; as built, down
+from 120 to keep the suite short, and still two full pages and a part). Sam opens Scout's page. The
+chat shows the latest 50, oldest at the top, and the newest is the last reply. The request log
+shows no `GET /messages` and no `GET /messages/latest` at all, and the socket is sent `ready` and
+nothing else: nothing replays on open. Sam presses "Load earlier messages" twice. The first press
+adds the 50 before, the second the last 10, in order, with no duplicate ids (checked against the
+history read through the API), and the button disappears at the start. A unit test
+(`agent-page.test.ts`, with a counting fake home) asserts that the page load makes one home call.
+E2E cannot count Durable Object calls.
 
 ## Journey: live reply with tokens
 
@@ -85,7 +97,8 @@ Sam opens Scout's page. The page's socket's first frame is `ready`. Sam sends "W
 The frame log shows, in order:
 
 - `message` with his message `delivered`, then `thinking`;
-- two or more `token` frames for `causeId = <his message id>`, attempt 1, seq 0, 1, …;
+- two or three `token` frames for `causeId = <his message id>`, attempt 1, seq 0, 1, …, whose text,
+  joined, is a prefix of the reply;
 - `message` with his message `answered`;
 - `message` with the reply, `causeId` his message.
 
@@ -96,9 +109,10 @@ message, and its text equals the stored reply's body (checked against
 
 ## Journey: forum turn, words not JSON
 
-Sam sends "Create a forum called <unique>". Every `token` frame's text, joined, equals "Creating the
-forum <unique>.", and none contains `{`, `"say"`, or `create_forum`. The settled reply "Created the
-forum <unique> (place:<id>)" replaces the preview. The place exists once (`GET /api/places/<id>`).
+Sam sends "Create a forum called <unique>". The `token` frames' text, joined, starts with "Creating"
+and is a prefix of "Creating the forum <unique>." (one or two frames: see "A preview is a prefix"),
+and none contains `{`, `"say"`, or `create_forum`. The settled reply "Created the forum <unique>
+(place:<id>)" replaces the preview. The place exists (`GET /api/places/<id>`).
 
 ## Journey: approval pushed to two members
 
@@ -107,7 +121,9 @@ lists Scout's hooks (from the one `opening` call) with no Issue or Revoke contro
 contains no `whsec_` string. Ana sends "Create a public forum called <unique>". Both sockets receive the same `message` frames in the same
 order. Both receive an `approval` frame with status `pending`. Sam's page shows the card with Grant
 and Revoke, and Ana's without them; both name Ana as who asked, as the loaded list does. Sam grants. Both receive `approval` with status `granted`, then
-the follow-up reply as a `message` frame. Neither page reloads.
+the follow-up reply as a `message` frame. On both pages the card leaves the list and a status line
+says "Granted. The agent will act shortly." (as built: a decided approval leaves the list, as since
+stage 6). Neither page reloads.
 
 ## Journey: live replies to mail and webhooks
 
@@ -122,7 +138,8 @@ The admin issues an `instruction` hook given to "Zapier: <unique>", scoped to on
 test delivers "Create a forum called <other>" outside that scope. A `message` frame brings a reply
 giving the reason, headed "Answering webhook Zapier: <unique>", and no place is created. Then mail
 from a stranger and a delivery to a `content` hook arrive: a fence (Sam's own chat message, which
-does produce frames) shows that neither sent a frame.
+does produce frames) shows that neither sent a frame. (As built these are two tests: the mail
+journey with the stranger's mail, and the webhook journey with the `content` delivery.)
 
 ## Journey: dropped socket, deploy-like close
 
@@ -137,10 +154,16 @@ fake model answers it. The page must:
 
 The `meter` log on preview shows a `live` point with `resumeCode: 1012`.
 
-Then far behind: the test closes the page's side again, posts 60 chat messages through the API
-(the fake model answers each), and lets the page reconnect. `ready` says `catchUp: false`. The page
-requests `GET /messages/latest` once and reconnects with `after=<its head>`; the request log shows no
-`GET /messages?after=` paging. The chat shows the newest 50, ending with the last reply.
+As built, the first reconnect comes after about a second, before the page's idle poll (5 s) is due,
+so this journey shows catch-up by the socket alone (`catchUp: 2` on the `live` point: the message
+and its reply); polling while disconnected is the next journey's.
+
+Then far behind: the test turns away every attempt (`1011`), marks the tab hidden so that nothing
+polls, closes the page's side again, and posts 30 chat messages through the API (the fake model
+answers each: 60 changed rows, more than the 50 a socket catches up). It then lets the page
+reconnect. `ready` says `catchUp: false`. The page requests `GET /messages/latest` once and
+reconnects with `after=<its head>` and no `resume`; the request log shows no `GET /messages?after=`
+paging. The chat shows the newest 50, ending with the last reply.
 
 ## Journey: sockets blocked, polling fallback
 
@@ -165,6 +188,19 @@ log shows no further `/live` or `/messages` request from her page. Sam then send
 fence). Sam's socket receives its frames, and Ana's socket, already closed, received nothing after
 the close. A second agent of the organisation, open in a third tab of Ana's, closes the same way.
 
+As built: Ana's page socket is observed, and two more sockets of hers are opened by hand in her page
+(one on Scout, one on Wren, a second agent) so that their close codes can be read: both `4403`. A
+socket she opens afterwards is refused `4403`. Her page says so within 5 s of the admin's click
+(measured: under 1 s).
+
+**Plain HTTP follows (added 2026-12-13).** The removal also clears the organisation from each of
+her sessions that had it active (`create-auth.ts`, `afterRemoveMember`). Her browser may read the
+session from its cookie cache for up to 60 s (`cookieCache.maxAge`), so the test deletes that
+cookie (`…session_data`) instead of waiting. Then `GET /messages`, `GET /messages/latest`, and
+`POST /messages` on Scout answer `403 no_organisation`; `GET /api/auth/get-session` still names
+her, with no active organisation; opening Scout's page again answers 404 (the app gives her an
+organisation of her own, where Scout is not found), and the API then answers `404 not_found`.
+
 ## Journey: cursors refuse
 
 Through `request` (API context, signed in as Sam):
@@ -183,6 +219,42 @@ An in-page socket sends `ping` and receives `pong`. It then sends `hello` and is
 (`receive_only`). Sam opens six in-page sockets to Scout: the first closes `4002` (`replaced`) when
 the sixth opens. The 100-socket home limit is proved in `agent-store.test.ts` with a fake socket set,
 not in E2E.
+
+As built this is one test with the socket auth journey, which also proves the Origin check: a
+handshake sent as plain HTTP with Sam's cookies and `Origin: https://evil.example` answers
+`403 forbidden_origin`; with the app's own origin, or with none, it answers `101`; a plain `GET`
+answers `426 upgrade_required`.
+
+## As built (workstream D, 2026-12-13)
+
+`tests/e2e/agent-live.e2e.ts`, ten tests:
+
+| Test                                                                        | Journeys above                                                      |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| a reply streams in and the stored reply replaces it; a forum turn shows …   | Live reply with tokens; Forum turn: words, not JSON                 |
+| an approval is pushed to every member watching, and says who asked          | Approval pushed to two members                                      |
+| a turn started by mail is previewed under its header; mail that starts …    | Live replies to mail (and a stranger's mail, by the fence)          |
+| a webhook turn refused out of scope is told live under its header; …        | Live replies to webhooks (and a `content` delivery, by the fence)   |
+| the chat opens on the latest messages and loads earlier ones, never …       | Open on the latest messages                                         |
+| a cursor this conversation never gave out is refused, never replayed …      | Cursors refuse (HTTP and socket; an empty `?after=` is refused too) |
+| a dropped socket reconnects from its cursor and misses nothing; far behind… | Dropped socket, deploy-like close                                   |
+| with sockets blocked the chat falls back to polling, backs off, and never … | Sockets blocked: polling fallback                                   |
+| a removed member is closed out of every agent at once, and cannot come back | Removed mid-connection (sockets, then plain HTTP)                   |
+| the socket is the app's own members' alone, and only listens                | Socket auth; the Origin check; The socket only listens, and limits  |
+
+How the three tools behaved (spike step 0.3, Playwright 1.60):
+
+- `page.on('websocket')` fires for the page's own socket **and** for sockets a test opens in the
+  page, with every frame in `framereceived` (the `pong` included, as text). It does not fire for a
+  socket taken over by `page.routeWebSocket`; there the route's `server.onMessage` sees the frames.
+- `route.close({ code: 1012 })` on a connected route reaches the page as that code (`resume=1012`
+  on the next upgrade); closing without connecting (`1011`) reaches it as `1011`.
+- The browser reports the server's 4xxx codes and reasons on `close` (`4400`, `4401`, `4403`,
+  `4404`, `4002`). The by-hand sockets ping once, as the client does, and close at once.
+
+`agent-chat.e2e.ts`, `agent-actions.e2e.ts`, and `agent-mail-hooks.e2e.ts` needed no change: they
+read replies through the API or the rendered chat, which the socket now fills. The whole suite is
+72 tests.
 
 ## Manual browser check
 

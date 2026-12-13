@@ -13,7 +13,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0008",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T10:05:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -53,7 +54,7 @@
 				"reason": null,
 				"clientId": "<o-5@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0009",
@@ -69,7 +70,7 @@
 					"channel": "email",
 					"label": "Plan 5"
 				},
-				"cursor": "bTE"
+				"cursor": "bTEuYWdlbnQtMQ"
 			}
 		}
 	},
@@ -87,7 +88,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0017",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T10:12:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -141,7 +143,7 @@
 				"reason": null,
 				"clientId": "c-12",
 				"answering": null,
-				"cursor": "bTQ"
+				"cursor": "bTQuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0018",
@@ -154,7 +156,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTU"
+				"cursor": "bTUuYWdlbnQtMQ"
 			}
 		}
 	},
@@ -172,7 +174,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0031",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T10:24:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -236,7 +239,7 @@
 				"reason": null,
 				"clientId": "c-24",
 				"answering": null,
-				"cursor": "bTg"
+				"cursor": "bTguYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0032",
@@ -249,7 +252,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTk"
+				"cursor": "bTkuYWdlbnQtMQ"
 			}
 		}
 	},
@@ -267,7 +270,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0044",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T10:35:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -332,7 +336,7 @@
 				"reason": null,
 				"clientId": "<o-35@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0045",
@@ -348,7 +352,7 @@
 					"channel": "email",
 					"label": "Plan 35"
 				},
-				"cursor": "bTEw"
+				"cursor": "bTEwLmFnZW50LTE"
 			}
 		}
 	},
@@ -366,7 +370,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0047",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T10:36:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -430,7 +435,7 @@
 				"reason": null,
 				"clientId": "c-36",
 				"answering": null,
-				"cursor": "bTEz"
+				"cursor": "bTEzLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0048",
@@ -443,7 +448,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTE0"
+				"cursor": "bTE0LmFnZW50LTE"
 			}
 		}
 	},
@@ -461,7 +466,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0061",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T10:48:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -550,7 +556,7 @@
 				"reason": null,
 				"clientId": "c-48",
 				"answering": null,
-				"cursor": "bTE3"
+				"cursor": "bTE3LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0062",
@@ -563,7 +569,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTE4"
+				"cursor": "bTE4LmFnZW50LTE"
 			}
 		}
 	},
@@ -581,7 +587,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0075",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T11:00:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -711,7 +718,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0084",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T11:05:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -796,7 +804,7 @@
 				"reason": null,
 				"clientId": "<o-65@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0085",
@@ -812,7 +820,7 @@
 					"channel": "email",
 					"label": "Plan 65"
 				},
-				"cursor": "bTIz"
+				"cursor": "bTIzLmFnZW50LTE"
 			}
 		}
 	},
@@ -830,7 +838,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0093",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T11:12:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -924,7 +933,7 @@
 				"reason": null,
 				"clientId": "c-72",
 				"answering": null,
-				"cursor": "bTI2"
+				"cursor": "bTI2LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0094",
@@ -937,7 +946,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTI3"
+				"cursor": "bTI3LmFnZW50LTE"
 			}
 		}
 	},
@@ -955,7 +964,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0107",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T11:24:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1049,7 +1059,7 @@
 				"reason": null,
 				"clientId": "c-84",
 				"answering": null,
-				"cursor": "bTMw"
+				"cursor": "bTMwLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0108",
@@ -1062,7 +1072,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTMx"
+				"cursor": "bTMxLmFnZW50LTE"
 			}
 		}
 	},
@@ -1080,7 +1090,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0120",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T11:35:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -1165,7 +1176,7 @@
 				"reason": null,
 				"clientId": "<o-95@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0121",
@@ -1181,7 +1192,7 @@
 					"channel": "email",
 					"label": "Plan 95"
 				},
-				"cursor": "bTMy"
+				"cursor": "bTMyLmFnZW50LTE"
 			}
 		}
 	},
@@ -1199,7 +1210,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0123",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T11:36:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1278,7 +1290,7 @@
 				"reason": null,
 				"clientId": "c-96",
 				"answering": null,
-				"cursor": "bTM1"
+				"cursor": "bTM1LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0124",
@@ -1291,7 +1303,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTM2"
+				"cursor": "bTM2LmFnZW50LTE"
 			}
 		}
 	},
@@ -1309,7 +1321,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0137",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T11:48:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1403,7 +1416,7 @@
 				"reason": null,
 				"clientId": "c-108",
 				"answering": null,
-				"cursor": "bTM5"
+				"cursor": "bTM5LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0138",
@@ -1416,7 +1429,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTQw"
+				"cursor": "bTQwLmFnZW50LTE"
 			}
 		}
 	},
@@ -1434,7 +1447,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0151",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T12:00:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1564,7 +1578,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0160",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T12:05:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -1649,7 +1664,7 @@
 				"reason": null,
 				"clientId": "<o-125@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0161",
@@ -1665,7 +1680,7 @@
 					"channel": "email",
 					"label": "Plan 125"
 				},
-				"cursor": "bTQ1"
+				"cursor": "bTQ1LmFnZW50LTE"
 			}
 		}
 	},
@@ -1683,7 +1698,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0169",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T12:12:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1777,7 +1793,7 @@
 				"reason": null,
 				"clientId": "c-132",
 				"answering": null,
-				"cursor": "bTQ4"
+				"cursor": "bTQ4LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0170",
@@ -1790,7 +1806,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTQ5"
+				"cursor": "bTQ5LmFnZW50LTE"
 			}
 		}
 	},
@@ -1808,7 +1824,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0183",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T12:24:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -1902,7 +1919,7 @@
 				"reason": null,
 				"clientId": "c-144",
 				"answering": null,
-				"cursor": "bTUy"
+				"cursor": "bTUyLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0184",
@@ -1915,7 +1932,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTUz"
+				"cursor": "bTUzLmFnZW50LTE"
 			}
 		}
 	},
@@ -1933,7 +1950,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0196",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T12:35:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -2018,7 +2036,7 @@
 				"reason": null,
 				"clientId": "<o-155@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0197",
@@ -2034,7 +2052,7 @@
 					"channel": "email",
 					"label": "Plan 155"
 				},
-				"cursor": "bTU0"
+				"cursor": "bTU0LmFnZW50LTE"
 			}
 		}
 	},
@@ -2052,7 +2070,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0199",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T12:36:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2131,7 +2150,7 @@
 				"reason": null,
 				"clientId": "c-156",
 				"answering": null,
-				"cursor": "bTU3"
+				"cursor": "bTU3LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0200",
@@ -2144,7 +2163,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTU4"
+				"cursor": "bTU4LmFnZW50LTE"
 			}
 		}
 	},
@@ -2162,7 +2181,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0213",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T12:48:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2256,7 +2276,7 @@
 				"reason": null,
 				"clientId": "c-168",
 				"answering": null,
-				"cursor": "bTYx"
+				"cursor": "bTYxLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0214",
@@ -2269,7 +2289,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTYy"
+				"cursor": "bTYyLmFnZW50LTE"
 			}
 		}
 	},
@@ -2287,7 +2307,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0227",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T13:00:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2417,7 +2438,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0236",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T13:05:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -2502,7 +2524,7 @@
 				"reason": null,
 				"clientId": "<o-185@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0237",
@@ -2518,7 +2540,7 @@
 					"channel": "email",
 					"label": "Plan 185"
 				},
-				"cursor": "bTY3"
+				"cursor": "bTY3LmFnZW50LTE"
 			}
 		}
 	},
@@ -2536,7 +2558,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0245",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T13:12:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2630,7 +2653,7 @@
 				"reason": null,
 				"clientId": "c-192",
 				"answering": null,
-				"cursor": "bTcw"
+				"cursor": "bTcwLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0246",
@@ -2643,7 +2666,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTcx"
+				"cursor": "bTcxLmFnZW50LTE"
 			}
 		}
 	},
@@ -2661,7 +2684,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0259",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T13:24:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2755,7 +2779,7 @@
 				"reason": null,
 				"clientId": "c-204",
 				"answering": null,
-				"cursor": "bTc0"
+				"cursor": "bTc0LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0260",
@@ -2768,7 +2792,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTc1"
+				"cursor": "bTc1LmFnZW50LTE"
 			}
 		}
 	},
@@ -2786,7 +2810,8 @@
 			"author": "person:sam@example.com",
 			"receiptId": "id-0272",
 			"trust": "instruction",
-			"channel": "email"
+			"channel": "email",
+			"receivedAt": "2026-12-12T13:35:00.000Z"
 		},
 		"initiator": {
 			"kind": "address",
@@ -2871,7 +2896,7 @@
 				"reason": null,
 				"clientId": "<o-215@example.com>",
 				"answering": null,
-				"cursor": "bTA"
+				"cursor": "bTAuYWdlbnQtMQ"
 			},
 			"reply": {
 				"id": "id-0273",
@@ -2887,7 +2912,7 @@
 					"channel": "email",
 					"label": "Plan 215"
 				},
-				"cursor": "bTc2"
+				"cursor": "bTc2LmFnZW50LTE"
 			}
 		}
 	},
@@ -2905,7 +2930,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0275",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T13:36:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -2984,7 +3010,7 @@
 				"reason": null,
 				"clientId": "c-216",
 				"answering": null,
-				"cursor": "bTc5"
+				"cursor": "bTc5LmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0276",
@@ -2997,7 +3023,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTgw"
+				"cursor": "bTgwLmFnZW50LTE"
 			}
 		}
 	},
@@ -3015,7 +3041,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0289",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T13:48:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",
@@ -3109,7 +3136,7 @@
 				"reason": null,
 				"clientId": "c-228",
 				"answering": null,
-				"cursor": "bTgz"
+				"cursor": "bTgzLmFnZW50LTE"
 			},
 			"reply": {
 				"id": "id-0290",
@@ -3122,7 +3149,7 @@
 				"reason": null,
 				"clientId": null,
 				"answering": null,
-				"cursor": "bTg0"
+				"cursor": "bTg0LmFnZW50LTE"
 			}
 		}
 	},
@@ -3140,7 +3167,8 @@
 			"author": "user:sam",
 			"receiptId": "id-0303",
 			"trust": "instruction",
-			"channel": "chat"
+			"channel": "chat",
+			"receivedAt": "2026-12-12T14:00:00.000Z"
 		},
 		"initiator": {
 			"kind": "member",

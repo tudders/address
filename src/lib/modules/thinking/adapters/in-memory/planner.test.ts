@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ModelProfile } from '../../domain/model';
 import type { ModelRequest } from '../../ports/model-gateway';
@@ -94,5 +94,68 @@ describe('the rehearsal gateway', () => {
 
 		const replied = await gateway.complete(asked('Create a forum called Allotment Swap', 'reply'));
 		expect(replied.ok && replied.text).toMatch(/^\(Rehearsal/);
+	});
+
+	describe('paced (agents stage 8)', () => {
+		afterEach(() => vi.useRealTimers());
+
+		it('says the same words, a word at a time, and still reads under a mail header', async () => {
+			vi.useFakeTimers();
+			const gateway = withRehearsal(real, { paceMs: 40 });
+			const heard: { at: number; word: string }[] = [];
+			const started = Date.now();
+
+			const answering = gateway.complete({
+				...asked('From: sam@example.com\nSubject: Forum\n\nCreate a forum called Bulb Swap'),
+				onText: (word) => heard.push({ at: Date.now() - started, word })
+			});
+			await vi.runAllTimersAsync();
+			const planned = await answering;
+
+			if (!planned.ok) throw new Error('expected an answer');
+			expect(JSON.parse(planned.text)).toEqual({
+				say: 'Creating the forum Bulb Swap.',
+				actions: [{ tool: 'create_forum', title: 'Bulb Swap', visibility: 'organisation' }]
+			});
+			// What was streamed is exactly what was answered, 40 ms a word.
+			expect(heard.map((entry) => entry.word).join('')).toBe(planned.text);
+			expect(heard.length).toBeGreaterThan(3);
+			expect(heard.map((entry) => entry.at)).toEqual(heard.map((_, index) => index * 40));
+		});
+
+		it('reads under a webhook header too', async () => {
+			vi.useFakeTimers();
+			const heard: string[] = [];
+			const answering = withRehearsal(real, { paceMs: 40 }).complete({
+				...asked('Webhook "Zapier: form"\n\nPost "Welcome!" in allotment-swap'),
+				onText: (word) => heard.push(word)
+			});
+			await vi.runAllTimersAsync();
+			const planned = await answering;
+
+			if (!planned.ok) throw new Error('expected an answer');
+			expect(JSON.parse(planned.text)).toMatchObject({
+				actions: [{ tool: 'post', place: 'allotment-swap', body: 'Welcome!' }]
+			});
+			expect(heard.join('')).toBe(planned.text);
+		});
+
+		it('does not wait at all when nobody listens', async () => {
+			vi.useFakeTimers();
+			const planned = await withRehearsal(real, { paceMs: 40 }).complete(asked('What can you do?'));
+			expect(planned.ok).toBe(true);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it('has no delay by default', async () => {
+			vi.useFakeTimers();
+			const heard: string[] = [];
+			const planned = await withRehearsal(real).complete({
+				...asked('What can you do?'),
+				onText: (word) => heard.push(word)
+			});
+			expect(planned.ok && heard.join('')).toBe(planned.ok && planned.text);
+			expect(vi.getTimerCount()).toBe(0);
+		});
 	});
 });

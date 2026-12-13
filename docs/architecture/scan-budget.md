@@ -245,6 +245,27 @@ context twice: 7 to 12 rows each time in every measured home.
 
 ## Operations
 
+**Stage 8 (live chat), measured 2026-12-13.** Six operations joined the inventory in each of the
+three home histories: `latest (first page)`, `latest (an older page)`,
+`messages (strict, from a cursor)`, `opening`, `live catch-up (from a cursor)`, and
+`live catch-up (far behind)`. Each reads the same number of rows at 1k, 10k, and 100k, none is a
+known offender or `capped`, and no statement shape is new:
+
+- `latest` is fix 1's statement (the chat locale's range of `item_locale_idx`, newest first under a
+  `LIMIT`), the feed's head (`nextSeq`'s read of the end of `item_chat_seq_idx`), and, for a cursor,
+  the end of the arrival order (`MAX(n)`, the inbox's read). A page of 50 reads 52 rows, or 53 from a
+  cursor. The mailbox history reads 6 or 7: a home full of mail is never walked.
+- A feed cursor is now checked against the head before `messages` reads (+1 row). `messages` no
+  longer reads the profile for the agent's id once any call has, so its first page reads 51 (was 52)
+  and a page from a cursor at most 52.
+- `opening` is seven existing reads in one call: profile 1, `latest` 52, pending approvals, the
+  newest inbox page, addresses, hooks, and the trail. 158 rows in the mixed history.
+- The upgrade's catch-up reads the head and at most `catchUpMax + 1` (51) rows. A client further
+  behind than that is told to reload from `latest`, so no read grows with how long it was away.
+- `publish`, `stream`, and `dropViewer` run no SQL. `turnContext` gained `receivedAt` and
+  `answering` from rows it already read, and every operation measured before stage 8 reads what it
+  read then (`turnContext (webhook)` is still 4).
+
 Rows read per operation, after the fixes. Plan: `indexed` (every growing table reached by `SEARCH`),
 `walk` (an index or the rowid walked in order under a `LIMIT`), `fts` (an FTS5 match), `SCAN` (an
 unindexed scan, or a walk behind a sort). Verdict `capped`: an inbox page that reads up to its fixed
@@ -260,7 +281,13 @@ cap (see Method).
 | AgentHome (mixed inbox)              | alarm (warm)                                              |    14 |    14 |     14 | indexed | bounded              |
 | AgentHome (mixed inbox)              | turnContext (chat, warm)                                  |    12 |    12 |     12 | indexed | bounded              |
 | AgentHome (mixed inbox)              | messages (catch up from a cursor)                         |     5 |     5 |      5 | indexed | bounded              |
-| AgentHome (mixed inbox)              | messages (first page)                                     |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mixed inbox)              | messages (first page)                                     |    51 |    51 |     51 | indexed | bounded              |
+| AgentHome (mixed inbox)              | latest (first page)                                       |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mixed inbox)              | latest (an older page)                                    |    53 |    53 |     53 | indexed | bounded              |
+| AgentHome (mixed inbox)              | messages (strict, from a cursor)                          |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mixed inbox)              | opening                                                   |   158 |   158 |    158 | walk    | bounded              |
+| AgentHome (mixed inbox)              | live catch-up (from a cursor)                             |     5 |     5 |      5 | indexed | bounded              |
+| AgentHome (mixed inbox)              | live catch-up (far behind)                                |    52 |    52 |     52 | indexed | bounded              |
 | AgentHome (mixed inbox)              | trail (first page)                                        |    51 |    51 |     51 | walk    | bounded              |
 | AgentHome (mixed inbox)              | trail (second page)                                       |   101 |   101 |    101 | walk    | bounded              |
 | AgentHome (mixed inbox)              | inbox (newest)                                            |    22 |    22 |     22 | walk    | bounded              |
@@ -318,7 +345,13 @@ cap (see Method).
 | AgentHome (mission: chat every 30 s) | alarm (warm)                                              |    14 |    14 |     14 | indexed | bounded              |
 | AgentHome (mission: chat every 30 s) | turnContext (chat, warm)                                  |    12 |    12 |     12 | indexed | bounded              |
 | AgentHome (mission: chat every 30 s) | messages (catch up from a cursor)                         |     5 |     5 |      5 | indexed | bounded              |
-| AgentHome (mission: chat every 30 s) | messages (first page)                                     |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | messages (first page)                                     |    51 |    51 |     51 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | latest (first page)                                       |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | latest (an older page)                                    |    53 |    53 |     53 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | messages (strict, from a cursor)                          |    52 |    52 |     52 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | opening                                                   |   136 |   136 |    136 | walk    | bounded              |
+| AgentHome (mission: chat every 30 s) | live catch-up (from a cursor)                             |     5 |     5 |      5 | indexed | bounded              |
+| AgentHome (mission: chat every 30 s) | live catch-up (far behind)                                |    52 |    52 |     52 | indexed | bounded              |
 | AgentHome (mission: chat every 30 s) | trail (first page)                                        |    51 |    51 |     51 | walk    | bounded              |
 | AgentHome (mission: chat every 30 s) | trail (second page)                                       |   101 |   101 |    101 | walk    | bounded              |
 | AgentHome (mission: chat every 30 s) | inbox (newest)                                            |    22 |    22 |     22 | walk    | bounded              |
@@ -331,7 +364,13 @@ cap (see Method).
 | AgentHome (mailbox: mail, no chat)   | alarm (warm)                                              |    14 |    14 |     14 | indexed | bounded              |
 | AgentHome (mailbox: mail, no chat)   | turnContext (chat, warm)                                  |     7 |     7 |      7 | indexed | bounded              |
 | AgentHome (mailbox: mail, no chat)   | messages (catch up from a cursor)                         |     5 |     5 |      5 | indexed | bounded              |
-| AgentHome (mailbox: mail, no chat)   | messages (first page)                                     |     7 |     7 |      7 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | messages (first page)                                     |     6 |     6 |      6 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | latest (first page)                                       |     7 |     7 |      7 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | latest (an older page)                                    |     6 |     6 |      6 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | messages (strict, from a cursor)                          |     6 |     6 |      6 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | opening                                                   |    91 |    91 |     91 | walk    | bounded              |
+| AgentHome (mailbox: mail, no chat)   | live catch-up (from a cursor)                             |     5 |     5 |      5 | indexed | bounded              |
+| AgentHome (mailbox: mail, no chat)   | live catch-up (far behind)                                |     6 |     6 |      6 | indexed | bounded              |
 | AgentHome (mailbox: mail, no chat)   | trail (first page)                                        |    51 |    51 |     51 | walk    | bounded              |
 | AgentHome (mailbox: mail, no chat)   | trail (second page)                                       |   101 |   101 |    101 | walk    | bounded              |
 | AgentHome (mailbox: mail, no chat)   | inbox (newest)                                            |    22 |    22 |     22 | walk    | bounded              |
@@ -392,6 +431,11 @@ inbox (16 to 12 rows) and every warm alarm (15 to 19 rows before, 10 to 14 after
 rows it moves past, the same rows it used to skip.
 
 ## Statement inventory
+
+Line numbers are as of the scan fixes (commit `9ebd55f`); stage 8 moved them, and added these call
+sites of statements already listed: `latest` runs fix 1's chat-locale statement, `nextSeq`, and
+`SELECT COALESCE(MAX(n), 0) + 1 AS top FROM item` (the inbox's read of the rowid's end); `messages`
+and `catchUp` share `changesAfter`, the feed's range read of `item_chat_seq_idx`.
 
 Every SQL statement in the four stores, where it is (after the fixes), and the measured operations that ran it. `${…}` is a column list or a filter built in code. `sql.ts` holds the migration and meta statements the ledger and the rollup share; the place has its own.
 

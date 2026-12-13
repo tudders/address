@@ -4,8 +4,10 @@ import type { HomeOwner } from '../../domain/agent';
 import type { ActionOutcome } from '../../domain/action';
 import type { ApprovalDecision, ApprovalStatus } from '../../domain/approval';
 import type { InboxQuery } from '../../domain/item';
+import { liveViewerHeader } from '../../domain/live';
 import type { ResolvedProposal } from '../../domain/proposal';
 import type { TurnOutcome } from '../../domain/message';
+import type { TurnContext } from '../../domain/turn';
 import type {
 	AddressIssue,
 	HomeAmendment,
@@ -18,11 +20,25 @@ import type {
 } from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
 import type { Interpreter } from '../../ports/interpreter';
+import type { StreamChunk } from '../../ports/turn-homes';
 import type { Turns } from '../../ports/turns';
 import { createAgentDirectory } from '../d1/agent-directory';
 import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
 import { deliverOutbox } from './deliver-outbox';
+import {
+	approvalFrame,
+	broadcast,
+	closeLive,
+	dropViewer,
+	liveCatchUpHeader,
+	liveRefusal,
+	messageFrame,
+	openLive,
+	readViewer,
+	tokenFrame,
+	watching
+} from './live-sockets';
 import { queueTurns, type TurnMessage } from './queue-turns';
 
 /**
@@ -43,6 +59,12 @@ export type HomeRefusal = 'not_found' | 'unowned';
 // `instruction` hook) by the arrival watermark (stage 7). The alarm is retried with backoff by the
 // platform, re-armed on the next wake if it ever gives up, and nothing is forgotten until it has
 // been handed on.
+//
+// Live chat (stage 8): the home also holds its viewers' WebSockets, accepted with the Hibernation
+// API so it still costs nothing while idle. After every call that writes, it sends what the write
+// committed to those sockets (`publish`). It holds no timer, no open RPC session, and no outgoing
+// socket: any of them would keep it from hibernating, and from adopting new code with its sockets
+// still connected (plan decision 12). A socket's state is in its attachment, never in a map here.
 export class AgentHome extends DurableObject<Env> {
 	private readonly store: AgentStore;
 	private readonly directory: AgentDirectory;
@@ -66,6 +88,8 @@ export class AgentHome extends DurableObject<Env> {
 		this.directory = createAgentDirectory(env.DB);
 		const queue = (env as Partial<Env>).TURNS as Queue<TurnMessage> | undefined;
 		this.turns = queue ? queueTurns(queue) : placeholderTurns;
+		// A client's `ping` is answered `pong` by the runtime, without waking this object.
+		ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
 		ctx.blockConcurrencyWhile(async () => {
 			this.born = this.store.wake();
 			// An outbox left behind by a delivery that exhausted its retries, a message the turn
@@ -93,6 +117,110 @@ export class AgentHome extends DurableObject<Env> {
 		if (owner === null) return 'not_found';
 		if (owner === 'unowned') return 'unowned';
 		return owner.organizationId === organizationId ? null : 'not_found';
+	}
+
+	/**
+	 * Sends what the store's writes committed since the last call to every live socket: each chat
+	 * message given a new place in the feed, then each approval created or changed. Every entry
+	 * point that can write ends here. It runs no SQL, and never throws into the call it follows: a
+	 * frame that is not sent is recovered by the client's catch-up from its cursor.
+	 */
+	private publish(): void {
+		try {
+			const { messages, approvals } = this.store.takePublished();
+			if (messages.length === 0 && approvals.length === 0) return;
+			broadcast(
+				this.ctx,
+				[...messages.map(messageFrame), ...approvals.map(approvalFrame)],
+				Date.now()
+			);
+		} catch (cause) {
+			console.error('AgentHome could not publish to its live sockets', cause);
+		}
+	}
+
+	/**
+	 * The only `fetch` the home answers: a WebSocket upgrade from the app's `live` route, which has
+	 * already checked the session and read the member row. The viewer arrives in `x-live-viewer`
+	 * (JSON `LiveViewer`). The binding is reachable only from this account's Workers, so the header
+	 * is the route's word. The home checks ownership, the cursor, and its limits, accepts the socket
+	 * with its lease in the attachment, and sends `ready` and what changed since the cursor. A
+	 * refusal is JSON (`404 not_found`, `409 unowned`, `400 invalid_cursor`, `429 too_many`), which
+	 * the route turns into an accepted-and-closed socket. Reads only; no row is written.
+	 */
+	async fetch(request: Request): Promise<Response> {
+		if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+			return liveRefusal(426, 'upgrade_required', 'This address only answers a WebSocket upgrade.');
+		}
+		const viewer = readViewer(request.headers.get(liveViewerHeader));
+		if (!viewer) return liveRefusal(400, 'invalid_request');
+		const refused = this.refusal(viewer.organizationId);
+		if (refused === 'unowned') return liveRefusal(409, 'unowned', 'This home has no owner yet.');
+		if (refused) return liveRefusal(404, 'not_found');
+
+		const opening = this.store.catchUp(viewer.after);
+		if (!opening) return liveRefusal(404, 'not_found');
+		if (opening === 'invalid_cursor') return liveRefusal(400, 'invalid_cursor');
+
+		const opened = openLive(
+			this.ctx,
+			() => {
+				const pair = new WebSocketPair();
+				return { client: pair[0], server: pair[1] };
+			},
+			viewer,
+			opening,
+			Date.now()
+		);
+		if (opened === 'too_many') return liveRefusal(429, 'too_many');
+		return new Response(null, {
+			status: 101,
+			webSocket: opened.client,
+			headers: { [liveCatchUpHeader]: String(opened.sent) }
+		});
+	}
+
+	/**
+	 * One batch of a reply being written, from the turns consumer: a `token` frame to every live
+	 * socket. Runs no SQL and writes no row. `watching` is how many sockets it reached; at 0 the
+	 * relay stops. Internal: by agent id, like the turn RPCs.
+	 */
+	async stream(chunk: StreamChunk) {
+		return { watching: broadcast(this.ctx, [tokenFrame(chunk)], Date.now()) };
+	}
+
+	/**
+	 * Closes every socket of a viewer who is no longer a member, at once. Runs no SQL. Internal: by
+	 * agent id, from the membership hook. An unborn home has no sockets and closes none.
+	 */
+	async dropViewer(viewer: `user:${string}`) {
+		return { closed: dropViewer(this.ctx, viewer) };
+	}
+
+	/**
+	 * The socket only listens: anything a client sends closes it (`receive_only`). The literal
+	 * `ping` never arrives here; the runtime answers it.
+	 */
+	async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+		if (message === 'ping') return;
+		closeLive(ws, 'receive_only');
+	}
+
+	/** Completes the closing handshake. There is nothing to clean up: no row, no map of sockets. */
+	async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+		try {
+			if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
+				ws.close(code, reason);
+			} else {
+				ws.close();
+			}
+		} catch {
+			// The outgoing side was already closed (the home closed it first).
+		}
+	}
+
+	async webSocketError(_ws: WebSocket, error: unknown): Promise<void> {
+		console.warn('AgentHome live socket error', error);
 	}
 
 	async birth(birth: HomeBirth) {
@@ -127,13 +255,28 @@ export class AgentHome extends DurableObject<Env> {
 	async post(organizationId: string, post: HomePost) {
 		const refused = this.refusal(organizationId);
 		if (refused) return refused;
-		const posted = await this.store.post(post);
-		if (posted && posted !== 'conflict') await this.armDelivery();
-		return posted ?? 'not_found';
+		try {
+			const posted = await this.store.post(post);
+			if (posted && posted !== 'conflict') await this.armDelivery();
+			return posted ?? 'not_found';
+		} finally {
+			this.publish();
+		}
 	}
 
+	/** The change feed after `after`. `invalid_cursor`: not a cursor this conversation gave out. */
 	async messages(organizationId: string, after: string | null, limit: number) {
 		return this.refusal(organizationId) ?? this.store.messages(after, limit);
+	}
+
+	/** The newest chat messages by arrival, a page at a time, with the feed's head (stage 8). */
+	async latest(organizationId: string, before: string | null, limit: number) {
+		return this.refusal(organizationId) ?? this.store.latest(before, limit) ?? 'not_found';
+	}
+
+	/** Every first read of the agent page, in one event (stage 8). The same for every member. */
+	async opening(organizationId: string) {
+		return this.refusal(organizationId) ?? this.store.opening(new Date()) ?? 'not_found';
 	}
 
 	/**
@@ -224,16 +367,22 @@ export class AgentHome extends DurableObject<Env> {
 	 */
 	async settle(messageId: string, outcome: TurnOutcome) {
 		if (!this.born) return null;
-		return this.store.settle(messageId, outcome, new Date());
+		try {
+			return await this.store.settle(messageId, outcome, new Date());
+		} finally {
+			this.publish();
+		}
 	}
 
 	// The turn RPCs (agents stage 6). Internal: called by the turns consumer with the agent id it
 	// read off the Queue, never by an owner. Each is one read, or one transaction.
 
 	/** What a turn reads, and whether it is tainted. Null: settled, unknown, or nothing to answer. */
-	async turnContext(messageId: string, attempt?: number) {
+	async turnContext(messageId: string, attempt?: number): Promise<TurnContext | null> {
 		if (!this.born) return null;
-		return this.store.turnContext(messageId, attempt);
+		const context = this.store.turnContext(messageId, attempt);
+		// `live`: someone is watching, so the turn relays its reply as it is written. In memory.
+		return context && { ...context, live: watching(this.ctx) > 0 };
 	}
 
 	/** A granted action, its approval, and the agent, for the consumer to run. */
@@ -245,13 +394,21 @@ export class AgentHome extends DurableObject<Env> {
 	/** Records a turn's proposed action before anything is dispatched (ADR 0005 rule 5b). */
 	async propose(messageId: string, proposals: readonly ResolvedProposal[], tainted: boolean) {
 		if (!this.born) return null;
-		return this.store.propose(messageId, proposals, tainted, new Date());
+		try {
+			return await this.store.propose(messageId, proposals, tainted, new Date());
+		} finally {
+			this.publish();
+		}
 	}
 
 	/** Records what became of a dispatched action, once, with its receipt and the agent's reply. */
 	async complete(actionId: string, outcome: ActionOutcome, say: string) {
 		if (!this.born) return null;
-		return this.store.complete(actionId, outcome, say, new Date());
+		try {
+			return await this.store.complete(actionId, outcome, say, new Date());
+		} finally {
+			this.publish();
+		}
 	}
 
 	/** What the birth recorded, for a birth that threw after the home may have committed. */
@@ -277,21 +434,31 @@ export class AgentHome extends DurableObject<Env> {
 	) {
 		const refused = this.refusal(organizationId);
 		if (refused) return refused;
-		const resolved = this.store.resolveApproval(approvalId, change);
-		if (resolved && resolved !== 'conflict' && change.decision === 'grant') {
-			await this.armDelivery();
+		try {
+			const resolved = this.store.resolveApproval(approvalId, change);
+			if (resolved && resolved !== 'conflict' && change.decision === 'grant') {
+				await this.armDelivery();
+			}
+			return resolved;
+		} finally {
+			this.publish();
 		}
-		return resolved;
 	}
 
 	/** Delivers the outbox in order. A failure throws, and the platform retries the alarm. */
 	async alarm(): Promise<void> {
 		if (!this.born) return;
-		await deliverOutbox(this.store, {
-			directory: this.directory,
-			turns: this.turns,
-			interpreter: this.interpreter,
-			now: () => new Date()
-		});
+		try {
+			await deliverOutbox(this.store, {
+				directory: this.directory,
+				turns: this.turns,
+				interpreter: this.interpreter,
+				now: () => new Date()
+			});
+		} finally {
+			// `markThinking` of a chat root, and a turn the placeholder settled at once. A pass that
+			// threw part-way still publishes what it committed.
+			this.publish();
+		}
 	}
 }

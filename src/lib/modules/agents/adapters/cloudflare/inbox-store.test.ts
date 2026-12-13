@@ -498,7 +498,9 @@ describe('moving a stage 2 home into the inbox', () => {
 			INSERT INTO message VALUES ('m2', 3, 'agent:agent-1', NULL, 'received', 'sha256:2', 2000, 'm1', 'delivered', NULL, 'r2');
 		`);
 		// The cursors a client already holds: base64url of `m<seq>`, as stage 2 handed them out.
-		const cursor = (seq: number) => btoa(`m${seq}`).replace(/=+$/, '');
+		// Since stage 8 a cursor also names its agent; the old ones are still read.
+		const held = (seq: number) => btoa(`m${seq}`).replace(/=+$/, '');
+		const cursor = (seq: number) => btoa(`m${seq}.agent-1`).replace(/=+$/, '');
 
 		store.migrate();
 
@@ -507,7 +509,10 @@ describe('moving a stage 2 home into the inbox', () => {
 			['m1', 'answered', cursor(2), 'c-1'],
 			['m2', 'delivered', cursor(3), null]
 		]);
-		expect(store.messages(after.items[0].cursor, 10).items.map((m) => m.id)).toEqual(['m2']);
+		for (const from of [after.items[0].cursor, held(2)]) {
+			const next = store.messages(from, 10);
+			expect(next !== 'invalid_cursor' && next.items.map((m) => m.id)).toEqual(['m2']);
+		}
 		expect(query({ q: 'allotment' }).items.map((entry) => [entry.id, entry.trust])).toEqual([
 			['m1', 'instruction']
 		]);

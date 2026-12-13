@@ -166,9 +166,24 @@ export class ApprovalConflictError extends AgentsError {
 	}
 }
 
+/**
+ * A chat cursor the home never gave out for this conversation (agents stage 8): unreadable, the wrong
+ * kind, another agent's, or ahead of the feed. Refused, never read as "from the start", so a bad
+ * cursor cannot replay the whole conversation.
+ */
+export class InvalidCursorError extends AgentsError {
+	constructor() {
+		super(
+			'That cursor did not come from this conversation. Start again from the latest messages.',
+			'invalid_cursor'
+		);
+	}
+}
+
 /** The HTTP status for each refusal, so every surface answers the same way. */
 export function statusOf(error: AgentsError): number {
 	if (
+		error instanceof InvalidCursorError ||
 		error instanceof InvalidBirthError ||
 		error instanceof InvalidAmendmentError ||
 		error instanceof InvalidMessageError ||

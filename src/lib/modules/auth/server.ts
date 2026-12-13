@@ -4,6 +4,7 @@ export { createMembershipDirectory } from './adapters/better-auth/membership-dir
 export { createMembershipReader } from './adapters/d1/membership-reader';
 export { createMemberAddresses } from './adapters/kv/member-addresses';
 export type { MemberAddresses } from './ports/member-addresses';
+export type { MembershipEvents } from './ports/membership-events';
 export {
 	createCallerRoleResolver,
 	type CallerRoleLookup,

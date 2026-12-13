@@ -15,7 +15,10 @@ export type Scripted = (request: ModelRequest) =>
 	| (Omit<ModelAnswer, 'ok' | 'tokens' | 'servedBy' | 'reportedCostMicroUsd'> & {
 			readonly reportedCostMicroUsd?: number | null;
 	  })
-	| Omit<ModelFailure, 'ok'>;
+	| (Omit<ModelFailure, 'ok'> & {
+			/** Text the model streamed before it failed: a host that breaks part-way (agents stage 8). */
+			readonly streamed?: string;
+	  });
 
 export interface FakeGatewayOptions {
 	/** The host whose catalogue models it stands in for. */
@@ -27,6 +30,11 @@ export interface FakeGatewayOptions {
 	readonly connected?: (request: ModelRequest) => boolean;
 	/** Decides each answer. Defaults to a short acknowledgement of the last message. */
 	readonly script?: Scripted;
+	/**
+	 * Delay between the words passed to `onText`, in milliseconds (agents stage 8). 0, the default:
+	 * no delay. Only a request that listens is paced, so a turn nobody watches is as fast as ever.
+	 */
+	readonly paceMs?: number;
 }
 
 export interface FakeGateway extends ModelGateway {
@@ -45,9 +53,22 @@ export const rehearse: Scripted = (request) => {
 	};
 };
 
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export function createFakeGateway(options: FakeGatewayOptions): FakeGateway {
 	const requests: ModelRequest[] = [];
 	const script: Scripted = options.script ?? rehearse;
+	const paceMs = Math.max(0, options.paceMs ?? 0);
+
+	/** Says the text a word at a time, as a model streams it, waiting `paceMs` between words. */
+	async function say(request: ModelRequest, text: string): Promise<void> {
+		if (!request.onText || !text) return;
+		const words = text.split(/(?<= )/);
+		for (const [index, word] of words.entries()) {
+			if (index > 0 && paceMs > 0) await pause(paceMs);
+			request.onText(word);
+		}
+	}
 
 	return {
 		host: options.host,
@@ -58,10 +79,14 @@ export function createFakeGateway(options: FakeGatewayOptions): FakeGateway {
 				return { ok: false, kind: 'no_key', message: 'No key.', retryable: false };
 			}
 			const outcome = script(request);
-			if ('kind' in outcome) return { ok: false, ...outcome };
+			if ('kind' in outcome) {
+				const { streamed, ...failure } = outcome;
+				await say(request, streamed ?? '');
+				return { ok: false, ...failure };
+			}
 
 			const text = outcome.text.slice(0, request.maxOutputTokens * 4);
-			for (const word of text.split(/(?<= )/)) request.onText?.(word);
+			await say(request, text);
 			const prompt = request.messages.reduce((sum, message) => sum + tokens(message.content), 0);
 			return {
 				ok: true,

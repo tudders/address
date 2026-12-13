@@ -9,6 +9,7 @@ import type {
 	SignedDelivery
 } from '../domain/hook';
 import type { Edge, Entity, InboxEntry, InboxQuery, Item, ItemDraft, Trust } from '../domain/item';
+import type { LiveViewer } from '../domain/live';
 import type { IssueRequest, IssuedAddress, MailRefusal } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
@@ -210,6 +211,37 @@ export interface ApprovalChange {
 }
 
 /**
+ * A page of the conversation, newest messages first by arrival (agents stage 8). `items` are oldest
+ * first, ready to render; `older` is the `before` cursor of the page above (null at the start); and
+ * `head` is the change feed's cursor at the moment of the read, to continue from live or with
+ * `messages(after)`. All three come from one read, so they agree.
+ */
+export interface LatestMessages {
+	readonly items: readonly Message[];
+	readonly older: string | null;
+	readonly head: string;
+}
+
+/**
+ * Every first read of the agent page, from one call to the home (agents stage 8). Each slice is the
+ * page its own route answers, `next` included, so a section pages on with the route it already
+ * uses. The same for every member: no slice holds a secret (`LegacyHook` is never here).
+ */
+export interface AgentOpening {
+	readonly profile: AgentProfile;
+	/** The latest `liveRules.historyDefault` messages. */
+	readonly chat: LatestMessages;
+	/** Pending, newest first, the first page. */
+	readonly approvals: Page<ApprovalView>;
+	/** The newest 25, unfiltered. */
+	readonly inbox: Page<InboxEntry>;
+	readonly addresses: Page<IssuedAddress>;
+	/** Newest first, revoked and `legacy` included, with no secret. */
+	readonly hooks: Page<ListedHook>;
+	readonly trail: Page<Receipt>;
+}
+
+/**
  * Every agent's private home. One per agent, addressed by agent id.
  *
  * Calls that take a `HomeKey` are the owner's and throw `AgentNotFoundError` when the home was never
@@ -242,9 +274,36 @@ export interface AgentHomes {
 	/**
 	 * The conversation's change feed, oldest change first: every message stored or changed after the
 	 * `after` cursor (from the start when null). A message whose status changes appears again, with
-	 * a later cursor.
+	 * a later cursor. Throws `InvalidCursorError` for an `after` this conversation never gave out
+	 * (unreadable, the wrong kind, another agent's, or ahead of the feed): never a silent replay.
 	 */
 	messages(key: HomeKey, after: string | null, limit: number): Promise<Page<Message>>;
+	/**
+	 * The newest messages by arrival, a page at a time (agents stage 8). `before` is a page's `older`
+	 * cursor; null reads the newest page. Throws `InvalidCursorError` for a bad `before`.
+	 */
+	latest(key: HomeKey, before: string | null, limit: number): Promise<LatestMessages>;
+	/** Every first read of the agent page, in one call to the home (agents stage 8). */
+	opening(key: HomeKey): Promise<AgentOpening>;
+	/**
+	 * Hands a WebSocket upgrade to the home (agents stage 8). The caller has already checked the
+	 * session and read the member row; the home checks ownership, the cursor, and its limits.
+	 * Answers the `101` with the client's socket (first frame `ready`), re-wrapped so the caller may
+	 * add headers; its `x-live-catch-up` header counts the `message` frames sent after `ready`. A
+	 * refusal is a JSON response, `{ error: { code, message } }`, never a throw: `404 not_found`,
+	 * `400 invalid_cursor`, or `429 too_many` (`code` is a `LiveCloseReason`), for the caller to turn
+	 * into an accepted-and-closed socket.
+	 */
+	live(
+		key: HomeKey,
+		viewer: Omit<LiveViewer, 'organizationId'>,
+		request: Request
+	): Promise<Response>;
+	/**
+	 * Closes every live socket of a viewer who is no longer a member, by agent id (agents stage 8).
+	 * Runs no SQL. An unborn home closes nothing.
+	 */
+	dropViewer(agentId: string, viewer: `user:${string}`): Promise<{ closed: number }>;
 	/**
 	 * Stores an item that arrived by email, voice, or any channel but chat and hooks: the item once,
 	 * its `post` receipt, its entities, and its structural edges, in one transaction, with no model

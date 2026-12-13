@@ -7,7 +7,8 @@ import type { RequestHandler } from './$types';
 
 // The owner's conversation with one agent (docs/neon/expo-client.md, "Chat"). Sending stores the
 // message in the agent's home and answers 202 at once: delivery never waits for the reply. The reply
-// and every status change are read back through the change feed below.
+// and every status change are read back through the change feed below, or pushed on the live socket
+// (`./live`). A client opens on `./latest`, not on the feed from its beginning.
 
 const feedQuery = createValidator<{ after?: string; limit?: string }>({
 	type: 'object',
@@ -26,7 +27,10 @@ export const GET: RequestHandler = ({ params, url, locals, platform }) =>
 	respond(async () => {
 		const home = openOwned(ownerOf(platform, locals), params.agent);
 		const { after, limit } = readQuery(url, feedQuery);
-		return json(await home.messages(after || null, limit ? Number(limit) : undefined));
+		// No `after` starts from the beginning. An `after` this conversation never gave out (empty,
+		// unreadable, another agent's, a history cursor, or ahead of the feed) is 400
+		// `invalid_cursor` from the home, never a silent replay (agents stage 8).
+		return json(await home.messages(after ?? null, limit ? Number(limit) : undefined));
 	});
 
 // Shape only, at twice the domain's limits: the use case refuses an empty or over-long message in the

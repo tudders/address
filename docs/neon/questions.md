@@ -99,7 +99,9 @@ Until then, the activity panel can show an empty state.
 
 ## Q4: WebSocket frame format for `/api/agents/<handle>/live`
 
-Asked: 2026-12-08 · Status: answered (contract; not built)
+Asked: 2026-12-08 · Status: answered; **built 2026-12-13 with changes** (see the notice of that date
+below: `token` frames, the `closing` frame, cursors). Where this answer and the notice differ, the
+notice and `expo-client.md` are right.
 
 I'm wiring the live chat WebSocket client against `GET /api/agents/<handle>/live` (with polling fallback to `GET /api/agents/<handle>/messages?after=<cursor>`). What JSON frame shapes should the client expect for streaming tokens, status transitions (`delivered → thinking → answered | refused | failed`), final messages, and proactive agent notifications?
 
@@ -185,3 +187,42 @@ should know about:
   characters. Reusing a `clientId` with a different body is 409 `client_id_conflict`.
 - With no `after`, the feed starts at the beginning of the conversation. A "latest N" read for long
   histories isn't built yet. Ask here if the app needs it before WebSockets.
+
+---
+
+## Notice (2026-12-13): the live socket is built, and two things in Q4 changed
+
+Not a question. `GET /api/agents/<id>/live` is built (agents stage 8). The exact contract is in
+`expo-client.md`, under "Chat → Built: the live socket". Two changes break a client written against
+Q4 or against the 2026-12-09 notice, so check these first:
+
+1. **A bad cursor is now an error, not a replay.** `GET /messages?after=<cursor>` answers
+   **400 `invalid_cursor`** for a cursor that is empty, unreadable, another agent's, of the wrong
+   kind, or ahead of the feed. It used to read as "from the beginning" and return the whole
+   conversation. On the socket the same cursor closes it `4400`. Recover with the new
+   `GET /api/agents/<id>/messages/latest` (the newest 50, with `older` to page back and `head` to
+   continue from), which is also how to open a conversation. Cursors you already hold keep working.
+   Leaving `after` out still starts from the beginning.
+2. **`token` frames are keyed by `causeId` plus `attempt`, not `messageId`.** A reply has no id until
+   it is stored, so the frame names the message being answered:
+   `{ type: "token", causeId, answering, attempt, seq, text }`. Keep one preview per `causeId`;
+   a higher `attempt` (a fallback to the next model) replaces it; the stored reply, a `message`
+   frame whose `causeId` matches, replaces it for good. `answering` is the header for a reply to
+   mail or a webhook ("Answering your email …"), null for chat.
+
+Smaller differences from Q4:
+
+- `ready` is `{ type, cursor, lease, catchUp }`. After `ready` the server sends what you missed
+  itself, as `message` frames: there is no "catch up with GET until you reach this cursor". If
+  `catchUp` is false you were more than 50 changes behind: read `/messages/latest` and reconnect
+  with its `head`.
+- Q4's `error` frame is named **`closing`**, and is always followed by a close with a matching code.
+- New frame: **`approval`** (an approval created or changed; the item shape of `GET /approvals`).
+- More close codes: `4001` (your 15-minute lease ended: reconnect at once), `4002` (replaced by
+  your own newer socket), `4400` (bad cursor, or you sent a frame), `4403` (not a member), `4429`
+  (too many sockets). `4401` and `4404` are as Q4 said. A refused upgrade is accepted and then
+  closed, so you can always read the code.
+- You may send the text `ping` and get `pong`; you don't have to. Anything else you send closes
+  the socket.
+- Please add `&resume=<last close code>&gap=<ms without a socket>` when you reconnect.
+- `notification` frames are still not built.

@@ -377,6 +377,73 @@ arrival watermark past chat rows without writing them), and the outbox deletes. 
 `until` is in the future. It closes `4001` any socket whose lease has passed. An empty socket set
 still empties the queue, so the queue never grows.
 
+### As built: the home (workstream A, 2026-12-13)
+
+Where the code differs from, or adds to, the shapes above. Nothing stored changes.
+
+- **Names.** `latest` answers `LatestMessages` (`ports/agent-homes.ts`), the `{ items, older, head }`
+  above with a name; `AgentOpening.chat` is one. `domain/live.ts` also exports `liveClosings` (each
+  `LiveCloseReason`'s code and words), `closingFrame(reason)`, `liveViewerHeader`
+  (`'x-live-viewer'`), and `leaseUntil(now, sessionExpiresAt)` for the route.
+  `AgentStore.turnContext` answers `StoredTurnContext` (`Omit<TurnContext, 'live'>`), and
+  `AgentHome.turnContext` adds `live`.
+- **Cursors.** Only `null` is "no cursor". An empty string is unreadable, so it is `invalid_cursor`.
+  `AgentStore.messages` is overloaded: with a literal `null` it answers `Page<Message>`, since no
+  cursor is never refused.
+- **The upgrade's answers.** A refusal is `{ "error": { "code", "message" } }`, where `code` is a
+  `LiveCloseReason` (`not_found`, `invalid_cursor`, `too_many`). Two more can only come from a
+  caller that is not the app's route: `400 invalid_request` (no `x-live-viewer`, or not its shape)
+  and `426 upgrade_required`. `AgentHomes.live` answers a home that stays `409 unowned` as
+  `404 not_found`, and makes every refusal again so its headers can be changed. An accepted `101`
+  carries `x-live-catch-up: <n>`, the `message` frames sent after `ready`, kept by the re-wrap, so
+  the route can write `LivePoint.catchUp`.
+- **The upgrade's order.** The cursor is read, checked against the head, and the catch-up rows are
+  read (`AgentStore.catchUp`) before the socket is accepted, not after: it is one synchronous event
+  either way, and a bad cursor (a future one included) accepts nothing. Then the home's limit, then
+  the viewer's, as above. With no `after`, `ready` is sent alone. With `catchUp: false`, no
+  `message` frame follows.
+- **The lease is the home's too.** The home caps `until` at its own clock plus `leaseMs`, whatever
+  the route sent. A socket whose attachment this code cannot read is closed `4001`, like an ended
+  lease, so its client is checked again.
+- **Closing sockets.** `ctx.getWebSockets()` can still list a socket the home closed until its
+  handshake completes. Those are not counted against the limits, sent to, or counted as watching.
+  `webSocketClose` answers the client's close, as the platform's Hibernation example does.
+  `setWebSocketAutoResponse('ping' → 'pong')` is set in the constructor.
+- **A close from the home can be slow to land, unless the client has sent something.** Measured
+  in workerd through a Worker that re-wraps the `101`, as the route does
+  (`agent-home.live.test.ts`): when the home closes a socket from an RPC, the upgrade, or its
+  alarm (`4001`, `4002`, `4403`), the `closing` frame and the Close frame reach the client at once,
+  but if that client never sent a frame the connection stays up about ten more seconds (Node's
+  `WebSocket`), and so does its `close` event. After one `ping` (answered by the runtime, the home
+  not woken) the close lands at once. `4400 receive_only` always does: the client has sent
+  something. So a client should send one `ping` when it is `ready`, and treat a `closing` frame as
+  the close it announces without waiting for the event. The home is not wrong in the meantime: the
+  socket leaves `getWebSockets()` at once, and nothing more is sent to it.
+- **Publish reads nothing.** An approval's view is built from the approval row and the action row
+  the write already read back (`toApprovalView`, which the approvals list now shares), so the "+1 or
+  2" under "Rows per statement" is 0. `markThinking` publishes from the row it read before its
+  update. The store wraps `transactionSync`, so whatever a transaction staged joins the queue only
+  when it returned, for every write, present or later. The queue holds at most 256 values; a home
+  empties it after every call, so the bound only matters to a store nothing empties (a test).
+- **`messages` reads one row less.** The agent id is remembered once any call has read the profile,
+  so `messages`, `latest`, and `catchUp` do not read it again. With the head's read, a first page
+  is 51 rows (was 52) and a page from a cursor at most 52.
+- **`sayStream`** also reads through an opening code fence (` ``` ` or ` ```json `), because
+  `parseAnswer` accepts a fenced answer and the preview must never show its JSON. It trims as
+  `parseAnswer` does (no leading space; trailing space only once a word follows) and cuts at
+  `messageRules.bodyMax` with the same `…`.
+- **The home is tested in workerd.** `agent-home.live.test.ts` bundles `agent-home.do.ts` and
+  `agent-homes.ts` with Vite and runs them in Miniflare: refusals, `ready`, frames in order to two
+  viewers, tokens, catch-up, `ping`, `receive_only`, `dropViewer`, the lease, and the sixth socket.
+- **Scan guard.** Six operations, not five: `live catch-up (far behind)` proves the reload case
+  reads 52 rows and stops.
+
+Measured (scan guard, the same at 1k, 10k, and 100k; mixed / mission / mailbox): `latest (first
+page)` 52 / 52 / 7; `latest (an older page)` 53 / 53 / 6; `messages (strict, from a cursor)`
+52 / 52 / 6; `opening` 158 / 136 / 91; `live catch-up (from a cursor)` 5 / 5 / 5;
+`live catch-up (far behind)` 52 / 52 / 6. `turnContext` is unchanged (12 chat, 11 owner mail, 4
+webhook), as are `settle`, `propose`, `complete`, and `resolveApproval`.
+
 ### The relay (`composition/live-relay.ts`)
 
 ```ts
@@ -401,6 +468,18 @@ Rules: one `sayStream()` per attempt; a new attempt resets `seq` and the lexer. 
 sent when no call is in flight and `streamFlushMs` has passed since the last one. It stops for good
 when the budget is spent, a call throws (logged once), or `watching` comes back 0. The consumer makes
 one only when `context.live` is true, and calls `close()` before `settle` or `propose`.
+
+**As built.** The relay has no timer. It sends when a delta arrives, or when its call in flight
+returns, and the bounds allow it; "since the last one" is measured from when the last call began.
+`close()` sends nothing, as above, so what was still buffered when the model finished (up to the
+last 250 ms of words) is never a `token` frame: the settled reply carries it. A reply the model
+writes in under 250 ms is previewed by its first words only. With the fake model at 40 ms a word,
+"What can you do?" (14 words) makes 2 or 3 calls, and a forum turn's `say` (five or six words)
+makes one, "Creating". A test of a preview therefore asserts that the frames' text, joined, is a
+**prefix** of the reply's words, not the whole of them. A batch longer than `tokenTextMax` is cut
+there (never inside a character) and the rest waits for the next call. A delta from an attempt
+lower than the current one is ignored. `firstAt` is `now()` when the first call began, and a call
+that failed is still counted in `calls`.
 
 The relay is per **turn**, not per thought: the 16-call budget and the frame's `attempt` belong to
 the turn root (`causeId`). In stage 8 a turn has one thought, so the frame's `attempt` is `think()`'s.
@@ -452,6 +531,10 @@ The executor's steps for a streaming call (everything else unchanged):
 3. If anything was streamed and `output[streams] !== buffer`, fail `provider-error` "The stream did
    not match the result."
 
+As built, also: `defineOperation` refuses a `streams` that is not a string field of the output
+schema; a listener that throws is ignored (it cannot fail a call already paid for); and a delta the
+handler sends after it has answered is dropped.
+
 `executeSealed` passes `onPartial` through. `chatConverse` declares `streams: 'text'`. The OpenRouter
 handler, when given `onPartial`:
 
@@ -465,6 +548,11 @@ handler, when given `onPartial`:
 Through AI Gateway it is the same request. With Guardrails on, the gateway answers unstreamed, and
 the handler sees one JSON body. It must accept that too, calling `onPartial` once with the whole
 text.
+
+As built, three cases the list above leaves open, each a failure so that partial text is never a
+result: an `error.code` that is not an HTTP status (400 to 599) reads as 502, `unavailable`; a body
+that ends with no finish reason and no `[DONE]` is `unavailable`; and a `data:` line that is not
+JSON is `provider-error`, because what it carried is lost.
 
 ### Thinking
 
@@ -488,6 +576,19 @@ export interface FakeGatewayOptions {
 	readonly paceMs?: number;
 }
 ```
+
+As built:
+
+- `think()` guards the listener: one that throws is ignored, and an attempt says nothing more once
+  it has answered or failed, so a late delta cannot land in the next attempt's preview.
+- The fake gateway paces only a request that listens (`onText` given). An unwatched turn passes no
+  `onText`, so it is as fast as before, whatever the pace.
+- A scripted failure may carry `streamed`, text the fake says before failing, for tests of a model
+  that breaks part-way.
+- The variable is read in composition, not in the module: `rehearsalPaceMs(env)` in
+  `composition/thinking.ts` reads `REHEARSAL_STREAM_MS` (never in production; 0 unless set; at most
+  1,000) and passes it as `ThinkingWiring.rehearsalPaceMs` to `withRehearsal(real, { paceMs })`.
+  `src/env.d.ts` is not changed: the variable is a test var, not part of the Worker's contract.
 
 ### Meters (`composition/meters.ts`)
 
@@ -518,6 +619,15 @@ export interface LivePoint {
 // stream 'live': index1 agent id; blob1 'live'; blob2 outcome; doubles: resumeCode, gapMs, catchUp.
 ```
 
+As built: `Meters` gains `live(point: LivePoint)` (`metersFor(env).live(…)`, exported from
+`$lib/composition/meters` with `LivePoint` and `LiveOutcome`). Analytics Engine has no null, so in
+the `live` stream a null `resumeCode` or `gapMs` is written 0 (no close code is 0), and an outcome
+outside the enum is written `unknown`. The `interaction` stream keeps stage 6's ten doubles in
+place and appends two: `liveCalls`, then `firstTokenMs` (0 exactly when `liveCalls` is 0).
+`PlatformUsage` gains `liveCalls`, priced as Durable Object requests inside `estimatePlatformCost`.
+On a turn whose action runs in the same delivery, the one `phase: action` point carries the turn's
+`liveCalls` and `firstTokenMs`, as it carries its rows.
+
 No point carries a viewer id, a body, or a token. When `liveCalls` joins `estimatePlatformCost`, it
 stays on the `interaction` point beside `channel`, so live cost splits by channel. `security`'s
 stage 7 gates (`blocked_outside_scope`, `arrival_refused`, `hook_cap`, `second_path`,
@@ -532,6 +642,7 @@ member):
 | --------------------------------------- | --------------------------------------------------------- |
 | Accepted                                | `101`; first frame `ready`                                |
 | Not a WebSocket request                 | `426 upgrade_required` (plain HTTP)                       |
+| An `Origin` that is not the app's own   | `403 forbidden_origin` (plain HTTP, before any read)      |
 | No session                              | accepted, `closing { unauthenticated }`, close `4401`     |
 | No active organisation, or not a member | accepted, `closing { not_a_member }`, close `4403`        |
 | No such agent here                      | accepted, `closing { not_found }`, close `4404`           |
@@ -560,6 +671,118 @@ Only `before` and `limit` are accepted (`400 invalid_request` otherwise). A bad 
 
 Every wire `Message`, in a frame or a page, carries stage 7's `answering` (null for chat). Client
 fixtures in stage 8's tests include it.
+
+### As built: the edges (workstream C, 2026-12-13)
+
+Where the routes, the page, the UI, and the membership hook differ from, or add to, the shapes
+above.
+
+**The upgrade (`upgradeLive`, `composition/live.ts`).**
+
+- The route is one line; the whole upgrade is `upgradeLive({ agentId, request, url, locals, platform })`,
+  which takes nothing a `+server.ts` has that `handle` lacks, so the fallback (answering inside
+  `handle`, before `resolve`) is a call to the same function.
+- Order: `426` for a request that is not an upgrade; an `Origin` other than the request's own
+  `403 forbidden_origin` (added 2026-12-13: the session is a cookie, and browsers apply no
+  same-origin rule to a WebSocket handshake; an absent `Origin` is not a browser page and passes);
+  no session `4401`; no active organisation
+  `4403`; an id that can never name an agent `4404` (before any read); **the member row**
+  (`createMembershipReader(env.DB).roleOf`, through the request's D1 session) `4403`; an `after`
+  over 1,024 characters `4400`; then the home, whose refusals map by status (`404`/`409` → `4404`,
+  `400` → `4400`, `429` → `4429`).
+- `503 home_unavailable` also when the member row cannot be read: a socket is never accepted on a
+  member nobody checked. Neither `503` writes a point.
+- The refusal's close reason is the `closing` frame's `code` (`not_a_member`, …), as the home's are.
+- **The point.** `resume` must be four digits from 1000 to 4999 and `gap` a count of milliseconds
+  (capped at one day); anything else is dropped, never refused. An id that can never name an agent
+  writes no point, as stage 7's hook route does: `index1` holds agent ids only.
+- **Only an absent `after` is "no cursor".** The routes pass `after` and `before` on as given, so
+  `?after=` (empty) is `400 invalid_cursor` on HTTP and `4400` on the socket, by the home's rule.
+
+**Membership.**
+
+- `MembershipEvents` is `{ memberRemoved(organizationId, userId) }`. `createAuth(env, request,
+events?)` gives the plugin `membershipHooks(memberAddresses, events)`: `afterRemoveMember` drops
+  the stage 5 address record, then tells `events`, and a listener that throws is logged, never
+  rethrown.
+- `closeLiveViewer(env, organizationId, userId)` is one line over a use case in the agents module,
+  `createAgents(env).closeViewer(organizationId, 'user:<id>')` (`application/close-viewer.ts`):
+  one `directory.firstInOrganisation` read (ids only, `agentRules.perOrganisation` at most), then
+  `homes.dropViewer` on each, all settled, so one unreachable home does not stop the others. It
+  answers `{ agents, closed, failed }`. `AgentHomes.dropViewer` is not exposed by agent id through
+  `createAgents`: the only way in is by organisation.
+- **`/organization/leave` runs no hook** in Better Auth 1.6.23. Someone who leaves by themselves
+  keeps their sockets until the lease ends; their own session's active organisation is cleared, so
+  the reconnect is `4403`.
+
+**The page.** `+page.server.ts` awaits `home.opening()` and returns `profile`, `messages` (the
+`LatestMessages`), `inbox`, `hooks` (mapped through `hookView`), `addresses`, `trail`, and
+`approvals`, each as `Promise.resolve(slice)`. `+page.svelte` keys the view by agent id, so each
+agent gets its own sections and socket.
+
+**The client** (`agents/ui`): `LiveChannel` (`live-channel.svelte.ts`) owns the socket, over the
+plain wire helpers in `live-socket.ts` (the address, `readFrame`, the browser's socket);
+`ChatState` (`chat-state.svelte.ts`, added so the rules run in a unit test) owns the conversation;
+`agent-home.svelte` makes one channel and hands it to the chat, which starts it, and to the
+approvals.
+
+- **The cursor moves only with a change applied.** The page always holds a cursor (the `head` it
+  loaded with), so it never adopts `ready.cursor`: the changes between the two are still coming as
+  frames, and a socket that dropped between `ready` and its catch-up would otherwise skip them.
+  This is stricter than "or `ready.cursor` if none came after it", and compatible with it.
+- **One `ping`, and `closing` is the close** (added 2026-12-13, from A's finding: when the home
+  closes a socket whose client never wrote to it, the `closing` frame arrives at once but the
+  browser's close event lags about 10 s in local workerd). The channel sends the literal `ping`
+  once per socket, when `ready` arrives; the `pong` is not JSON, so `readFrame` drops it. And it
+  acts on the `closing` frame itself: listeners get the frame, then the channel takes the reason's
+  code from `liveClosings`, closes its own end (`1000`), detaches the socket, and runs the same
+  close handling as below with that code, so `resume` reports the server's code. The socket's own
+  close event then finds a socket that is no longer the channel's and does nothing. A reason not in
+  `liveClosings`, and a close with no `closing` before it, are handled by the close event's code as
+  before.
+- **A handshake refused as plain HTTP** (`403 forbidden_origin`, `426`, `503`) reaches a page only
+  as a close `1006`: backoff, and the poll meanwhile. The page connects to its own origin
+  (`location.origin`, `ws:`/`wss:`), so its `Origin` always matches.
+- **Closes.** `4001` reconnects at once only on a socket that had reached `ready`; before that it
+  backs off, so a server that keeps refusing cannot spin the client. `4002` (replaced) does not
+  reconnect, since that would close another of the viewer's tabs in turn; the tab keeps polling.
+  `4401`, `4403`, `4404` stop the socket and the poll and show why. `4400` reads `latest`, replaces
+  the list, and reconnects once; a second `4400` stops with a message. Everything else, `4429`
+  included, backs off: 1, 2, 4, 8, 16, then 30 s, times `1 + 0.25 × random`, reset at `ready`.
+- **Open means `ready`.** A refused upgrade is also a socket that opens. `status` is `open` only
+  after `ready`; polling stops then and not before.
+- **`resume` and `gap`** are sent after a lost socket until the next `ready`; `gap` runs from the
+  moment the socket was lost, across failed attempts. A reconnect the client chose (far behind) is
+  not a resume.
+- **The fallback poll is one bounded page** (`limit=50`). A page with `next` set means more than a
+  page behind: the chat reads `latest` and continues from its `head`, as for `catchUp: false`, so no
+  path walks forward. An answer that arrives after a socket became `ready` is dropped: the socket
+  was given the same cursor and its frames are newer. `400` on the poll starts over the same way.
+- **Far behind.** While `latest` is read, frames are ignored and nothing polls; then the list is
+  replaced and the socket reconnects with `after=head`. If `latest` fails, the socket is dropped and
+  retried after the next wait, and the next `ready` tries again.
+- **Previews.** One per `causeId`. A frame with the same attempt and a higher `seq` appends; a
+  higher attempt, or `seq` 0 of the same attempt (a retried turn), starts over; a lower attempt or a
+  repeated `seq` is dropped; a token for a cause that already has a reply is dropped. A preview that
+  begins at `seq` > 0 (joined mid-reply) starts with "…". Previews are cleared when the socket
+  closes. A member's message settling `answered` does not drop its preview: the reply frame that
+  follows does.
+- **A sent message does not overwrite a frame.** The `send` action's answer is added only if no
+  frame brought that message first.
+- **Approvals.** A pushed `pending` approval joins the list; any other status takes it out and shows
+  "Granted. The agent will act shortly." or "Declined." (a decided approval leaves the list, as
+  since stage 6; the E2E's "the card's status changes" is that). Frames are not replayed, so every
+  `ready` after the first re-reads `GET /approvals?status=pending`, keeping what a frame brought
+  meanwhile. Without any socket, a new approval appears on reconnect or reload, as in stage 7.
+- **`initiatorLabel(initiator, hooks)`** answers the raw key for `user:` (shown as code, as before),
+  the address for `person:`, and the hook's `givenTo` or "a webhook" for `hook:`.
+
+**Test hooks.** `chat-message` (stored messages only; `data-author`, `data-message-id`),
+`chat-body`, `chat-status`, `chat-answering` (on a reply and on a preview), `chat-preview`
+(`aria-busy="true"`, `data-cause-id`) with `chat-preview-body`, `chat-live` (`data-state`:
+`idle | connecting | open | waiting | ended`; text "Live" or "Reconnecting…"), `chat-stopped`
+(`role="alert"`), the button "Load earlier messages", `approvals`, `approval`, `approval-summary`,
+`approval-initiator`, `approval-reason`.
 
 ## Queries
 

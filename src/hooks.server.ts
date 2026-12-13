@@ -1,4 +1,5 @@
 import { building } from '$app/environment';
+import { membershipEventsFor } from '$lib/composition/live';
 import {
 	createAuth,
 	createCallerRoleResolver,
@@ -31,7 +32,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		let auth: ReturnType<typeof createAuth> | undefined;
 		// Built only if a route asks, which none of these do.
 		Object.defineProperty(event.locals, 'auth', {
-			get: () => (auth ??= createAuth(env, event.request)),
+			get: () => (auth ??= createAuth(env, event.request, membershipEventsFor(env))),
 			configurable: true
 		});
 		event.locals.session = null;
@@ -59,7 +60,13 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// (adapter-cloudflare `files/worker.js:101`), so the substitution cannot outlive this request.
 	(event.platform as { env: Env }).env = withDatabaseSession(event.platform.env, session);
 
-	const auth = createAuth(event.platform.env, event.request);
+	// Told when a member is removed, so their live sockets on the organisation's agents close at
+	// once (agents stage 8). Both instances get it: whichever serves the removal must say so.
+	const auth = createAuth(
+		event.platform.env,
+		event.request,
+		membershipEventsFor(event.platform.env)
+	);
 	const result = await auth.api.getSession({ headers: event.request.headers });
 
 	event.locals.auth = auth;

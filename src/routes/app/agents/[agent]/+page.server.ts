@@ -16,45 +16,53 @@ import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals, params, platform, url }) => {
+export const load: PageServerLoad = async ({ locals, params, parent, platform, url }) => {
 	if (!locals.user) redirect(303, '/login');
 	if (!platform) error(503, 'Platform bindings are unavailable.');
-	const organizationId = locals.session?.activeOrganizationId;
+	// A session can arrive here with no active organisation: a member an admin removed has theirs
+	// cleared (agents stage 8), often with this very page open. The layout above gives every
+	// session one, so only such a session waits for it, and then asks as that organisation, where
+	// this agent is not found. A session that carries its organisation never waits.
+	const organizationId = locals.session?.activeOrganizationId ?? (await parent()).organizationId;
 	if (!organizationId) error(500, 'No active organisation for this session.');
 
-	// Another organisation's agent and a missing one get the same answer. The profile read is the
-	// ownership check: the agent's home refuses another organisation, with no directory read.
+	// One call to the agent's home answers every section's first read (agents stage 8; stage 7 made
+	// seven). It is also the ownership check: the home refuses another organisation, with no directory
+	// read, and another organisation's agent and a missing one get the same answer.
 	const home = createAgents(platform.env).open(organizationId, params.agent);
 	if (!home) error(404, 'Agent not found.');
-	let profile;
+	let opening;
 	try {
-		profile = await home.profile();
+		opening = await home.opening();
 	} catch (cause) {
 		if (cause instanceof AgentNotFoundError) error(404, 'Agent not found.');
 		throw cause;
 	}
 
-	// Unawaited: profile, chat, inbox, addresses, and trail are sections and each streams on its own
-	// (ADR 0003). The trail is the newest page; older receipts are paged through the API. The chat
-	// starts from the first page of the conversation and catches up through the API; the inbox starts
-	// from its newest page and searches through the API. No hook secret is ever in the page: an
-	// issued hook's is shown once, in the answer that issued it. Any member may talk to the agent and
-	// read it, its addresses, and its hooks; changing them is an admin's (agents stages 5 and 7).
+	// Each section still gets its own promise, already resolved, so every section component and its
+	// `{#await}` block is as it was (ADR 0003, "Sections that read one single-threaded object"). The
+	// chat is the latest messages and the feed's head: it continues on the live socket, and never
+	// reads the conversation from its first message. The inbox, addresses, hooks, and trail page on
+	// through their own API routes. The answer is the same for every member and holds no secret: an
+	// issued hook's is shown once, in the answer that issued it, and the legacy one is read on demand
+	// by an admin. Any member may talk to the agent and read it, its addresses, and its hooks;
+	// changing them is an admin's (agents stages 5 and 7), which `canManage` decides in memory.
+	const { profile } = opening;
 	const emailDomain = agentEmailDomain(platform.env);
 	const canManage = await mayChangeAgents(locals, 'manage');
 	return {
 		agent: { agentId: profile.agentId, address: profile.address, name: profile.name },
 		canManage,
 		profile: Promise.resolve(profile),
-		messages: home.messages(),
-		inbox: home.inbox({ limit: 25 }),
-		hooks: home
-			.hooks()
-			.then((page) => page.items.map((hook) => hookView(hook, url.origin, home.agentId))),
+		messages: Promise.resolve(opening.chat),
+		inbox: Promise.resolve(opening.inbox),
+		hooks: Promise.resolve(
+			opening.hooks.items.map((hook) => hookView(hook, url.origin, home.agentId))
+		),
 		emailDomain,
-		addresses: home.addresses().then((page) => page.items),
-		trail: home.trail().then((page) => page.items),
-		approvals: home.approvals('pending').then((page) => page.items)
+		addresses: Promise.resolve(opening.addresses.items),
+		trail: Promise.resolve(opening.trail.items),
+		approvals: Promise.resolve(opening.approvals.items)
 	};
 };
 
@@ -196,8 +204,9 @@ export const actions: Actions = {
 		});
 		if (!sent.ok) return fail(statusOf(sent.error), { message: sent.error.message });
 
-		// Returned, not redirected: the chat section adds it in place and polls for the reply, so the
-		// page's other sections are not reloaded for every message.
+		// Returned, not redirected: the chat section adds it in place and the live socket (or the poll,
+		// without one) brings the reply, so the page's other sections are not reloaded for every
+		// message.
 		return { sent: sent.value.message };
 	},
 

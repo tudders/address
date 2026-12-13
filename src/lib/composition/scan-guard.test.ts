@@ -827,6 +827,38 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 	await store.settle(second.message.id, { kind: 'answered', body: 'Then this.' }, t(12));
 	await op('messages (catch up from a cursor)', () => store.messages(message.cursor, 50));
 	await op('messages (first page)', () => store.messages(null, 50));
+
+	// Live chat's reads (agents stage 8). Each is bounded by a LIMIT on an index walk or is a point
+	// read, at every size and in every history: the mailbox proves a home full of mail is not walked.
+	const paged = (page: ReturnType<AgentStore['latest']>) => {
+		if (!page || page === 'invalid_cursor') throw new Error('expected a page of chat');
+		return page;
+	};
+	await op('latest (first page)', () => paged(store.latest(null, 50)));
+	// A page of two always has one above it: every history holds at least three chat messages.
+	const top = paged(store.latest(null, 2));
+	if (!top.older) throw new Error('expected an older page');
+	await op('latest (an older page)', () => paged(store.latest(top.older, 50)));
+	// A cursor a hundred messages back (as far as the mailbox's chat goes): the cursor's check,
+	// then one page forward.
+	const behind = paged(store.latest(null, 100)).items[0].cursor;
+	await op('messages (strict, from a cursor)', () => {
+		if (store.messages(behind, 50) === 'invalid_cursor') throw new Error('expected a page');
+	});
+	await op('opening', () => {
+		if (!store.opening(t(13))) throw new Error('expected an opening');
+	});
+	await op('live catch-up (from a cursor)', () => {
+		const caught = store.catchUp(message.cursor);
+		if (!caught || caught === 'invalid_cursor') throw new Error('expected a catch-up');
+		if (!caught.complete || caught.changes.length === 0) throw new Error('expected changes');
+	});
+	// Far behind: it reads one more than it may send, says so, and sends nothing.
+	await op('live catch-up (far behind)', () => {
+		const caught = store.catchUp(behind);
+		if (!caught || caught === 'invalid_cursor') throw new Error('expected a catch-up');
+		if (kind !== 'mailbox' && caught.complete) throw new Error('expected a reload');
+	});
 	await op('trail (first page)', () => store.trail(null, 50));
 	const page = store.trail(null, 50);
 	await op('trail (second page)', () => store.trail(page.next, 50));

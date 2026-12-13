@@ -181,10 +181,20 @@ export type EntityRow = {
 	first_seen: number;
 };
 
-// Cursors are opaque base64url. The chat feed's is `m<seq>`; the inbox's is `i<n>`, the arrival
-// number of the last item on the page. Anything unreadable is "from the start", never an error.
+// Cursors are opaque base64url. The inbox's is `i<n>`, the arrival number of the last item on the
+// page, and anything unreadable is "from the start", never an error. The chat's two name their
+// agent and refuse instead (agents stage 8): the feed's is `m<seq>.<tag>`, and the history's
+// (`latest`, scrolling back) is `h<n>.<tag>`.
 function encode(text: string): string {
 	return btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+function decoded(cursor: string): string | null {
+	try {
+		return atob(cursor.replaceAll('-', '+').replaceAll('_', '/'));
+	} catch {
+		return null;
+	}
 }
 
 function decode(cursor: string | null, prefix: string): number {
@@ -199,8 +209,40 @@ function decode(cursor: string | null, prefix: string): number {
 	}
 }
 
-export const encodeSeq = (seq: number) => encode(`m${seq}`);
-export const decodeSeq = (cursor: string | null) => decode(cursor, 'm');
+/** The last 8 characters of the agent id: not a secret, only "this agent's". */
+export function cursorTag(agentId: AgentId): string {
+	return agentId.slice(-8);
+}
+
+export const encodeSeq = (seq: number, tag: string) => encode(`m${seq}.${tag}`);
+export const encodeHistory = (n: number, tag: string) => encode(`h${n}.${tag}`);
+
+/**
+ * Reads a chat feed cursor, strictly. Null is "none" (`seq: null`: from the start). A cursor issued
+ * before stage 8 has no tag and reads `tagged: false`; the caller accepts it while it is not ahead
+ * of the feed. Anything else that is not this agent's feed cursor is `{ ok: false }`.
+ */
+export function readFeedCursor(
+	cursor: string | null,
+	tag: string
+): { ok: true; seq: number | null; tagged: boolean } | { ok: false } {
+	if (cursor === null) return { ok: true, seq: null, tagged: false };
+	const match = /^m(\d{1,15})(?:\.(.*))?$/s.exec(decoded(cursor) ?? '');
+	if (!match) return { ok: false };
+	if (match[2] === undefined) return { ok: true, seq: Number(match[1]), tagged: false };
+	return match[2] === tag ? { ok: true, seq: Number(match[1]), tagged: true } : { ok: false };
+}
+
+/** Reads a history cursor, strictly. Null is "none" (`n: null`: the newest page). */
+export function readHistoryCursor(
+	cursor: string | null,
+	tag: string
+): { ok: true; n: number | null } | { ok: false } {
+	if (cursor === null) return { ok: true, n: null };
+	const match = /^h(\d{1,15})\.(.*)$/s.exec(decoded(cursor) ?? '');
+	return match && match[2] === tag ? { ok: true, n: Number(match[1]) } : { ok: false };
+}
+
 export const encodeArrival = (n: number) => encode(`i${n}`);
 export const decodeArrival = (cursor: string | null) => decode(cursor, 'i');
 
@@ -291,7 +333,7 @@ export function toMessage(row: ItemRow, agentId: AgentId): Message {
 		reason: row.reason,
 		clientId: row.external_id,
 		answering: json<{ answering?: MessageAnswering }>(row.meta, {}).answering ?? null,
-		cursor: encodeSeq(row.seq ?? 0)
+		cursor: encodeSeq(row.seq ?? 0, cursorTag(agentId))
 	};
 }
 

@@ -31,10 +31,16 @@ export const chatComplete = defineOperation({
 // module) runs. It takes the whole message list and reports token counts and, when the host returns
 // it, what the call cost. Counts are whole tokens; `cachedInputTokens` and `cacheWriteTokens` are
 // parts of `inputTokens`, not additions to it.
+//
+// It is the one operation that streams: a caller that passes `onPartial` gets `text` in pieces over
+// OpenRouter's server-sent events, then the same whole output.
 export const chatConverse = defineOperation({
 	id: 'chat.converse',
 	capability: 'ai.generate',
 	summary: 'Continue a conversation and report the tokens and cost it used.',
+	// The reply's text can be had as it is written (agents stage 8). The executor still validates
+	// the whole output below, and holds it to what was streamed.
+	streams: 'text',
 	input: {
 		type: 'object',
 		required: ['model', 'messages'],

@@ -15,6 +15,17 @@ output, cached, and cache-write token counts and, when OpenRouter reports it, `c
 call was charged). The `thinking` module runs it to price and record every model call; a missing
 `costUsd` means the caller prices the tokens from its own catalogue.
 
+**Streaming.** `chat.converse` declares `streams: 'text'`. When the caller passes `onPartial` to the
+executor, the handler sends `stream: true` and reads OpenRouter's server-sent events: `:` comment
+lines are skipped, each `data:` chunk's `choices[0].delta.content` is passed up, `usage` comes from
+the last chunk, and `data: [DONE]` ends it. The output is the same `{ text, model, usage }`, its
+text the pieces joined, and the executor validates it and holds it to what was streamed. An `error`
+chunk part-way maps as the same HTTP status would (a code that is not one reads as `unavailable`), a
+body that stops before a finish reason or `[DONE]` is `unavailable`, and an event that cannot be
+read is `provider-error`: a caller must discard what it was shown. A path that buffers the stream
+(AI Gateway with Guardrails on) answers one JSON body, which is read as before and passed up in one
+piece. Replayed from a recorded stream, with no network, in `stream.test.ts`.
+
 **Cloudflare AI Gateway.** When the app sets `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, and the
 `AI_GATEWAY_TOKEN` secret (read through the provider loader's setting reader, never from a tenant),
 calls go to `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openrouter/chat/completions`

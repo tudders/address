@@ -56,7 +56,8 @@ function refused(): never {
 /**
  * Runs one operation on a sealed connection, through the same executor as every other call: the
  * same input and output validation, the same failure mapping, the same "nothing throws". Nothing is
- * read from the database. A seal for another tenant is an unknown connection.
+ * read from the database. A seal for another tenant is an unknown connection. `onPartial` travels
+ * with the request, so a streaming operation streams here exactly as it does anywhere else.
  */
 export async function executeSealed(
 	deps: SealedDependencies,

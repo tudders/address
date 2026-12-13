@@ -8,6 +8,7 @@
 		CardTitle
 	} from '$lib/components/ui/card';
 	import type { Page } from '$lib/shared/keyset-cursor';
+	import { onDestroy, untrack } from 'svelte';
 	import {
 		ArrowLeft,
 		AtSign,
@@ -22,13 +23,14 @@
 	import type { ApprovalView } from '../domain/approval';
 	import type { InboxEntry } from '../domain/item';
 	import type { IssuedAddress } from '../domain/mail-address';
-	import type { Message } from '../domain/message';
 	import type { Receipt } from '../domain/receipt';
+	import type { LatestMessages } from '../ports/agent-homes';
 	import AgentAddresses from './agent-addresses.svelte';
 	import AgentApprovals from './agent-approvals.svelte';
 	import AgentChat from './agent-chat.svelte';
 	import AgentHooks, { type HookEntry } from './agent-hooks.svelte';
 	import AgentInbox from './agent-inbox.svelte';
+	import { LiveChannel } from './live-channel.svelte';
 
 	let {
 		agent,
@@ -45,8 +47,11 @@
 		/** Who the agent is, from its home; read before the page renders (it is the ownership check). */
 		agent: Pick<AgentProfile, 'agentId' | 'address' | 'name'>;
 		profile: Promise<AgentProfile | null>;
-		/** The first page of the conversation. The chat section catches up from there on its own. */
-		messages: Promise<Page<Message>>;
+		/**
+		 * The latest messages and the feed's head. The chat section continues from there on the live
+		 * socket, and loads earlier messages on its own.
+		 */
+		messages: Promise<LatestMessages>;
 		/** The newest page of the inbox. The inbox section searches and pages from there on its own. */
 		inbox: Promise<Page<InboxEntry>>;
 		/** The newest page of the webhooks the agent has issued (stage 7). Never a secret. */
@@ -64,6 +69,14 @@
 		 */
 		canManage?: boolean;
 	} = $props();
+
+	// The page's one socket to the agent's home (agents stage 8). The chat section starts it, from
+	// the head it loaded with; the approvals listen on it too. Every section's first read came from
+	// one call to the home, so this upgrade is the page's only other one.
+	const live = untrack(
+		() => new LiveChannel({ path: resolve('/api/agents/[agent]/live', { agent: agent.agentId }) })
+	);
+	onDestroy(() => live.stop());
 
 	/** The place a receipt's target names (`place:<id>` or a path under it), to link the trail to it. */
 	function placeIdOf(target: string): string | null {
@@ -138,7 +151,7 @@
 		{#await messages}
 			<div class="h-40 animate-pulse rounded-lg border bg-muted/40" aria-label="Loading chat"></div>
 		{:then first}
-			<AgentChat agentId={agent.agentId} agent={agent.address} {first} />
+			<AgentChat agentId={agent.agentId} agent={agent.address} {first} {live} />
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The conversation could not be read.</p>
 		{/await}
@@ -213,7 +226,13 @@
 				aria-label="Loading approvals"
 			></div>
 		{:then waiting}
-			<AgentApprovals approvals={waiting} canDecide={canManage} />
+			<AgentApprovals
+				agentId={agent.agentId}
+				approvals={waiting}
+				{hooks}
+				{live}
+				canDecide={canManage}
+			/>
 		{:catch}
 			<p role="alert" class="text-sm text-destructive">The approvals could not be read.</p>
 		{/await}

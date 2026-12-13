@@ -16,6 +16,10 @@ import type {
 // `chat.converse` turns on OpenRouter's usage accounting, so an answer carries what OpenRouter
 // charged; that becomes the recorded cost. When it is missing, `think` prices the tokens from the
 // catalogue instead.
+//
+// A caller that wants the answer as it is written gets it through the executor's own streaming
+// path (agents stage 8): `onText` goes down as `onPartial`, and the executor still validates the
+// whole output and holds it to what was streamed. Text passed up is provisional until then.
 
 /** What this adapter needs from the integrations module, supplied in composition. */
 export interface OpenRouterConnections {
@@ -33,6 +37,8 @@ export interface OpenRouterConnections {
 		/** The catalogue's price, for the AI Gateway's own cost record (`cf-aig-custom-cost`). */
 		price: { inputUsdPerToken: number; outputUsdPerToken: number };
 		signal?: AbortSignal;
+		/** Each piece of the reply's text as it arrives. Provisional: discard unless the result is ok. */
+		onPartial?: (delta: string) => void;
 	}): Promise<
 		| { ok: true; value: unknown }
 		| { ok: false; error: { code: string; message: string; retryable: boolean } }
@@ -95,7 +101,8 @@ export function createOpenRouterGateway(connections: OpenRouterConnections): Mod
 					inputUsdPerToken: perToken(request.model.pricing.input),
 					outputUsdPerToken: perToken(request.model.pricing.output)
 				},
-				signal: request.signal
+				signal: request.signal,
+				...(request.onText ? { onPartial: request.onText } : {})
 			});
 
 			if (!result.ok) {
@@ -107,9 +114,8 @@ export function createOpenRouterGateway(connections: OpenRouterConnections): Mod
 				};
 			}
 
-			// Not streamed: the integrations executor validates a whole output. One piece, whole.
+			// The whole output, validated by the executor and equal to anything it streamed.
 			const conversation = result.value as Conversation;
-			request.onText?.(conversation.text);
 			const { costUsd, ...tokens } = conversation.usage;
 			return {
 				ok: true,

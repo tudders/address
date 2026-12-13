@@ -40,8 +40,13 @@ export interface ThinkInput {
 	 */
 	readonly screen?: 'content' | 'all';
 	readonly signal?: AbortSignal;
-	/** Streams the answer as it arrives, when the gateway can. */
-	readonly onText?: (delta: string) => void;
+	/**
+	 * Streams the answer as it arrives (agents stage 8). `attempt` counts the models tried in this
+	 * thought, from 1: a fallback to the next model is a new attempt, and whatever an earlier one
+	 * streamed must be discarded. The text is provisional until the thought returns `ok`; only
+	 * `Thought.text` is the answer. A listener that throws is ignored.
+	 */
+	readonly onText?: (delta: string, attempt: number) => void;
 }
 
 /**
@@ -218,6 +223,21 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		attempts++;
 		const model = reservation.model;
 		const started = deps.now().getTime();
+		// Each model tried streams under its own attempt number. Once this attempt has answered or
+		// failed it says nothing more, so a slow delta can never land in the next attempt's preview.
+		const attempt = attempts;
+		const listener = input.onText;
+		let listening = true;
+		const onText =
+			listener &&
+			((delta: string) => {
+				if (!listening) return;
+				try {
+					listener(delta, attempt);
+				} catch {
+					// A preview is not worth a paid call: the listener's fault never fails the thought.
+				}
+			});
 		const answer = await deps.gateway.complete({
 			organizationId: input.organizationId,
 			trace: { agent: input.agent.id, task: input.task, causeId },
@@ -227,8 +247,9 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),
 			requestId: reservation.id,
 			signal: input.signal,
-			onText: input.onText
+			onText
 		});
+		listening = false;
 		const finished = deps.now();
 		const latencyMs = Math.max(0, finished.getTime() - started);
 

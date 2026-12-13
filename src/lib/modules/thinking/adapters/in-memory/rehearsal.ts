@@ -8,10 +8,15 @@ import { scriptedPlanner } from './planner';
  * rehearsals, and their tokens are priced from the catalogue. A `plan` turn is answered by the
  * scripted planner, which proposes actions in the shape a real model must (agents stage 6). An
  * agent with a key of its own gets the real model. Production never wraps its gateway in this.
+ *
+ * `paceMs` spaces the fake model's words (agents stage 8), so a live preview can be seen arriving
+ * in a browser test. The scripted planner still reads the instruction under a mail's or a webhook's
+ * header: pacing changes when the words are said, never which words.
  */
-export function withRehearsal(real: ModelGateway): ModelGateway {
+export function withRehearsal(real: ModelGateway, options: { paceMs?: number } = {}): ModelGateway {
 	const fake = createFakeGateway({
 		host: real.host,
+		paceMs: options.paceMs,
 		script: (request) =>
 			request.trace.task === 'plan' ? scriptedPlanner(request) : rehearse(request)
 	});

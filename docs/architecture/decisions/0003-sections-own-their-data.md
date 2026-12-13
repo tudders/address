@@ -140,3 +140,37 @@ drawn at `/app`.
   SvelteKit remote functions (`query()` in `.remote.ts`), which are available on Kit 2.63 behind
   `experimental.remoteFunctions`. Revisit when a real case appears rather than adopting them ahead
   of one.
+
+## Note (2026-12-13): sections that read one single-threaded object are read in one call
+
+Added with agents stage 8. It narrows "each section fetches its own data" for one case and changes
+nothing else.
+
+The rule above assumes sections read from something that answers in parallel: three D1 queries
+overlap, so a 30 ms section never waits behind a 400 ms one. A Durable Object does not answer in
+parallel. It is single-threaded, so N calls to the same object from one page load queue behind each
+other and behind the awaited call that already proved the caller may see the page. The agent page
+made seven such calls to the agent's home (profile, messages, inbox, hooks, addresses, trail,
+approvals); the sections "streamed", but each only waited its turn at the same door.
+
+So: **when every section of a page reads the same single-threaded object, the page reads them in one
+call** (`AgentHome.opening`), awaited once, where the ownership check already was. The load then
+returns each section's slice as its own, already resolved, promise.
+
+What stays as this ADR says:
+
+- **A section still owns its data.** Each section component takes its own slice, renders behind its
+  own `{#await}` with its own skeleton and its own error, and pages or refreshes on through its own
+  API route. Nothing about a section component changed.
+- **Authorisation still costs nothing.** The one call carries the caller's organisation and the home
+  checks it; no section re-establishes who the caller is, and what a member may change is
+  `roleHasPermission` in memory.
+- **It is not a licence to batch.** Sections that read different stores, or a store that answers in
+  parallel (D1, KV, another object), still fetch independently and stream. One call is right only
+  because a second call to the same object could not have started sooner.
+- **One answer for every member.** The single read holds nothing one role may see and another may
+  not, so it is not a place where a permission check can be forgotten. Anything role-bound (a hook's
+  secret) stays behind its own route.
+
+What follows the first paint on that page is pushed on one WebSocket to the same object
+(`GET /api/agents/<id>/live`), which is the page's only other call to it.

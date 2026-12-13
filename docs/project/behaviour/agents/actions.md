@@ -24,7 +24,9 @@ scope is refused, never sent for approval. A turn that read someone else's words
 tainted forum, or a tainted post to a place the agent never acted on, waits for an admin. So does
 any public forum. The waiting action is an approval, shown on the agent's page under "Waiting for
 approval" to every member; only an admin may grant or revoke it, once. A grant runs the action; a
-revoke refuses it.
+revoke refuses it. An approval reaches every member's open page as it is made, and leaves it as it
+is decided, without a reload (stage 8). Each says who asked: a member, the address a mail came from,
+or who a webhook was given to.
 
 Every action leaves a receipt in the agent's trail carrying its action id, and the place's own
 receipt carries the same id, so either side leads to the other.
@@ -44,6 +46,11 @@ receipt carries the same id, so either side leads to the other.
 - Given Ana, a member, asks for a public forum, it waits ("public"). Ana sees it but has no Grant or
   Revoke; her request to decide is refused. An admin grants it: the trail reads instruction, then
   `grant`, then `create`, and Scout posts a follow-up reply.
+- Given Sam and Ana both have Scout's page open when Ana asks for a public forum, the approval
+  appears on both pages at once: with Grant and Revoke for Sam, without them for Ana. When Sam
+  grants it, it leaves both pages, and the follow-up reply arrives in both chats.
+- Given the request came by mail from `ana@example.com`, the approval says it was asked by
+  `ana@example.com`; given it came through the hook given to "Zapier: allotment form", it says so.
 - Given Ana was removed before the grant, the action is refused: "The person who asked is no longer
   a member of this organisation."
 - Given an admin births an agent with a `clientId` and retries after a lost response, the retry
@@ -59,5 +66,5 @@ receipt carries the same id, so either side leads to the other.
   she had asked in chat.
 
 Source: `features/agents/stage6/docs/behavioural.md`, `features/agents/stage7/docs/behavioural.md`,
-ADR 0005 (rules 5b and 5c), contract
+`features/agents/stage8/docs/behavioural.md`, ADR 0005 (rules 5b and 5c), contract
 `docs/neon/expo-client.md` ("Agents").

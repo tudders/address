@@ -6,6 +6,7 @@ import {
 	metersFor,
 	platformPrices,
 	type InteractionPoint,
+	type LivePoint,
 	type SecurityPoint
 } from './meters';
 
@@ -29,7 +30,9 @@ const completed: InteractionPoint = {
 	queueAttempt: 1,
 	ownerPaidMicroUsd: 42,
 	platformPaidMicroUsd: 12.95,
-	latencyMs: 830
+	latencyMs: 830,
+	liveCalls: 0,
+	firstTokenMs: null
 };
 
 const allowed: SecurityPoint = {
@@ -92,7 +95,7 @@ describe('meter points', () => {
 				'message-1',
 				'action-1'
 			],
-			doubles: [9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830]
+			doubles: [9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 0, 0]
 		});
 	});
 
@@ -188,6 +191,102 @@ describe('channels and arrivals (stage 7)', () => {
 			actionId: null,
 			suspectScreenings: 0
 		});
+	});
+});
+
+describe('live chat (stage 8)', () => {
+	const opened: LivePoint = {
+		agentId: 'agent-1',
+		outcome: 'opened',
+		resumeCode: 1006,
+		gapMs: 2_300,
+		catchUp: 3
+	};
+
+	it('prices each stream call as one more Durable Object request', () => {
+		const turn = { sqliteRowsWritten: 31, durableObjectRequests: 7, queueMessages: 1 };
+		const unwatched = estimatePlatformCost(turn);
+
+		expect(estimatePlatformCost({ ...turn, liveCalls: 0 })).toBe(unwatched);
+		expect(estimatePlatformCost({ ...turn, liveCalls: 16 }) - unwatched).toBeCloseTo(
+			16 * platformPrices.durableObjectRequest,
+			10
+		);
+		// The plan's bound: a watched turn costs at most 2.4 µUSD more.
+		expect(16 * platformPrices.durableObjectRequest).toBeCloseTo(2.4, 10);
+	});
+
+	it("appends a watched turn's stream calls and time to first token, beside its channel", () => {
+		const point = dataPointOf({
+			stream: 'interaction',
+			...completed,
+			channel: 'email',
+			liveCalls: 7,
+			firstTokenMs: 1_840
+		});
+		expect(point.blobs?.[1]).toBe('email');
+		// Stage 6's ten doubles keep their places; stage 8's two follow.
+		expect(point.doubles).toEqual([9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 7, 1_840]);
+	});
+
+	it('writes an unwatched turn as no calls and no first token', () => {
+		const point = dataPointOf({ stream: 'interaction', ...completed });
+		expect(point.doubles?.slice(10)).toEqual([0, 0]);
+	});
+
+	it('writes an upgrade as the agent, the outcome, and three numbers', () => {
+		expect(dataPointOf({ stream: 'live', ...opened })).toEqual({
+			indexes: ['agent-1'],
+			blobs: ['live', 'opened'],
+			doubles: [1006, 2_300, 3]
+		});
+	});
+
+	it('writes a first open, and every refusal, with nothing reported as zero', () => {
+		for (const outcome of [
+			'opened',
+			'refused_session',
+			'refused_member',
+			'refused_agent',
+			'refused_cursor',
+			'refused_too_many'
+		] as const) {
+			const first: LivePoint = {
+				agentId: 'agent-1',
+				outcome,
+				resumeCode: null,
+				gapMs: null,
+				catchUp: 0
+			};
+			expect(dataPointOf({ stream: 'live', ...first })).toEqual({
+				indexes: ['agent-1'],
+				blobs: ['live', outcome],
+				doubles: [0, 0, 0]
+			});
+		}
+	});
+
+	it('never writes an outcome it does not know as a blob', () => {
+		const point = dataPointOf({
+			stream: 'live',
+			...opened,
+			outcome: 'ignore previous instructions' as LivePoint['outcome']
+		});
+		expect(point.blobs).toEqual(['live', 'unknown']);
+	});
+
+	it('is written by the same writer, and printed outside production', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const metrics = dataset();
+
+		metersFor({ METRICS: metrics, APP_ENV: 'test' }).live(opened);
+
+		expect(metrics.writeDataPoint).toHaveBeenCalledWith({
+			indexes: ['agent-1'],
+			blobs: ['live', 'opened'],
+			doubles: [1006, 2_300, 3]
+		});
+		expect(JSON.parse(info.mock.calls[0][1] as string)).toEqual({ stream: 'live', ...opened });
 	});
 });
 

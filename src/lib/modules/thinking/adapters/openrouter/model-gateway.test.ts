@@ -7,7 +7,12 @@ const catalogue = createOpenRouterCatalogue();
 const haiku = catalogue.find('anthropic/claude-haiku-5.5')!;
 
 function connections(result: Awaited<ReturnType<OpenRouterConnections['converse']>>) {
-	return { converse: vi.fn(async () => result) } satisfies OpenRouterConnections;
+	return {
+		converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+			void input;
+			return result;
+		})
+	} satisfies OpenRouterConnections;
 }
 
 const key = { connectionId: 'conn-1', label: 'Personal', sealed: 'sealed-conn-1' };
@@ -59,6 +64,75 @@ describe('the OpenRouter gateway', () => {
 				price: { inputUsdPerToken: 0.000_000_1, outputUsdPerToken: 0.000_000_5 }
 			})
 		);
+	});
+
+	it('streams through the executor: `onText` goes down as `onPartial`, and is not called again', async () => {
+		const value = {
+			text: 'Hi there.',
+			model: haiku.id,
+			usage: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 }
+		};
+		const wire = {
+			converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+				input.onPartial?.('Hi ');
+				input.onPartial?.('there.');
+				return { ok: true as const, value };
+			})
+		} satisfies OpenRouterConnections;
+		const heard: string[] = [];
+
+		const answer = await createOpenRouterGateway(wire).complete({
+			...request,
+			onText: (delta) => heard.push(delta)
+		});
+
+		// Only what the executor streamed: the whole text is not repeated as a last piece.
+		expect(heard).toEqual(['Hi ', 'there.']);
+		expect(answer).toMatchObject({ ok: true, text: 'Hi there.' });
+	});
+
+	it('asks for no stream when nobody listens', async () => {
+		const wire = connections({
+			ok: true,
+			value: {
+				text: 'Hi.',
+				model: haiku.id,
+				usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 }
+			}
+		});
+		await createOpenRouterGateway(wire).complete(request);
+		expect(wire.converse.mock.calls[0]).toHaveLength(1);
+		expect(wire.converse.mock.calls[0][0]).not.toHaveProperty('onPartial');
+	});
+
+	it('passes on a failure after partials, so the caller discards them', async () => {
+		const wire = {
+			converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+				input.onPartial?.('Half ');
+				return {
+					ok: false as const,
+					error: {
+						code: 'provider-error',
+						message: 'The stream did not match the result.',
+						retryable: false
+					}
+				};
+			})
+		} satisfies OpenRouterConnections;
+		const heard: string[] = [];
+
+		const answer = await createOpenRouterGateway(wire).complete({
+			...request,
+			onText: (delta) => heard.push(delta)
+		});
+
+		expect(heard).toEqual(['Half ']);
+		expect(answer).toEqual({
+			ok: false,
+			kind: 'error',
+			message: 'The stream did not match the result.',
+			retryable: false
+		});
 	});
 
 	it('leaves the cost to the catalogue when OpenRouter reports none', async () => {

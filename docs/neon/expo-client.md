@@ -15,7 +15,7 @@ Expo app ──HTTPS JSON──▶ Worker (SvelteKit routes under /api/**)
    │                          ├─ PlaceHome   one Durable Object per place: threads, posts, receipts
    │                          └─ Queue ▶ consumer Worker ▶ model on the owner's key   (planned)
    │
-   └──WebSocket──────────▶ AgentHome (live chat stream; planned)
+   └──WebSocket──────────▶ AgentHome (live chat: GET /api/agents/<id>/live, receive-only)
 ```
 
 ## Contract rules the app can rely on
@@ -278,11 +278,11 @@ reset at midnight UTC.
   safety screen in front of the model blocked the prompt or the answer as a likely attempt to
   manipulate the agent; show its message, and don't retry unchanged.
 
-## Chat: send and poll Built (2026-12-09); model, live stream, and push Planned
+## Chat: send, history, and the live socket Built (2026-12-13); push Planned
 
 This is the heart of the app.
 
-### Built: send, and catch up by polling
+### Built: send, open on the latest messages, and catch up
 
 The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisation`, and 404
 `not_found` for a missing agent or another organisation's.
@@ -291,6 +291,8 @@ The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisati
 | ------ | ------------------------------------------------- | -------------------- | ------------------------------------------------- |
 | POST   | `/api/agents/<id>/messages`                       | `{ body, clientId }` | **202** `{ message: Message, receipt }`           |
 | GET    | `/api/agents/<id>/messages?after=<cursor>&limit=` | —                    | `{ items: Message[], next }`, oldest change first |
+| GET    | `/api/agents/<id>/messages/latest?before=&limit=` | —                    | `{ items: Message[], older, head }` (stage 8)     |
+| GET    | `/api/agents/<id>/live?after=<cursor>`            | — (WebSocket)        | frames; see "Built: the live socket" below        |
 
 ```jsonc
 // Message
@@ -325,6 +327,26 @@ The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisati
 - The `receipt` is the `post` receipt: actor `user:<id>`, target `agent:<id>/message/<id>`,
   depth 0.
 
+**Opening a conversation (stage 8).** Start with `GET /messages/latest`, never with the feed from
+its beginning:
+
+```jsonc
+{
+	"items": [/* Message, oldest first: the newest 50 by arrival */],
+	"older": "aDEyMy4zazl…", // pass as ?before= for the 50 above; null at the start of the conversation
+	"head": "bTQ1Ni4zazl…" // the feed cursor now: connect /live?after=<head>, or poll ?after=<head>
+}
+```
+
+- `limit` defaults to 50, max 100. Only `before` and `limit` are accepted (400 `invalid_request`
+  otherwise).
+- `items`, `older`, and `head` come from one read, so they agree: nothing changes between the page
+  and the `head` you continue from.
+- "Load earlier messages" is `?before=<older>` until `older` is null. Don't move your feed cursor to
+  an older page's `head`: your cursor only moves with changes you have applied.
+- `before` takes a history cursor (an `older`) and `after` takes a feed cursor (a message's
+  `cursor`, a `next`, or a `head`). They are different kinds and are not interchangeable.
+
 **Catching up.** The feed is the conversation in order of **last change**, oldest first.
 
 - Every new message, **and every status change**, takes a new place at the end of the feed. A
@@ -338,13 +360,22 @@ The same auth as the agents endpoints: 401 `unauthenticated`, 403 `no_organisati
   item's `cursor`. On an empty page, keep the cursor you had.
 - For display, sort by `createdAt`. A reply always has a later `createdAt` than the message it
   answers.
-- A cursor that is unreadable (tampered, or from another agent) reads as "from the beginning". It
-  is never an error, so you replay, then upsert.
+- **A cursor the conversation never gave out is 400 `invalid_cursor`** (stage 8; it used to read as
+  "from the beginning" and replay everything): one that is empty or unreadable, a history cursor
+  passed as `after` (or a feed cursor as `before`), another agent's, or one ahead of the feed. The
+  message is "That cursor did not come from this conversation. Start again from the latest
+  messages." Recover exactly so: `GET /messages/latest`, replace your list, continue from its
+  `head`. Nothing is ever replayed for a bad cursor.
+- A cursor you were given before stage 8 keeps working. Only leaving `after` out means "from the
+  beginning", and a client should not need that.
+- **More than a page behind? Start over, don't walk.** If a poll comes back with `next` set while
+  you are catching up after a long absence, read `GET /messages/latest` instead and continue from
+  its `head`. Paging forward reads everything you missed, which grows with how long you were away.
 - Only `after` and `limit` are accepted. `?cursor=` is 400 `invalid_request`, so a typo can't
   silently replay everything.
 - Polling cadence: about **1 s** while one of your messages is `delivered` or `thinking`, and
-  slower (say 5 s) otherwise. The web console does this. Step 5's WebSocket replaces polling while
-  the app is open.
+  slower (say 5 s) otherwise. **Poll only while you hold no open live socket** (below): the web
+  console does exactly this, and an idle open chat then makes no request at all.
 
 **What a round trip looks like (stage 6).** A message goes through the turns Queue to a model on the
 agent's own key, so the reply takes seconds, not milliseconds. The message moves `delivered →
@@ -381,15 +412,142 @@ message's receipt at depth 1; a reply after an action is caused by the action's 
 | ------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 400    | `invalid_request`        | Not an object, missing `body`/`clientId`, wrong types, any other field (`organizationId`, `actor`, `userId`, …), or a query other than `after`/`limit` |
 | 400    | `invalid_message`        | Blank body, body over 4,000 characters, or a malformed `clientId` (show `message`)                                                                     |
+| 400    | `invalid_cursor`         | An `after` or `before` this conversation never gave out. Read `GET /messages/latest` and continue from its `head`                                      |
 | 404    | `not_found`              | No such agent, or another organisation's                                                                                                               |
 | 409    | `client_id_conflict`     | That `clientId` was already used for a different body                                                                                                  |
 | 415    | `unsupported_media_type` | The body isn't `application/json`                                                                                                                      |
 | 503    | `home_unavailable`       | The agent's home couldn't be reached. Retry with the same `clientId`                                                                                   |
 
+### Built: the live socket (stage 8, 2026-12-13)
+
+`GET /api/agents/<id>/live?after=<feed cursor>` upgrades to a WebSocket that the agent's home
+accepts and pushes on. It replaces polling while the app is open. Any member of the owning
+organisation may open one. The upgrade is authenticated by the same session cookie header
+`expoClient` sends on `fetch`; the server also reads your membership afresh at every upgrade.
+
+**It only receives.** Send messages with `POST /messages`, so every send keeps its receipt and
+`clientId`. Anything you send on the socket closes it `4400` (`receive_only`), except the literal
+text `ping`, which is answered `pong` without waking the agent's home. **Send `ping` once, when
+`ready` arrives**, and ignore the `pong` (it is plain text, not a JSON frame). A socket that has
+never written can learn of the server's close many seconds late (about 10 s, measured locally);
+one that has written once learns at once. No further pings are needed.
+
+Every frame is one JSON text message with a `type`. **Ignore types you don't know.**
+
+```jsonc
+// Always first. `lease` is when this socket's grant ends. `catchUp: true`: every change after
+// your `after` follows as `message` frames. `catchUp: false`: more than 50 changed; nothing
+// follows. Read GET /messages/latest, replace your list, and reconnect with after=<its head>.
+{ "type": "ready", "cursor": "…", "lease": "2026-12-13T10:15:00.000Z", "catchUp": true }
+
+// A message was stored or changed: the full Message, as in the feed. Status changes arrive this
+// way (the same `id`, a new `status`). Upsert by `id`. `cursor` equals `message.cursor`.
+{ "type": "message", "message": { "id": "…", "status": "thinking", "…": "…" }, "cursor": "…" }
+
+// The agent's reply to `causeId`, as its model writes it. A preview, never the answer.
+{
+	"type": "token",
+	"causeId": "…", // the message being answered: yours, or a mail's or delivery's inbox item id
+	"answering": null, // or { "channel": "email" | "webhook", "label": "…" }: head the preview with it
+	"attempt": 1, // 1-based. A higher attempt replaces the preview: discard the earlier one's words
+	"seq": 0, // 0-based, per attempt. Append `text` in order
+	"text": "Found "
+}
+
+// An approval was created or changed: the item shape of GET /approvals. `action.initiator` is
+// `user:<id>`, `person:<email>`, or `hook:<hookId>`.
+{ "type": "approval", "approval": { "id": "…", "status": "pending", "…": "…" } }
+
+// The server is about to close the socket with the matching 4xxx code.
+{ "type": "closing", "error": { "code": "lease_ended", "message": "…" } }
+```
+
+**Changed from Q4** (`questions.md`): `token` frames are keyed by **`causeId` plus `attempt`**, not
+by a `messageId` (the reply has no id until it is stored), and carry `answering`; the `error` frame
+is named `closing`; `approval` is new; `ready` gained `lease` and `catchUp`. `notification` stays
+reserved and unbuilt.
+
+**Token previews.** Keep one preview per `causeId`.
+
+- Append `text` in `seq` order. On a higher `attempt` (the first model failed and the next one took
+  over), throw the preview away and start again from that frame. Ignore a lower `attempt`.
+- Drop the preview when a `message` frame (or a poll) brings the agent's reply with that `causeId`,
+  and show the stored reply instead. It is the only version that counts, and it can differ: an
+  action turn streams "Creating the forum …" and stores "Created the forum … (place:<id>)".
+- Drop it too when your own message settles `refused` or `failed`: there is no reply. For mail and
+  webhooks a refusal arrives as a reply (with `answering`), which replaces the preview like any
+  other.
+- A preview only ever holds the reply's words, never JSON or a tool call. It may stop early: at
+  most 16 batches are sent per turn, and the stored reply carries the rest.
+- Tokens are never stored or replayed. A preview in flight when the socket drops is lost; the
+  stored reply arrives as usual. Never store, parse, or act on a token.
+- Previews are only sent while someone is watching, so a turn started by mail with no app open
+  costs nothing extra.
+
+**Your cursor.** Keep the `cursor` of the last `message` frame you applied, exactly as you keep the
+last item's when polling; it is the same cursor. Reconnect with `after=<that cursor>`. Don't move
+your cursor to `ready.cursor` when you already hold one: the changes between the two are still on
+their way as frames. With no `after`, `ready` arrives alone and `ready.cursor` is your starting
+point.
+
+**Approvals are not replayed.** A catch-up brings messages, not approvals. After a reconnect, read
+`GET /approvals?status=pending` once.
+
+**Closes.** A refused upgrade is a socket that is accepted and then closed, so the code is readable
+on every platform. The close reason is the `closing` frame's `code`.
+
+**Act on the `closing` frame, not on the close event.** The frame always comes first and says the
+same thing as the code that follows. When it arrives, do what the table says for its
+`error.code` straight away, close the socket from your side, and ignore the close event that
+socket reports later, so nothing is handled twice. The web console does this. If you get a close
+with no `closing` frame before it (a network drop), or a `closing` code you don't know, go by the
+close code.
+
+| Code   | `closing.error.code`               | What to do                                                                                       |
+| ------ | ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `4001` | `lease_ended`                      | Reconnect at once. A socket's grant lasts 15 minutes (less if your session ends sooner)          |
+| `4002` | `replaced`                         | You opened a sixth socket to this agent; this is your oldest. Don't reconnect it; poll if needed |
+| `4400` | `invalid_cursor` \| `receive_only` | Bad `after`: read `GET /messages/latest`, then reconnect with its `head`. Or you sent a frame    |
+| `4401` | `unauthenticated`                  | Sign in again. Don't reconnect, don't poll                                                       |
+| `4403` | `not_a_member`                     | You are not, or no longer, a member of the organisation. Don't reconnect, don't poll             |
+| `4404` | `not_found`                        | No such agent, or another organisation's. Don't reconnect                                        |
+| `4429` | `too_many`                         | 100 sockets are open on this agent. Reconnect with backoff                                       |
+| other  | —                                  | (`1006`, `1001`, `1012`, …) Reconnect with backoff, and poll meanwhile                           |
+
+Three answers are plain HTTP, not a socket: `426 upgrade_required` for a request that is not a
+WebSocket upgrade, `403 forbidden_origin` for a handshake whose `Origin` header is not the app's own
+origin, and `503 home_unavailable` when the agent's home can't be reached (back off). A native
+client either sends no `Origin` or the origin of the URL it connects to (React Native's default);
+never set another.
+
+**Reconnecting.** Back off 1, 2, 4, 8, 16, then 30 seconds, adding (never subtracting) a little
+jitter, and start the sequence again once a socket reaches `ready`. Poll the feed while you have no
+socket. Removing a member closes their sockets on all of the organisation's agents at once
+(`4403`).
+
+**Tell us why you reconnected.** On every reconnect add `&resume=<the close code that ended your
+last socket>&gap=<milliseconds you went without one>`. They are only counted (they are how we will
+know whether deploys drop sessions), and a value we can't read is ignored.
+
+```text
+GET /messages/latest                         → items: […50], older: o1, head: c9
+WS  /live?after=c9                           ← ready { cursor: c9, catchUp: true }
+POST /messages                               → 202 message { id: m1, status: delivered }
+                                             ← message { id: m1, status: delivered, cursor: c10 }
+                                             ← message { id: m1, status: thinking,  cursor: c11 }
+                                             ← token   { causeId: m1, attempt: 1, seq: 0, text: "I can " }
+                                             ← token   { causeId: m1, attempt: 1, seq: 1, text: "create forums" }
+                                             ← message { id: m1, status: answered,  cursor: c12 }
+                                             ← message { id: r1, causeId: m1, author: agent:<id>, cursor: c13 }
+(the socket drops, code 1006; poll ?after=c13 meanwhile)
+WS  /live?after=c13&resume=1006&gap=2400     ← ready { cursor: c15, catchUp: true }, then what you missed
+```
+
 ### Planned: the design the rest follows
 
-Design, following ADR 0004's rule "deliver first, interpret later". Steps 1 and 3 below are built as
-described above, with a placeholder reply. Steps 2, 4, and 5 are still to come:
+Design, following ADR 0004's rule "deliver first, interpret later". Steps 1 to 4 below are built as
+described above (step 4 differs in its details: see "Built: the live socket"). Step 5 is still to
+come:
 
 1. **Send.** `POST /api/agents/<id>/messages { body, clientId }`. The Worker hands the message
    to the agent's `AgentHome`, which stores it once as an item in the inbox and writes a `post`
@@ -571,7 +729,8 @@ such agent, another organisation's, or no such item), 503 `home_unavailable`.
    **Done (2026-12-09).** The unified inbox (search and recall across channels) and the agent's
    signed webhook. See "Inbox" above. Email waits for an agent domain.
 4. Queue, consumer, owner key, and the model reply. This step needs the model-key decision.
-5. WebSocket streaming and push notifications.
+5. **Done (2026-12-13), streaming.** The live socket, token previews, the latest-messages read, and
+   strict cursors. See "Chat" above. Push notifications are still to come.
 
 ## Things the app should not do
 

@@ -13,6 +13,8 @@ import { accessControl, roles } from './access-control';
 import { organizationSchemaConfig, runtimeCoreModelConfig } from './model-names';
 import { createInvitationEmailDelivery } from '../invitation-email-delivery';
 import { creatorRole } from '../../domain/role';
+import type { MemberAddresses } from '../../ports/member-addresses';
+import type { MembershipEvents } from '../../ports/membership-events';
 import { getDb } from '$lib/platform/database/client';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { betterAuth } from 'better-auth';
@@ -47,7 +49,91 @@ function rateLimitStorage(env: Env) {
 	};
 }
 
-export function createAuth(env: Env, request: Request) {
+/** Takes an organisation off every session of one person that has it active. */
+export interface ActiveOrganisations {
+	clear(organizationId: string, userId: string): Promise<void>;
+}
+
+/** The two session calls of Better Auth's internal adapter that clearing needs. */
+export interface SessionStore {
+	listSessions(
+		userId: string
+	): Promise<readonly { token: string; activeOrganizationId?: string | null }[]>;
+	updateSession(token: string, change: { activeOrganizationId: null }): Promise<unknown>;
+}
+
+/**
+ * Only the sessions that have this organisation active are written; a session on another
+ * organisation is left alone, and the person stays signed in. The session is read from the cookie
+ * cache for up to a minute (`cookieCache.maxAge`), so the removal binds within about that long: the
+ * same delay the cached role already has.
+ */
+export function activeOrganisations(store: () => Promise<SessionStore>): ActiveOrganisations {
+	return {
+		clear: async (organizationId, userId) => {
+			const sessions = await store();
+			for (const session of await sessions.listSessions(userId)) {
+				if (session.activeOrganizationId !== organizationId) continue;
+				await sessions.updateSession(session.token, { activeOrganizationId: null });
+			}
+		}
+	};
+}
+
+/**
+ * What follows a membership change, as the organisation plugin's hooks.
+ *
+ * Who belongs to an organisation decides whose authenticated mail may instruct its agents. That
+ * record lives in KV so inbound mail never reads the database: agent mail asks, per address, whether
+ * a sender is a member (agents stage 5). A change forgets that person's answer; the next mail reads
+ * the truth.
+ *
+ * Removing a member also tells `events` (agents stage 8: their live sockets close at once). The
+ * removal is stored before the plugin calls this, so a listener that fails is logged and never
+ * fails the removal: a socket it missed stops at its lease.
+ *
+ * Removing a member also takes the organisation off that person's sessions (`sessions`). Better
+ * Auth 1.6 does that only for someone who removes themselves; a member an admin removed kept it as
+ * their active organisation, and every `/api` call and page that trusts the session's organisation
+ * kept answering them. It runs before the listeners, and its failure is logged and fails nothing.
+ *
+ * `/organization/leave` runs no hook in Better Auth 1.6: someone who leaves by themselves keeps
+ * their sockets until the lease ends, and their own session's active organisation is cleared.
+ */
+export function membershipHooks(
+	memberAddresses: MemberAddresses,
+	events?: MembershipEvents,
+	sessions?: ActiveOrganisations
+) {
+	type Change = { organization: { id: string }; user: { id: string; email: string } };
+	const changed = ({ organization, user }: Change) =>
+		memberAddresses.changed(organization.id, user.email);
+	return {
+		afterAddMember: changed,
+		afterRemoveMember: async (change: Change) => {
+			await changed(change);
+			try {
+				await sessions?.clear(change.organization.id, change.user.id);
+			} catch (cause) {
+				console.error("membership: a removed member's sessions could not be cleared", cause);
+			}
+			try {
+				await events?.memberRemoved(change.organization.id, change.user.id);
+			} catch (cause) {
+				console.error('membership: a listener failed after a member was removed', cause);
+			}
+		},
+		afterAcceptInvitation: changed,
+		afterDeleteOrganization: async ({ organization }: Pick<Change, 'organization'>) =>
+			memberAddresses.forget(organization.id)
+	};
+}
+
+/**
+ * `events` is how the rest of the product hears of a membership change (`MembershipEvents`). Every
+ * caller that builds an instance able to serve `/api/auth` passes it, or a removal goes unheard.
+ */
+export function createAuth(env: Env, request: Request, events?: MembershipEvents) {
 	const origin = new URL(request.url).origin;
 	const baseURL = env.BETTER_AUTH_URL || origin;
 	const trustedOrigins = trustedOriginsFor(env, origin, baseURL);
@@ -64,6 +150,14 @@ export function createAuth(env: Env, request: Request) {
 
 	const sendVerificationOTP = createOtpEmailDelivery(env);
 	const memberAddresses = createMemberAddresses(env.AUTH_KV, createMembershipReader(env.DB));
+	// The hooks are options of the instance whose session store they need, so the store is reached
+	// through this holder, filled once the instance exists. A hook only runs inside a request the
+	// instance is serving.
+	const late: { sessions?: () => Promise<SessionStore> } = {};
+	const sessions = activeOrganisations(async () => {
+		if (!late.sessions) throw new Error('The auth instance is not built yet.');
+		return late.sessions();
+	});
 
 	const plugins = [
 		// Tenancy and access. `creatorRole` matters: it defaults to `owner`, a role this product does
@@ -77,20 +171,7 @@ export function createAuth(env: Env, request: Request) {
 			// Without this the plugin writes the invitation row and sends nothing, producing
 			// invitations no one ever receives.
 			sendInvitationEmail: createInvitationEmailDelivery(env, baseURL),
-			// Who belongs to an organisation decides whose authenticated mail may instruct its agents.
-			// That record lives in KV so inbound mail never reads the database; every change here
-			// rewrites it (agents stage 4).
-			organizationHooks: {
-				// Agent mail asks, per address, whether a sender is a member (agents stage 5). A change
-				// forgets that person's answer; the next mail reads the truth.
-				afterAddMember: async ({ organization, user }) =>
-					memberAddresses.changed(organization.id, user.email),
-				afterRemoveMember: async ({ organization, user }) =>
-					memberAddresses.changed(organization.id, user.email),
-				afterAcceptInvitation: async ({ organization, user }) =>
-					memberAddresses.changed(organization.id, user.email),
-				afterDeleteOrganization: async ({ organization }) => memberAddresses.forget(organization.id)
-			}
+			organizationHooks: membershipHooks(memberAddresses, events, sessions)
 		}),
 		emailOTP({
 			expiresIn: 300,
@@ -123,7 +204,7 @@ export function createAuth(env: Env, request: Request) {
 		sveltekitCookies(getRequestEvent)
 	];
 
-	return betterAuth({
+	const auth = betterAuth({
 		appName: product.name,
 		baseURL,
 		secret: localSecret(env),
@@ -138,6 +219,8 @@ export function createAuth(env: Env, request: Request) {
 		socialProviders: google,
 		plugins
 	});
+	late.sessions = async () => (await auth.$context).internalAdapter;
+	return auth;
 }
 
 export type Auth = ReturnType<typeof createAuth>;

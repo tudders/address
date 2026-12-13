@@ -74,10 +74,17 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 				try {
 					const { apiKey } = toOpenRouterCredentials(context.credentials);
 					const client = new OpenRouterClient(apiKey, context.signal, route);
-					const dto = await client.chatComplete(
-						{ model, messages, max_tokens: maxTokens, usage: { include: true } },
-						extras
-					);
+					const request = {
+						model,
+						messages,
+						max_tokens: maxTokens,
+						usage: { include: true }
+					};
+					// Streamed only when the executor offered `onPartial`: this operation declares
+					// `streams: 'text'`, and the caller asked for the text as it arrives.
+					const dto = context.onPartial
+						? await client.chatStream(request, extras, context.onPartial)
+						: await client.chatComplete(request, extras);
 					return { ok: true, value: toConversationResult(dto) };
 				} catch (error) {
 					return { ok: false, error: toIntegrationFailure(error) };

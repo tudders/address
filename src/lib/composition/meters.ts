@@ -7,6 +7,10 @@
 // alarm writes after a turn (the rollup's report, its own cleanup, and the alarms), which no turn's
 // point can see (`thinking/adapters/cloudflare/ledger-reports.ts`, agents stage 9).
 //
+// A fourth, `live` (agents stage 8): one point per live-socket upgrade, opened or refused, written
+// by the upgrade route. It carries the close code that ended the client's previous socket and how
+// long it was without one, which is how a deploy that drops sockets shows up (stage 10's trigger).
+//
 // Telemetry is fire-and-forget. Nothing is written to D1 or SQLite for it, and a meter that cannot
 // write never fails the turn it measures. Without the binding (`bun run dev`, unit tests) the writer
 // does nothing. Outside production every point is also printed as one `meter` log line, which is
@@ -39,6 +43,11 @@ export interface PlatformUsage {
 	/** Queue messages, each priced at `queueOperationsPerMessage` operations. */
 	readonly queueMessages: number;
 	readonly d1RowsWritten?: number;
+	/**
+	 * `AgentHome.stream` calls a watched turn made (agents stage 8): each is one more Durable Object
+	 * request, at most 16 a turn. Counted here, not by the caller, so it cannot be left out.
+	 */
+	readonly liveCalls?: number;
 }
 
 /** Estimated platform-paid cost in micro-USD. Fractional: a turn costs a few micro-dollars. */
@@ -46,7 +55,7 @@ export function estimatePlatformCost(usage: PlatformUsage): number {
 	const p = platformPrices;
 	return (
 		usage.sqliteRowsWritten * p.sqliteRowWritten +
-		usage.durableObjectRequests * p.durableObjectRequest +
+		(usage.durableObjectRequests + (usage.liveCalls ?? 0)) * p.durableObjectRequest +
 		usage.queueMessages * p.queueOperationsPerMessage * p.queueOperation +
 		(usage.d1RowsWritten ?? 0) * p.d1RowWritten
 	);
@@ -83,6 +92,18 @@ export interface InteractionPoint {
 	/** From `estimatePlatformCost`. */
 	readonly platformPaidMicroUsd: number;
 	readonly latencyMs: number;
+	/**
+	 * `stream` calls this turn made to relay the reply to its watchers (agents stage 8): 0 when
+	 * nobody watched. Counted as home requests in `platformPaidMicroUsd`. Beside `channel`, so live
+	 * cost splits by chat, email, and webhook.
+	 */
+	readonly liveCalls: number;
+	/**
+	 * From when the home stored the turn's root (`TurnContext.message.receivedAt`, so the alarm and
+	 * the Queue wait are in it) to the consumer's first `stream` call; null when there was none.
+	 * Both are Cloudflare wall-clock times.
+	 */
+	readonly firstTokenMs: number | null;
 }
 
 export type SecurityGate =
@@ -130,13 +151,40 @@ export interface SecurityPoint {
 	readonly suspectScreenings: number;
 }
 
+/** How a live-socket upgrade ended (agents stage 8). */
+export type LiveOutcome =
+	| 'opened'
+	| 'refused_session'
+	| 'refused_member'
+	| 'refused_agent'
+	| 'refused_cursor'
+	| 'refused_too_many';
+
+/**
+ * One per upgrade of `GET /api/agents/<id>/live`, written by the route. No viewer id, no cursor,
+ * no text: the agent, an enum, and three numbers.
+ */
+export interface LivePoint {
+	readonly agentId: string;
+	readonly outcome: LiveOutcome;
+	/** The close code that ended the client's previous socket, as it reports it; null on a first open. */
+	readonly resumeCode: number | null;
+	/** How long the client was without a socket, as it reports it (capped at one day). */
+	readonly gapMs: number | null;
+	/** `message` frames sent inline after `ready`. */
+	readonly catchUp: number;
+}
+
 export type MeterPoint =
 	| ({ readonly stream: 'interaction' } & InteractionPoint)
-	| ({ readonly stream: 'security' } & SecurityPoint);
+	| ({ readonly stream: 'security' } & SecurityPoint)
+	| ({ readonly stream: 'live' } & LivePoint);
 
 export interface Meters {
 	interaction(point: InteractionPoint): void;
 	security(point: SecurityPoint): void;
+	/** One per live-socket upgrade (agents stage 8). */
+	live(point: LivePoint): void;
 }
 
 /**
@@ -173,6 +221,15 @@ export interface MeterEnv {
 
 const knownTools: readonly string[] = ['create_forum', 'post'] satisfies readonly MeterTool[];
 
+const liveOutcomes: readonly string[] = [
+	'opened',
+	'refused_session',
+	'refused_member',
+	'refused_agent',
+	'refused_cursor',
+	'refused_too_many'
+] satisfies readonly LiveOutcome[];
+
 /** A tool name from anywhere but the catalogue becomes `unknown`: blobs never carry model text. */
 function toolBlob(tool: string | null): string {
 	if (tool === null) return '';
@@ -207,8 +264,20 @@ export function dataPointOf(point: MeterPoint): AnalyticsEngineDataPoint {
 				point.queueAttempt,
 				point.ownerPaidMicroUsd,
 				point.platformPaidMicroUsd,
-				point.latencyMs
+				point.latencyMs,
+				// Stage 8, appended so stage 6's columns keep their numbers. Analytics Engine has no
+				// null: `firstTokenMs` is 0 exactly when `liveCalls` is 0.
+				point.liveCalls,
+				point.firstTokenMs ?? 0
 			]
+		};
+	}
+	if (point.stream === 'live') {
+		return {
+			indexes: [point.agentId],
+			blobs: ['live', liveOutcomes.includes(point.outcome) ? point.outcome : 'unknown'],
+			// 0 stands for "none reported": no close code is 0, and a first open has no gap.
+			doubles: [point.resumeCode ?? 0, point.gapMs ?? 0, point.catchUp]
 		};
 	}
 	return {
@@ -241,6 +310,7 @@ export function metersFor(env: MeterEnv): Meters {
 	};
 	return {
 		interaction: (point) => write({ stream: 'interaction', ...point }),
-		security: (point) => write({ stream: 'security', ...point })
+		security: (point) => write({ stream: 'security', ...point }),
+		live: (point) => write({ stream: 'live', ...point })
 	};
 }

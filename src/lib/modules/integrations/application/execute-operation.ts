@@ -19,6 +19,12 @@ export type ExecuteOperationInput = {
 	idempotencyKey?: string;
 	traceId?: string;
 	signal?: AbortSignal;
+	/**
+	 * Provisional deltas of the operation's `streams` field, as they arrive (agents stage 8). Called
+	 * only for an operation that declares one. Discard what it was given unless the result is ok:
+	 * only the validated whole output is a result.
+	 */
+	onPartial?: (delta: string) => void;
 };
 
 function fail(
@@ -41,6 +47,10 @@ function fail(
  *
  * Both consumption modes go through here: typed capability adapters call it with a fixed
  * `operationId`, and dynamic callers pass an `operationId` chosen at runtime.
+ *
+ * A streaming operation (one that declares `streams`) changes none of this. The caller's
+ * `onPartial` sees provisional text while the handler runs; the whole output is still validated,
+ * and must equal the text that was streamed.
  */
 export async function executeOperation(
 	deps: IntegrationDependencies,
@@ -113,6 +123,24 @@ async function runOperation(
 		return fail('authentication', 'Could not resolve credentials for this connection.');
 	}
 
+	// Partials are for an operation that declared a streaming field, and a caller that asked. The
+	// executor keeps its own copy of what it passed on, to hold the whole output to it afterwards.
+	const listener = operation.streams ? request.onPartial : undefined;
+	let streamed: string | null = null;
+	let answered = false;
+	const onPartial = listener
+		? (delta: string) => {
+				// Nothing is provisional once the handler has answered: a late delta is dropped.
+				if (answered || typeof delta !== 'string') return;
+				streamed = (streamed ?? '') + delta;
+				try {
+					listener(delta);
+				} catch {
+					// A listener's fault is not the provider's, and must not fail a call already paid for.
+				}
+			}
+		: undefined;
+
 	let result: IntegrationResult<unknown>;
 	try {
 		result = await handler(
@@ -120,11 +148,13 @@ async function runOperation(
 				organizationId: request.organizationId,
 				connectionId: request.connectionId,
 				credentials,
-				signal: request.signal
+				signal: request.signal,
+				...(onPartial ? { onPartial } : {})
 			},
 			inputCheck.value
 		);
 	} catch (error) {
+		answered = true;
 		// Providers are expected to map their own failures, but the runtime cannot depend on every
 		// provider getting that right.
 		return fail(
@@ -132,6 +162,7 @@ async function runOperation(
 			error instanceof Error ? error.message : 'Provider threw a non-Error value.'
 		);
 	}
+	answered = true;
 	if (!result.ok) return result;
 
 	const outputCheck = createValidator(operation.output).parse(result.value);
@@ -140,6 +171,13 @@ async function runOperation(
 			'provider-error',
 			`Provider returned output that failed its schema: ${outputCheck.message}`
 		);
+	}
+
+	// What the caller was shown must be what the provider finally answered. A whole output that
+	// disagrees with its own stream is a failure, never a result with a different preview.
+	if (operation.streams && streamed !== null) {
+		const whole = (outputCheck.value as Record<string, unknown>)[operation.streams];
+		if (whole !== streamed) return fail('provider-error', 'The stream did not match the result.');
 	}
 
 	return { ok: true, value: outputCheck.value };

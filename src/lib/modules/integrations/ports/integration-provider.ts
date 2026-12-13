@@ -7,6 +7,12 @@ export type IntegrationExecutionContext = {
 	connectionId: string;
 	credentials: Readonly<Record<string, string>>;
 	signal?: AbortSignal;
+	/**
+	 * Present only for an operation that declares `streams`, when the caller asked. The handler
+	 * calls it with each piece of that field as it arrives, then returns the whole output as usual.
+	 * What it passes here is provisional: the executor fails the call if the whole differs.
+	 */
+	onPartial?: (delta: string) => void;
 };
 
 export type IntegrationOperationHandler = (

@@ -421,6 +421,13 @@ describe('a conversation', () => {
 	});
 });
 
+/** A feed page from a cursor the test expects the home to accept. */
+function feed(after: string | null, limit: number) {
+	const page = store.messages(after, limit);
+	if (page === 'invalid_cursor') throw new Error('expected the cursor to be accepted');
+	return page;
+}
+
 describe('the change feed', () => {
 	it('returns what changed after a cursor, oldest first, including a status change', async () => {
 		const sent = await store.post({
@@ -432,7 +439,7 @@ describe('the change feed', () => {
 		expect(store.messages(null, 10)).toEqual({ items: [sent.message], next: null });
 
 		await store.settle(sent.message.id, { kind: 'answered', body: 'received' }, at(2));
-		const caughtUp = store.messages(sent.message.cursor, 10);
+		const caughtUp = feed(sent.message.cursor, 10);
 
 		// The owner's message comes back with its new status and a new cursor, then the reply.
 		expect(caughtUp.items.map((message) => [message.author, message.status])).toEqual([
@@ -440,7 +447,7 @@ describe('the change feed', () => {
 			['agent:agent-1', 'delivered']
 		]);
 		expect(caughtUp.items[0].cursor).not.toBe(sent.message.cursor);
-		expect(store.messages(caughtUp.items[1].cursor, 10)).toEqual({ items: [], next: null });
+		expect(feed(caughtUp.items[1].cursor, 10)).toEqual({ items: [], next: null });
 	});
 
 	it('pages with no gaps or repeats', async () => {
@@ -456,7 +463,7 @@ describe('the change feed', () => {
 		let cursor: string | null = null;
 		let pages = 0;
 		do {
-			const page = store.messages(cursor, 2);
+			const page = feed(cursor, 2);
 			bodies.push(...page.items.map((message) => message.body));
 			cursor = page.next;
 			pages++;
@@ -466,9 +473,9 @@ describe('the change feed', () => {
 		expect(pages).toBe(3);
 	});
 
-	it('treats a tampered cursor as the start', async () => {
+	it('refuses a tampered cursor instead of replaying from the start', async () => {
 		await store.post({ draft: { body: 'hi', clientId: 'c' }, author: 'user:a', at: at(1) });
-		expect(store.messages('garbage', 10).items).toHaveLength(1);
+		expect(store.messages('garbage', 10)).toBe('invalid_cursor');
 	});
 });
 

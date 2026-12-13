@@ -42,7 +42,7 @@ const thought = await thinkingFor(env).think({
 	],
 	causeId: message.id, // recorded with the cost: "what asked for this?"
 	screen: 'content', // default; 'all' screens instructions too
-	onText: (delta) => {} // optional streaming; OpenRouter answers arrive in one piece today
+	onText: (delta, attempt) => {} // optional: the answer as it is written; provisional (see below)
 });
 
 thought.screening; // [{ index: 2, trust: 'content', source, screening: { verdict, score?, model } }]
@@ -197,6 +197,12 @@ A routed model that disappears from the catalogue is skipped, and its route fall
 - **Changing an agent's models or budget takes an organisation admin** (`organization: update`);
   any member can read settings and usage.
 - **Rehearsal never runs in production.** `rehearseWithoutKey` is `APP_ENV !== 'production'`.
+- **Streamed text is provisional.** `onText(delta, attempt)` hears the answer as it is written, over
+  OpenRouter's server-sent events through the integrations executor. A fallback to the next model
+  is a new `attempt`, and whatever an earlier attempt said must be discarded. Only `thought.text` is
+  the answer: the whole output, validated, and equal to what was streamed. Without `onText` nothing
+  is streamed. The fake model paces its words to a listener when `rehearsalPaceMs` is set
+  (`REHEARSAL_STREAM_MS`, read in composition, outside production only).
 
 ## Layout
 

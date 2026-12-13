@@ -48,6 +48,13 @@ root — routes name a use case and never construct an adapter:
 | `listAvailableOperations` | Operations the tenant's **active** connections can run, with schemas    |
 | `execute`                 | One authorized operation call by `connectionId` and `operationId`       |
 
+**Streaming operations.** An operation may declare `streams`, the one string field of its output it
+can deliver in pieces. A caller that passes `onPartial` to the executor then hears that field as it
+arrives; an operation that declares none never gets a listener, whoever asks. Streamed text is
+provisional: the handler still returns the whole output, the executor validates it against the
+schema as always, and a whole that differs from what was streamed fails as `provider-error` ("The
+stream did not match the result."). On any failure the caller discards what it heard.
+
 ## OAuth authorization-code (HubSpot, Xero, Google)
 
 The redirect flow, end to end:

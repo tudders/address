@@ -7,15 +7,18 @@
 
 <svelte:head><title>{data.agent.name} · Agents</title></svelte:head>
 
-<AgentHomeView
-	agent={data.agent}
-	profile={data.profile}
-	messages={data.messages}
-	inbox={data.inbox}
-	hooks={data.hooks}
-	emailDomain={data.emailDomain}
-	addresses={data.addresses}
-	trail={data.trail}
-	approvals={data.approvals}
-	canManage={data.canManage}
-/>
+<!-- Keyed by agent: each agent has its own sections and its own live socket. -->
+{#key data.agent.agentId}
+	<AgentHomeView
+		agent={data.agent}
+		profile={data.profile}
+		messages={data.messages}
+		inbox={data.inbox}
+		hooks={data.hooks}
+		emailDomain={data.emailDomain}
+		addresses={data.addresses}
+		trail={data.trail}
+		approvals={data.approvals}
+		canManage={data.canManage}
+	/>
+{/key}

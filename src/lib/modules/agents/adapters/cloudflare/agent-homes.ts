@@ -6,11 +6,14 @@ import {
 	ApprovalConflictError,
 	ApprovalNotFoundError,
 	ClientIdConflictError,
-	HookNotFoundError
+	HookNotFoundError,
+	InvalidCursorError
 } from '../../domain/errors';
+import { liveViewerHeader, type LiveViewer } from '../../domain/live';
 import type { AgentHomes, HomeKey } from '../../ports/agent-homes';
 import type { TurnHomes } from '../../ports/turn-homes';
 import type { HomeRefusal } from './agent-home.do';
+import { liveCatchUpHeader, liveRefusal } from './live-sockets';
 
 // Every agent's home is the Durable Object named by its agent id. There is no provisioning: birth is
 // the first write, and a name that was never born stores nothing.
@@ -39,6 +42,27 @@ function stubOf(namespace: Env['AGENT_HOME'], agentId: string) {
 
 const isRefusal = (answer: unknown): answer is HomeRefusal =>
 	answer === 'not_found' || answer === 'unowned';
+
+/** The home answers a bad chat cursor with a value; here it becomes the domain's error. */
+function cursorChecked<T>(answer: T | 'invalid_cursor'): T {
+	if (answer === 'invalid_cursor') throw new InvalidCursorError();
+	return answer;
+}
+
+/** The headers of a client's upgrade that the home's own upgrade needs. */
+const upgradeHeaders = ['upgrade', 'connection', 'sec-websocket-key', 'sec-websocket-version'];
+
+/** The upgrade as the home receives it: the client's handshake, and the viewer the route checked. */
+function liveRequest(request: Request, viewer: LiveViewer): Request {
+	const headers = new Headers();
+	for (const name of upgradeHeaders) {
+		const value = request.headers.get(name);
+		if (value !== null) headers.set(name, value);
+	}
+	if (!headers.has('upgrade')) headers.set('upgrade', 'websocket');
+	headers.set(liveViewerHeader, JSON.stringify(viewer));
+	return new Request('https://agent-home/live', { headers });
+}
 
 export function createAgentHomes(
 	namespace: Env['AGENT_HOME'],
@@ -83,8 +107,33 @@ export function createAgentHomes(
 			if (posted === 'conflict') throw new ClientIdConflictError();
 			return posted;
 		},
-		messages: (key, after, limit) =>
-			owned(key, async (stub) => await stub.messages(key.organizationId, after, limit)),
+		messages: async (key, after, limit) =>
+			cursorChecked(
+				await owned(key, async (stub) => await stub.messages(key.organizationId, after, limit))
+			),
+		latest: async (key, before, limit) =>
+			cursorChecked(
+				await owned(key, async (stub) => await stub.latest(key.organizationId, before, limit))
+			),
+		opening: (key) => owned(key, async (stub) => await stub.opening(key.organizationId)),
+		async live(key, viewer, request) {
+			const stub = home(key.agentId);
+			const upgrade = () =>
+				stub.fetch(liveRequest(request, { ...viewer, organizationId: key.organizationId }));
+			let response = await upgrade();
+			// A home born before stage 4 is adopted once, as `owned` does, and asked again.
+			if (response.status === 409 && (await adopt(key.agentId, stub))) response = await upgrade();
+			if (response.status === 409) return liveRefusal(404, 'not_found');
+			// A response from a stub has immutable headers, and SvelteKit adds its own to whatever an
+			// endpoint returns. So both answers are made again here, mutable.
+			if (response.status !== 101) return new Response(response.body, response);
+			return new Response(null, {
+				status: 101,
+				webSocket: response.webSocket,
+				headers: { [liveCatchUpHeader]: response.headers.get(liveCatchUpHeader) ?? '0' }
+			});
+		},
+		dropViewer: async (agentId, viewer) => await home(agentId).dropViewer(viewer),
 		async arrive(agentId, arrival) {
 			const arrived = await home(agentId).arrive(arrival);
 			if (arrived === 'not_found') throw new AgentNotFoundError();
@@ -155,6 +204,7 @@ export function createTurnHomes(namespace: Env['AGENT_HOME']): TurnHomes {
 			await home(agentId).propose(messageId, proposals, tainted),
 		complete: async (agentId, actionId, outcome, say) =>
 			await home(agentId).complete(actionId, outcome, say),
-		settle: async (agentId, messageId, outcome) => await home(agentId).settle(messageId, outcome)
+		settle: async (agentId, messageId, outcome) => await home(agentId).settle(messageId, outcome),
+		stream: async (agentId, chunk) => await home(agentId).stream(chunk)
 	};
 }

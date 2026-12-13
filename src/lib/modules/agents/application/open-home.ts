@@ -2,10 +2,18 @@ import type { Page } from '$lib/shared/keyset-cursor';
 import { pageLimit, type AgentProfile } from '../domain/agent';
 import type { ApprovalStatus, ApprovalView } from '../domain/approval';
 import { parseInboxQuery, type InboxEntry } from '../domain/item';
+import { liveRules, type LiveViewer } from '../domain/live';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 import type { IssuedAddress } from '../domain/mail-address';
-import type { HomeKey, ItemView, LegacyHook, ListedHook } from '../ports/agent-homes';
+import type {
+	AgentOpening,
+	HomeKey,
+	ItemView,
+	LatestMessages,
+	LegacyHook,
+	ListedHook
+} from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
 
 /** An inbox read as a client asks for it: every filter optional, `before` a previous `next`. */
@@ -26,9 +34,26 @@ export interface OpenedHome {
 	 * the agent was never born or belongs to someone else.
 	 */
 	profile(): Promise<AgentProfile>;
+	/**
+	 * Every first read of the agent page in one call to the home (agents stage 8): the profile, the
+	 * latest messages, and the first page of each section. The same for every member, and never a
+	 * secret.
+	 */
+	opening(): Promise<AgentOpening>;
 	trail(cursor?: string | null, limit?: number): Promise<Page<Receipt>>;
 	/** The conversation's change feed after `after`, oldest change first (see `AgentHomes`). */
 	messages(after?: string | null, limit?: number): Promise<Page<Message>>;
+	/**
+	 * The newest messages by arrival, 50 at a time and 100 at most, with the feed's `head`. `before`
+	 * is a previous page's `older`. Throws `InvalidCursorError` for a cursor this conversation never
+	 * gave out, as `messages` does for `after`.
+	 */
+	latest(before?: string | null, limit?: number): Promise<LatestMessages>;
+	/**
+	 * Hands a WebSocket upgrade to the home, for a viewer whose session and member row the caller
+	 * has already checked. Answers the `101`, or the home's refusal as JSON (see `AgentHomes.live`).
+	 */
+	live(viewer: Omit<LiveViewer, 'organizationId'>, request: Request): Promise<Response>;
 	/**
 	 * Every channel, newest first, filtered and searched. Throws `InvalidInboxQueryError` for a query
 	 * that can't be answered as written.
@@ -50,6 +75,14 @@ export interface OpenedHome {
 	): Promise<Page<ApprovalView>>;
 }
 
+/** A history page's size: 50 unless asked, 100 at most (`liveRules`). */
+export function historyLimit(requested: number | null | undefined): number {
+	if (!requested || !Number.isSafeInteger(requested) || requested < 1) {
+		return liveRules.historyDefault;
+	}
+	return Math.min(requested, liveRules.historyMax);
+}
+
 /** The owner-scoped key for a request: the agent, and the caller's organisation. Nothing else. */
 export function keyOf(input: { agentId: string; organizationId: string }): HomeKey {
 	return { agentId: input.agentId, organizationId: input.organizationId };
@@ -69,8 +102,11 @@ export function openHome(
 	return {
 		agentId: key.agentId,
 		profile: () => deps.homes.profile(key),
+		opening: () => deps.homes.opening(key),
 		trail: (cursor = null, limit) => deps.homes.trail(key, cursor, pageLimit(limit)),
 		messages: (after = null, limit) => deps.homes.messages(key, after, pageLimit(limit)),
+		latest: (before = null, limit) => deps.homes.latest(key, before, historyLimit(limit)),
+		live: (viewer, request) => deps.homes.live(key, viewer, request),
 		async inbox(request = {}) {
 			const query = parseInboxQuery({ ...request, limit: pageLimit(request.limit) });
 			return deps.homes.inbox(key, query);

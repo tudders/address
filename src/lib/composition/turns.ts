@@ -10,7 +10,9 @@
 //   1. Ask the home for the turn's context. A settled message ends here. A message that already has
 //      an action skips the model and resumes at dispatch.
 //   2. Think, on the agent's key and within its budget, outside any Durable Object. A refusal
-//      settles the message `refused`.
+//      settles the message `refused`. When someone is watching the agent's page (stage 8), the
+//      reply's words are relayed to the home as the model writes them (`live-relay.ts`): a
+//      preview, never stored, parsed, or acted on. Only the whole answer goes on to step 3.
 //   3. Parse the answer. A plain reply settles the message. Proposals go to `home.propose`, which
 //      gates them (rule 5b) and records the action before anything happens.
 //   4. For a `ready` action: re-check the initiator (a member by role, a mail sender by verified
@@ -54,6 +56,7 @@ import { labelFrom } from '$lib/modules/places/client';
 import { createPlaces, type Result } from '$lib/modules/places/server';
 import type { PromptPart } from '$lib/modules/thinking/client';
 import type { AgentRef, ThinkInput, Thought } from '$lib/modules/thinking/server';
+import { createLiveRelay } from './live-relay';
 import {
 	estimatePlatformCost,
 	metersFor,
@@ -140,6 +143,10 @@ class Tally {
 	tool: ActionTool | null = null;
 	/** Which channel started the turn: chat until the home says otherwise. */
 	channel: MeterChannel = 'chat';
+	/** `stream` calls made to relay the reply to its watchers (stage 8). */
+	liveCalls = 0;
+	/** From when the home stored the root to the first `stream` call; null when there was none. */
+	firstTokenMs: number | null = null;
 
 	constructor(
 		homeRows: number,
@@ -159,6 +166,15 @@ class Tally {
 	action(action: Pick<Action, 'tool' | 'tainted'>): void {
 		this.tool = action.tool === 'create_forum' || action.tool === 'post' ? action.tool : null;
 		this.tainted = action.tainted;
+	}
+
+	/** What the relay did, once it has closed. `receivedAt` is the root's, from the home. */
+	live(relayed: { calls: number; firstAt: number | null }, receivedAt: Date): void {
+		this.liveCalls += relayed.calls;
+		if (relayed.firstAt === null || this.firstTokenMs !== null) return;
+		const received = new Date(receivedAt).getTime();
+		// A root with no readable time has no first-token time: never a made-up one.
+		if (Number.isFinite(received)) this.firstTokenMs = Math.max(0, relayed.firstAt - received);
 	}
 
 	thought(thought: Thought): void {
@@ -198,9 +214,12 @@ class Tally {
 			platformPaidMicroUsd: estimatePlatformCost({
 				sqliteRowsWritten: this.homeRows + this.ledgerRows,
 				durableObjectRequests: this.homeCalls + this.ledgerCalls + this.placeCalls,
-				queueMessages: 1
+				queueMessages: 1,
+				liveCalls: this.liveCalls
 			}),
-			latencyMs: Math.max(0, at.getTime() - this.started)
+			latencyMs: Math.max(0, at.getTime() - this.started),
+			liveCalls: this.liveCalls,
+			firstTokenMs: this.firstTokenMs
 		};
 	}
 }
@@ -326,13 +345,33 @@ async function runTurn(
 			})
 		);
 
-	const thought = await ports.think({
-		organizationId: context.agent.organizationId,
-		agent: agentRefOf(context.agent),
-		task: 'plan',
-		messages: context.parts.map(promptPartOf),
-		causeId: messageId
-	});
+	// Someone has the agent's page open: relay the reply's words to the home as they are written
+	// (stage 8). Nobody watching means no relay and no `onText`, so the model is not even asked to
+	// stream, and the turn costs what it did in stage 7.
+	const relay = context.live
+		? createLiveRelay({
+				homes,
+				agentId,
+				causeId: messageId,
+				answering: context.answering ?? null,
+				now: () => ports.now().getTime()
+			})
+		: null;
+	let thought: Thought;
+	try {
+		thought = await ports.think({
+			organizationId: context.agent.organizationId,
+			agent: agentRefOf(context.agent),
+			task: 'plan',
+			messages: context.parts.map(promptPartOf),
+			causeId: messageId,
+			...(relay ? { onText: (delta: string, attempt: number) => relay.onText(delta, attempt) } : {})
+		});
+	} finally {
+		// Before anything settles, and also when the thought threw: the last `stream` call has
+		// returned, so no token can reach a socket after the reply does, and the meter counts it.
+		if (relay) tally.live(await relay.close(), context.message.receivedAt);
+	}
 	tally.thought(thought);
 
 	if (!thought.ok) {

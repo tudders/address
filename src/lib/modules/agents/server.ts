@@ -7,6 +7,7 @@ import { createAgentDirectory } from './adapters/d1/agent-directory';
 import { createAttachmentStore } from './adapters/r2/attachment-store';
 import { amendAgent, type AmendAgentInput, type AmendAgentResult } from './application/amend-agent';
 import { birthAgent, type BirthAgentInput, type BirthAgentResult } from './application/birth-agent';
+import { closeViewer, type ViewerClosed } from './application/close-viewer';
 import {
 	decideApproval,
 	type DecideApprovalInput,
@@ -71,6 +72,7 @@ export {
 	InvalidAmendmentError,
 	InvalidArrivalError,
 	InvalidBirthError,
+	InvalidCursorError,
 	InvalidHookRequestError,
 	InvalidInboxQueryError,
 	InvalidMessageError,
@@ -80,6 +82,7 @@ export {
 } from './domain/errors';
 export type { AmendAgentInput, AmendAgentResult } from './application/amend-agent';
 export type { BirthAgentInput, BirthAgentResult } from './application/birth-agent';
+export type { ViewerClosed } from './application/close-viewer';
 export type { DecideApprovalInput, DecideApprovalResult } from './application/decide-approval';
 export type {
 	IssueAddressInput,
@@ -111,9 +114,31 @@ export {
 	type ReceiveHookResult
 } from './application/receive-hook';
 export type { SendMessageInput, SendMessageResult } from './application/send-message';
-export type { Arrived, ItemView, LegacyHook, ListedHook } from './ports/agent-homes';
+export type {
+	AgentOpening,
+	Arrived,
+	ItemView,
+	LatestMessages,
+	LegacyHook,
+	ListedHook
+} from './ports/agent-homes';
 export type { OwnerContacts } from './ports/arrivals';
 export type { TranscriptSegment } from './ports/voice';
+
+// Live chat (agents stage 8). The upgrade route and the membership hook live in composition
+// (`live.ts`): they join this module to `auth`'s member row and membership events.
+export {
+	closingFrame,
+	leaseUntil,
+	liveCloseCodes,
+	liveClosings,
+	liveRules,
+	type LiveCloseReason,
+	type LiveFrame,
+	type LiveViewer
+} from './domain/live';
+// What the consumer's relay uses to stream only a reply's words (`composition/live-relay.ts`).
+export { sayStream } from './domain/say-stream';
 
 // The turns pipeline (agents stage 6). The consumer in composition (`turns.ts`, `/hooks/turns`)
 // reads the Queue message, asks the home through `createTurnHomes`, and never reaches deeper.
@@ -252,6 +277,13 @@ export function createAgents(
 			isAgentId(input.agentId)
 				? decideApproval(deps, input)
 				: { ok: false, error: new AgentNotFoundError() },
+		/**
+		 * Closes a viewer's live sockets on every agent of an organisation they were removed from
+		 * (stage 8): one directory read and up to five home calls. Whether they were removed is the
+		 * caller's to know; this is never reached from a person's own request.
+		 */
+		closeViewer: (organizationId: string, viewer: `user:${string}`): Promise<ViewerClosed> =>
+			closeViewer(deps, { organizationId, viewer }),
 		/** One page of the organisation's agents, newest first. */
 		list: (
 			organizationId: string,

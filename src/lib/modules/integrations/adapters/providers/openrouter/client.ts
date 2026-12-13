@@ -19,6 +19,8 @@ export type OpenRouterChatRequest = {
 	 * the cost it charged, in credits (USD), on the response.
 	 */
 	usage?: { include: boolean };
+	/** Server-sent events instead of one JSON body. Set by `chatStream` only. */
+	stream?: boolean;
 };
 
 export type OpenRouterUsage = {
@@ -34,6 +36,21 @@ export type OpenRouterChatResponse = {
 	model: string;
 	choices: readonly { message: { content: string | null } }[];
 	usage?: OpenRouterUsage;
+};
+
+/**
+ * One `data:` event of a streamed completion. Content arrives in `choices[0].delta.content`; the
+ * last chunk before `[DONE]` carries `usage` (with usage accounting on) and usually no choices. A
+ * failure after the stream began arrives as `error`, on a response that was already `200`.
+ */
+export type OpenRouterStreamChunk = {
+	model?: string;
+	choices?: readonly {
+		delta?: { content?: string | null };
+		finish_reason?: string | null;
+	}[];
+	usage?: OpenRouterUsage;
+	error?: { code?: number | string; message?: string };
 };
 
 export class OpenRouterHttpError extends Error {
@@ -135,10 +152,7 @@ export class OpenRouterClient {
 		return headers;
 	}
 
-	async chatComplete(
-		request: OpenRouterChatRequest,
-		extras: GatewayExtras = {}
-	): Promise<OpenRouterChatResponse> {
+	private async post(request: OpenRouterChatRequest, extras: GatewayExtras): Promise<Response> {
 		const response = await fetch(`${this.route.base}/chat/completions`, {
 			method: 'POST',
 			headers: this.headers(extras),
@@ -151,7 +165,108 @@ export class OpenRouterClient {
 			const code = this.route.via === 'gateway' ? gatewayCodeIn(detail) : null;
 			throw new OpenRouterHttpError(response.status, detail, code);
 		}
-
-		return (await response.json()) as OpenRouterChatResponse;
+		return response;
 	}
+
+	async chatComplete(
+		request: OpenRouterChatRequest,
+		extras: GatewayExtras = {}
+	): Promise<OpenRouterChatResponse> {
+		return (await (await this.post(request, extras)).json()) as OpenRouterChatResponse;
+	}
+
+	/**
+	 * The same call, streamed (agents stage 8): `onDelta` gets each piece of the answer's text as it
+	 * arrives, and the promise resolves to the whole response in `chatComplete`'s shape, its text the
+	 * pieces joined. Anything that goes wrong after the first piece throws, exactly as before it: a
+	 * caller must treat what `onDelta` saw as provisional until this resolves.
+	 *
+	 * A path that buffers the stream (AI Gateway with Guardrails on) answers one JSON body instead;
+	 * that is read as it always was, and `onDelta` gets the text in one piece.
+	 */
+	async chatStream(
+		request: OpenRouterChatRequest,
+		extras: GatewayExtras,
+		onDelta: (delta: string) => void
+	): Promise<OpenRouterChatResponse> {
+		const response = await this.post({ ...request, stream: true }, extras);
+		const type = response.headers.get('content-type') ?? '';
+		if (!response.body || !type.includes('text/event-stream')) {
+			const whole = (await response.json()) as OpenRouterChatResponse;
+			const text = whole.choices[0]?.message.content;
+			if (text) onDelta(text);
+			return whole;
+		}
+
+		let text = '';
+		let model = '';
+		let usage: OpenRouterUsage | undefined;
+		let finished = false;
+
+		/** Reads one line of the event stream. True at `[DONE]`. */
+		const readLine = (raw: string): boolean => {
+			const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+			// Blank lines end an event; `:` lines are keep-alive comments (": OPENROUTER PROCESSING").
+			if (!line.startsWith('data:')) return false;
+			const data = line.slice('data:'.length).trim();
+			if (data === '[DONE]') return true;
+
+			let chunk: OpenRouterStreamChunk;
+			try {
+				chunk = JSON.parse(data) as OpenRouterStreamChunk;
+			} catch {
+				// Whatever this event carried is lost, so the text can no longer be trusted as whole.
+				throw new Error('OpenRouter sent a stream event that could not be read.');
+			}
+			const choice = chunk.choices?.[0];
+			if (chunk.error || choice?.finish_reason === 'error') {
+				throw new OpenRouterHttpError(streamErrorStatus(chunk.error?.code), '');
+			}
+			if (!model && typeof chunk.model === 'string') model = chunk.model;
+			if (chunk.usage) usage = chunk.usage;
+			if (choice?.finish_reason) finished = true;
+			const content = choice?.delta?.content;
+			if (typeof content === 'string' && content.length > 0) {
+				text += content;
+				onDelta(content);
+			}
+			return false;
+		};
+
+		const reader = response.body.getReader();
+		const decoder = new TextDecoder();
+		let pending = '';
+		let done = false;
+		try {
+			while (!done) {
+				const { value, done: ended } = await reader.read();
+				pending += ended ? decoder.decode() : decoder.decode(value, { stream: true });
+				const lines = pending.split('\n');
+				// The last piece is a line still arriving, unless the body has ended.
+				pending = ended ? '' : (lines.pop() ?? '');
+				for (const line of lines) {
+					if (readLine(line)) {
+						done = true;
+						break;
+					}
+				}
+				if (ended) break;
+			}
+		} finally {
+			// Releases the connection whether the stream finished, failed, or said `[DONE]` early.
+			await reader.cancel().catch(() => {});
+		}
+
+		// A body that just stops, with no finish reason and no `[DONE]`, was cut off.
+		if (!done && !finished) throw new OpenRouterHttpError(502, '');
+		return { model, choices: [{ message: { content: text } }], usage };
+	}
+}
+
+/**
+ * The HTTP status a mid-stream `error.code` stands for. OpenRouter sends the upstream status as a
+ * number; anything else is read as the provider being unavailable.
+ */
+function streamErrorStatus(code: number | string | undefined): number {
+	return typeof code === 'number' && code >= 400 && code <= 599 ? code : 502;
 }
