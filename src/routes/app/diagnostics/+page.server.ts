@@ -17,7 +17,7 @@ function organisationOf(locals: App.Locals): string {
 	return organizationId;
 }
 
-export const load: PageServerLoad = async ({ locals, platform }) => {
+export const load: PageServerLoad = async ({ locals, parent, platform }) => {
 	if (!locals.user) redirect(303, '/login');
 	if (!platform) {
 		return {
@@ -31,7 +31,10 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 
 	const diagnostics = createDiagnostics(platform.env);
 	const integrations = createIntegrations(platform.env);
-	const organizationId = organisationOf(locals);
+	// A removed member's session has no organisation (agents stage 8). The layout gives it one, so
+	// only that session waits for it; a session that carries its organisation never waits.
+	const organizationId = locals.session?.activeOrganizationId ?? (await parent()).organizationId;
+	if (!organizationId) error(500, 'No active organisation for this session.');
 
 	const [inventory, tables, connections, operations] = await Promise.all([
 		diagnostics.listInventory(locals.user.id),

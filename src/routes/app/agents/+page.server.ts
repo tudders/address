@@ -13,9 +13,13 @@ function organisationOf(locals: App.Locals): string {
 	return organizationId;
 }
 
-export const load: PageServerLoad = async ({ locals, platform }) => {
+export const load: PageServerLoad = async ({ locals, parent, platform }) => {
 	if (!locals.user) redirect(303, '/login');
 	if (!platform) error(503, 'Platform bindings are unavailable.');
+	// A removed member's session has no organisation (agents stage 8). The layout gives it one, so
+	// only that session waits for it; a session that carries its organisation never waits.
+	const organizationId = locals.session?.activeOrganizationId ?? (await parent()).organizationId;
+	if (!organizationId) error(500, 'No active organisation for this session.');
 
 	// Unawaited: the list is a section and streams behind its own skeleton (ADR 0003). It is the
 	// newest page. The full list is paged through `/api/agents`.
@@ -23,7 +27,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 		// Birthing spends the organisation's cap, so only an admin is offered it (agents stage 5).
 		canBirth: await mayChangeAgents(locals, 'create'),
 		agents: createAgents(platform.env)
-			.list(organisationOf(locals))
+			.list(organizationId)
 			.then((page) => page.items)
 	};
 };

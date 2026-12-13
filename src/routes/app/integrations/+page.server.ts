@@ -34,7 +34,7 @@ async function tellAgents(
 	}
 }
 
-export const load: PageServerLoad = async ({ locals, platform, url }) => {
+export const load: PageServerLoad = async ({ locals, parent, platform, url }) => {
 	const user = locals.user;
 	if (!user) redirect(303, '/login');
 
@@ -56,9 +56,13 @@ export const load: PageServerLoad = async ({ locals, platform, url }) => {
 		};
 	}
 
+	// A removed member's session has no organisation (agents stage 8). The layout gives it one, so
+	// only that session waits for it; a session that carries its organisation never waits.
+	const organizationId = locals.session?.activeOrganizationId ?? (await parent()).organizationId;
+	if (!organizationId) error(500, 'No active organisation for this session.');
 	return {
 		providers,
-		connections: await createIntegrations(platform.env).listConnections(organisationOf(locals)),
+		connections: await createIntegrations(platform.env).listConnections(organizationId),
 		storageReady: true,
 		notice,
 		problem

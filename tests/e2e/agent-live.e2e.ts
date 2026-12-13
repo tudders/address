@@ -1210,6 +1210,42 @@ function anaFramesAfterClosing(frames: readonly Frame[]): number {
 	return closing === -1 ? -1 : frames.length - closing - 1;
 }
 
+test('a removed member’s first page after removal renders, whichever page it is', async ({
+	page,
+	browser
+}) => {
+	await signInFresh(page);
+	// Each page is the first one a freshly removed member opens: the first page served gives her an
+	// organisation of her own, so each needs a removal of its own.
+	for (const path of [
+		'/app/agents',
+		'/app/places',
+		'/app/integrations',
+		'/app/diagnostics',
+		'/app/settings/thinking'
+	]) {
+		const { member, email } = await inviteMember(page, browser);
+		await page.goto('/app/settings/organisation');
+		await page
+			.getByRole('row')
+			.filter({ hasText: email })
+			.getByRole('button', { name: 'Remove' })
+			.click();
+		await expect(page.getByRole('row').filter({ hasText: email })).toHaveCount(0);
+		// The removal cleared her organisation; drop the cookie cache rather than wait out its minute.
+		const cached = (await member.context().cookies()).filter((cookie) =>
+			cookie.name.endsWith('session_data')
+		);
+		await member.context().clearCookies({ name: cached[0].name });
+		const session = await (await member.request.get('/api/auth/get-session')).json();
+		expect(session.session.activeOrganizationId ?? null, path).toBeNull();
+
+		const opened = await member.goto(path);
+		expect(opened?.status(), path).toBe(200);
+		await member.context().close();
+	}
+});
+
 test('the socket is the app’s own members’ alone, and only listens', async ({
 	page,
 	browser,

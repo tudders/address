@@ -49,12 +49,12 @@ Proof, as the proof workstream reported it (its numbers are in [`docs/plan.md`](
 
 ## Open, for Sam
 
-1. **Five pages answer 500 once to a session with no organisation:** `agents`, `places`,
-   `integrations`, `diagnostics`, and `settings/thinking`. A removed member can now reach that state,
-   so their first click after removal can show an error; the second request works. The agent page
-   had the same line and was fixed in stage 8 (`src/routes/app/agents/[agent]/+page.server.ts`
-   falls back to the layout's organisation). Recommendation: give the five pages the same one-line
-   fix, with the removed-member journey as the test. Small, and worth doing before recall.
+1. **Done (uncommitted):** the five pages that answered 500 once to a session with no organisation
+   (`agents`, `places`, `integrations`, `diagnostics`, `settings/thinking`) now fall back to the
+   layout's organisation, as the agent page does. Proven by `agent-live.e2e.ts`, "a removed member's
+   first page after removal renders, whichever page it is": 500 before the change, 200 after; the
+   full suite (73) is green. Their form actions still answer 500 to such a session, but only before
+   any page load, since the first load gives the session an organisation.
 2. **The socket in dev.** Accept polling under `bun run dev`, or allow a change to how dev runs
    (`workers/**` or the Vite setup, which needs Sam's OK). Recommendation: accept polling in dev;
    `preview` is where live chat is exercised.
@@ -67,7 +67,7 @@ Proof, as the proof workstream reported it (its numbers are in [`docs/plan.md`](
 
 1. `git log -3` and `git status`: confirm the stage 8 commit is there and the tree is clean.
 2. Read [`../NEXT.md`](../NEXT.md), then [`../recall/handover.md`](../recall/handover.md).
-3. Ask Sam about open item 1 (the five pages), then start recall R1 from
+3. Start recall R1 from
    [`../recall/docs/`](../recall/docs/plan.md). The order after stage 8 is R1, then R2, then stage 10
    (Sam, 2026-12-12). R1 takes home migration 11 and needs the `address-extract` Queue.
 
