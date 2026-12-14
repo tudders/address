@@ -830,6 +830,60 @@ describe('writing extraction back', () => {
 		]);
 	});
 
+	it('ends an enrolment at the drop and keeps when it began, which the drop never says', async () => {
+		const subject = await home('agent-recall-0032');
+		const dropped = 'I dropped COMP2041 today, 20 June 2026.';
+		const a = await subject.arrive(mail('enrol', enrolment, t('2026-05-20T09:00:00Z')));
+		const enrolled = {
+			s: fixtureOwner,
+			p: 'enrolled-in',
+			o: 'course:comp2041',
+			from: '2026-06-03',
+			span: spanOf(enrolment, 'enrolled in COMP2041 Software Construction from 3 June 2026'),
+			conf: 90
+		};
+		subject.consume(await subject.alarm(), only([comp2041], [enrolled]));
+		const b = await subject.arrive(mail('drop', dropped, t('2026-06-20T09:00:00Z')));
+		// The drop knows only its own day, so that is the `from` an extractor gives.
+		const [written] = subject.consume(
+			await subject.alarm(),
+			only(
+				[comp2041],
+				[
+					{
+						...enrolled,
+						from: '2026-06-20',
+						to: '2026-06-20',
+						supersedes: { s: fixtureOwner, p: 'enrolled-in', o: 'course:comp2041' },
+						span: spanOf(dropped, 'dropped COMP2041 today, 20 June 2026')
+					}
+				]
+			)
+		);
+		expect(written.supersessions).toBe(1);
+		const old = subject.store.item(a.id)!.extraction;
+		const now = subject.store.item(b.id)!.extraction;
+		if (old.state !== 'extracted' || now.state !== 'extracted') throw new Error('expected both');
+		expect(now.claims[0]).toMatchObject({
+			supersededBy: null,
+			validFrom: '2026-06-03T00:00:00.000Z',
+			validTo: '2026-06-20T00:00:00.000Z'
+		});
+		expect(old.claims[0]).toMatchObject({
+			supersededBy: now.claims[0].id,
+			validTo: '2026-06-20T00:00:00.000Z'
+		});
+		// So the current claims still answer "was I enrolled on 10 June?" with yes.
+		const owner = nodeOf(subject.store, fixtureOwner);
+		const tenthOfJune = {
+			from: new Date(Date.UTC(2026, 5, 10)),
+			to: new Date(Date.UTC(2026, 5, 11))
+		};
+		expect(
+			subject.store.claims(owner.id, 'enrolled-in', tenthOfJune).items.map((c) => c.id)
+		).toEqual([now.claims[0].id]);
+	});
+
 	it("takes the owner's correction as a claim that supersedes a literal, never an edit in place", async () => {
 		const subject = await home('agent-recall-0005');
 		const penalty = { key: 'penalty:comp2041-a2', label: 'Assignment 2 late penalty' };

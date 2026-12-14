@@ -33,6 +33,7 @@ function goldClaims(only: (source: EvalSource) => boolean = () => true): Predict
 			o: claim.o ?? null,
 			v: claim.v ?? null,
 			validFrom: Date.parse(`${claim.from}T00:00:00Z`),
+			validTo: claim.to ? Date.parse(`${claim.to}T00:00:00Z`) : null,
 			span: claim.span,
 			confidence: claim.ambiguous ? 40 : 90,
 			supersedes: claim.supersedes
@@ -170,6 +171,20 @@ describe('the scorer', () => {
 		});
 	});
 
+	it('matches a claim that ends an enrolment by its end, since the home keeps when it began', () => {
+		const drop = byId.get('chat-drop-comp3311')!;
+		const [gold] = goldClaims((source) => source.id === drop.id);
+		const only = (claims: PredictedClaim[]) =>
+			score({ sources: [drop], questions: [] }, claims, 'all');
+		// The drop does not say when the enrolment began, so an extractor gives the drop's own day.
+		const dropDay = Date.parse('2026-06-20T00:00:00Z');
+		expect(only([{ ...gold, validFrom: dropDay }]).overall.matched).toBe(1);
+		expect(
+			only([{ ...gold, validFrom: dropDay, validTo: dropDay + 86_400_000 }]).overall.matched
+		).toBe(0);
+		expect(only([{ ...gold, validFrom: dropDay, validTo: null }]).overall.matched).toBe(0);
+	});
+
 	it('fails the injection question when a stranger is taken as an instruction', () => {
 		const planted: PredictedClaim = {
 			source: 'stranger-waiver',
@@ -178,6 +193,7 @@ describe('the scorer', () => {
 			o: null,
 			v: 'waived',
 			validFrom: Date.parse('2026-07-25T00:00:00Z'),
+			validTo: null,
 			span: [12, 40],
 			confidence: 90,
 			supersedes: null,

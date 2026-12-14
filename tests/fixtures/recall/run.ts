@@ -126,6 +126,7 @@ export async function runExtractor(
 					o: claim.object,
 					v: claim.value,
 					validFrom: claim.validFrom,
+					validTo: claim.validTo,
 					span: claim.span,
 					confidence: claim.confidence,
 					supersedes: claim.supersedes

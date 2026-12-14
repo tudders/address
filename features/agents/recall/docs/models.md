@@ -303,6 +303,15 @@ for a literal) by its key prefix, sets its `superseded_by` and closes its `valid
 claim's `valid_from` if it was open, and inserts the new claim. Measured: 1 row for the close plus 2
 for the new claim. Recall reads current claims (`superseded_by IS NULL`) unless asked for history.
 
+**A claim that ends a fact keeps its start** (Sam, 2026-12-14). When the new claim is an interval
+(`enrolled-in`) with a `to`, and supersedes the same subject, predicate, and object, the home stores
+it from the old claim's `valid_from` and closes the old one at the new `to`. "I dropped COMP3311
+today" rarely says when the enrolment began, so the extractor gives the drop's own day; stored as
+given, the current claim would read "enrolled from 20 June to 20 June", and "was I enrolled on 10
+June?" would answer no. Point facts are untouched: their `to` always equals their `from`, so an
+extension moves the due date rather than stretching it. No extra rows: the old claim's start comes
+from the read the supersession already makes.
+
 The spike exercises both kinds of change: an assignment's due date moved from 10 to 14 July (the
 lateness is 3 days against the new date, 7 against the old), and an enrolment closed early by a
 withdrawal on 20 June (the course drops out of "enrolled in July").

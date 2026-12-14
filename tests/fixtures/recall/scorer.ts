@@ -13,7 +13,9 @@ import { lagCutoff, type EvalQuestion, type EvalSource, type GoldClaim } from '.
 //        subject, with that alternative's object);
 //     4. the object is the same node key, or, for a literal, the value is the same after trimming
 //        and lower-casing;
-//     5. `from` falls on the same calendar day (UTC);
+//     5. `from` falls on the same calendar day (UTC), or, for a claim that ends the fact it
+//        supersedes (a dropped course: same subject, predicate, and object, with a `to`), `to`
+//        does: the home keeps the ended fact's start, which the item that ends it rarely says;
 //     6. the spans overlap: [start, end) of each share at least one character.
 //   Each gold claim matches at most one predicted claim and each predicted claim at most one gold
 //   claim, taken in the gold's order, first fit.
@@ -50,6 +52,7 @@ export interface PredictedClaim {
 	readonly o: string | null;
 	readonly v: string | null;
 	readonly validFrom: number;
+	readonly validTo: number | null;
 	readonly span: readonly [number, number];
 	readonly confidence: number;
 	readonly supersedes: { readonly s: string; readonly p: string; readonly o: string | null } | null;
@@ -106,7 +109,22 @@ export function sameClaim(gold: GoldClaim, predicted: PredictedClaim): boolean {
 			? pair.s === predicted.s && predicted.o === null && literal(predicted.v) === literal(gold.v)
 			: pair.s === predicted.s && predicted.o === (pair.o ?? gold.o)
 	);
-	return named && dayOf(predicted.validFrom) === gold.from && overlaps(predicted.span, gold.span);
+	const dated = endsSameFact(gold)
+		? predicted.validTo !== null && dayOf(predicted.validTo) === gold.to
+		: dayOf(predicted.validFrom) === gold.from;
+	return named && dated && overlaps(predicted.span, gold.span);
+}
+
+/** A gold claim that ends the fact it supersedes, as the home's `endsFrom` reads one. */
+function endsSameFact(gold: GoldClaim): boolean {
+	const old = gold.supersedes;
+	return (
+		old !== undefined &&
+		typeof gold.to === 'string' &&
+		old.s === gold.s &&
+		old.p === gold.p &&
+		(old.o ?? null) === (gold.o ?? null)
+	);
 }
 
 function ratio(gold: number, predicted: number, matched: number): Ratio {

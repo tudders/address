@@ -176,6 +176,34 @@ const exactOf = (key: string) => normaliseAlias(key.slice(key.indexOf(':') + 1))
 
 const isInterval = (predicate: string) => recallRules.intervalPredicates.includes(predicate);
 
+/**
+ * Whether a claim ends the very fact it supersedes: an interval (an enrolment) with an end, naming
+ * the same subject, predicate, and object. "I dropped COMP3311 today" is one. A point fact (a due
+ * date) always has an end equal to its start, so it never ends anything: an extension moves it.
+ */
+function endsSameFact(claim: ClaimDraft): boolean {
+	const old = claim.supersedes;
+	return (
+		old !== null &&
+		isInterval(claim.predicate) &&
+		claim.validTo !== null &&
+		old.subject === claim.subject &&
+		old.predicate === claim.predicate &&
+		old.object === claim.object
+	);
+}
+
+/**
+ * The claim as stored. One that ends the fact it supersedes keeps that fact's start: the item that
+ * ends an enrolment rarely says when it began, so its own `from` is the day it was written, and
+ * stored as given the current claim would say "enrolled from the drop to the drop".
+ */
+function endsFrom(claim: ClaimDraft, replacedFrom: number | null): ClaimDraft {
+	if (replacedFrom === null || !endsSameFact(claim)) return claim;
+	if (replacedFrom >= claim.validFrom || replacedFrom > claim.validTo!) return claim;
+	return { ...claim, validFrom: replacedFrom };
+}
+
 const likeOf = (term: string) => `%${term.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
 
 /**
@@ -431,9 +459,11 @@ export class RecallStore {
 						if (key !== null && id !== null && !isAlwaysHub(key, hubs)) named.add(id);
 					}
 					const id = ++claimId;
-					if (this.supersede(claim, id)) counts.supersessions++;
-					this.insertClaim(claim, { id, s, o, src: item.n, trust: item.trust });
-					keys.push([s, claim.predicate, claim.validFrom, id]);
+					const replaced = this.supersede(claim, id);
+					if (replaced) counts.supersessions++;
+					const stored = endsFrom(claim, replaced);
+					this.insertClaim(stored, { id, s, o, src: item.n, trust: item.trust });
+					keys.push([s, stored.predicate, stored.validFrom, id]);
 					counts.claims++;
 				}
 				this.sql.exec(
@@ -613,17 +643,18 @@ export class RecallStore {
 	/**
 	 * Closes the current claim a new one replaces: the same subject, predicate, and object (by the
 	 * reverse index), or subject and predicate for a literal (by the key prefix). Its `valid_to`
-	 * closes at the new claim's `valid_from` if it was open. 1 row; 0 when there is none.
+	 * closes at the new claim's `valid_from` if it was open, or at its `valid_to` when the new claim
+	 * ends it (`endsFrom`). 1 row; 0 when there is none. Returns the replaced claim's `valid_from`.
 	 */
-	private supersede(claim: ClaimDraft, newId: number): boolean {
+	private supersede(claim: ClaimDraft, newId: number): number | null {
 		const old = claim.supersedes;
-		if (!old) return false;
+		if (!old) return null;
 		const s = this.nodeByKey(old.subject)?.id;
-		if (s === undefined || s === null) return false;
+		if (s === undefined || s === null) return null;
 		let current: Pick<ClaimRow, 's' | 'p' | 'valid_from' | 'id'> | undefined;
 		if (old.object !== null) {
 			const o = this.nodeByKey(old.object)?.id;
-			if (o === undefined || o === null) return false;
+			if (o === undefined || o === null) return null;
 			current = this.sql
 				.exec<ClaimRow>(
 					`SELECT s, p, valid_from, id FROM claim
@@ -645,18 +676,18 @@ export class RecallStore {
 				)
 				.toArray()[0];
 		}
-		if (!current) return false;
+		if (!current) return null;
 		this.sql.exec(
 			`UPDATE claim SET superseded_by = ?, valid_to = COALESCE(valid_to, ?)
 			 WHERE s = ? AND p = ? AND valid_from = ? AND id = ?`,
 			newId,
-			claim.validFrom,
+			endsSameFact(claim) ? claim.validTo : claim.validFrom,
 			current.s,
 			current.p,
 			current.valid_from,
 			current.id
 		);
-		return true;
+		return current.valid_from;
 	}
 
 	private insertClaim(
