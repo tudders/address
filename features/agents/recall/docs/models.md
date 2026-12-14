@@ -182,12 +182,19 @@ interface ExtractionAnswer {
 			readonly from: string; // ISO date or date-time
 			readonly to?: string | null;
 			readonly supersedes?: { s: string; p: string; o?: string }; // the claim it replaces
-			readonly span: readonly [number, number];
+			readonly quote?: string; // the exact words; validation finds them in the item
+			readonly span?: readonly [number, number]; // counted offsets, used only with no quote
 			readonly conf: number;
 		}[];
 	}[];
 }
 ```
+
+**Quotes, not counted spans** (2026-12-14). The prompt asks for `quote`, and validation stores the
+span where those words first occur in the item (ignoring case if they do not occur as written). On
+the evaluation set, models counted spans badly: up to 45% fell outside their item, mostly on
+`content` items, where they counted from the spotlight wrapper rather than the text. A counted
+`span` is still accepted when there is no quote; the rehearsal extractor and the gold answer use it.
 
 **What is extracted.** Every `instruction` item and every action the agent took. `content` items
 (mail from anyone, content webhooks) only when the owner has turned extraction on for that channel

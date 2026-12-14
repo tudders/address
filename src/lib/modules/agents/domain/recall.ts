@@ -501,6 +501,38 @@ function aliasesOf(names: readonly (string | null)[]): string[] {
 
 type Checked = { readonly claim: ClaimDraft } | { readonly dropped: ClaimDropReason };
 
+/**
+ * Where a claim's quoted words are in its item: the first place they occur, or, failing that, the
+ * first place they occur ignoring case. Models copy words well and count characters badly (the
+ * evaluation set, 2026-12-14: up to 45% of counted spans fell outside their item), so a quote wins
+ * over a span when an answer has both.
+ */
+function quotedSpan(quote: unknown, body: string): [number, number] | null {
+	if (typeof quote !== 'string' || !quote.trim()) return null;
+	let start = body.indexOf(quote);
+	if (start < 0) {
+		const lower = body.toLowerCase();
+		// Lower-casing can change a string's length outside ASCII; only then would indices drift.
+		if (lower.length === body.length) start = lower.indexOf(quote.toLowerCase());
+	}
+	return start < 0 ? null : [start, start + quote.length];
+}
+
+/** A counted `[start, end)` that is whole numbers, inside its item, and not only whitespace. */
+function countedSpan(span: unknown, body: string): [number, number] | null {
+	if (
+		!Array.isArray(span) ||
+		span.length !== 2 ||
+		!Number.isInteger(span[0]) ||
+		!Number.isInteger(span[1])
+	) {
+		return null;
+	}
+	const [start, end] = span as [number, number];
+	if (start < 0 || end > body.length || start >= end || !body.slice(start, end).trim()) return null;
+	return [start, end];
+}
+
 /** One claim, checked against its item and the nodes it may name, in the order a reason is chosen. */
 function claimOf(
 	raw: unknown,
@@ -540,19 +572,9 @@ function claimOf(
 		replaces = { subject: old.s, predicate: old.p, object: oldObject };
 	}
 
-	const span = raw.span;
-	if (
-		!Array.isArray(span) ||
-		span.length !== 2 ||
-		!Number.isInteger(span[0]) ||
-		!Number.isInteger(span[1])
-	) {
-		return { dropped: 'span' };
-	}
-	const [start, end] = span as [number, number];
-	if (start < 0 || end > body.length || start >= end || !body.slice(start, end).trim()) {
-		return { dropped: 'span' };
-	}
+	const cited = raw.quote !== undefined ? quotedSpan(raw.quote, body) : countedSpan(raw.span, body);
+	if (!cited) return { dropped: 'span' };
+	const [start, end] = cited;
 
 	const validFrom = typeof raw.from === 'string' ? recallDateOf(raw.from) : null;
 	if (validFrom === null) return { dropped: 'date' };

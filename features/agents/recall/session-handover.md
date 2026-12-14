@@ -81,12 +81,22 @@ it). `--dump <dir>` writes each raw answer.
 1. **A real OpenRouter key is in `.dev.vars.example`**, a tracked file (its last line). It is not
    committed, but `git add -A` or a commit-all would publish it. Remove the line; `.env` is
    enough. Disposable and capped, but rotate it if it was ever pushed.
-2. **The quality gate is still not met** (≥ 95% / ≥ 85%; Muse Ember 83–90% / 71–76%, Haiku 5.5
-   74–80% / 43%). Muse Ember is the better extractor. What is left, largest first: supersession
-   (0–2 of 6, even with worked examples in the prompt), citations (53 of 71 matched claims cite
-   the gold words or part of them), and Haiku's validation drops (38–56 a run; the reasons are not
-   yet in the report). Cost is over too: 67–70 µUSD per item against a budget of 25, for both models.
-   Runs vary by up to 7 points, so score every change at least twice.
+2. **The quality gate is at the line** (≥ 95% / ≥ 85%): Muse Ember 94.5% / 91.5% and 95.5% / 90.4%,
+   every matched claim cited correctly, 46 of 52 questions. Recommendation: Muse Ember for
+   `extract`. The fix that mattered most was asking for a **quote** instead of a counted span:
+   models put up to 45% of counted spans outside their item, which dropped the whole claim, and
+   that is what made supersession look broken (Muse wrote `supersedes` correctly 11 times in 12).
+   What is left:
+   - **A dropped course** (2 claims): the gold keeps the enrolment's start (`from` 1 June, `to` 20
+     June); the model sees only the drop and writes `from` 20 June, so the home would say
+     "enrolled 20 to 20 June". Recommendation: when a superseding claim ends the same `(s, p, o)`
+     (it has a `to`), the home keeps the old claim's `valid_from`. Only the home knows it. Needs
+     Sam's OK: it changes what a stored claim means.
+   - `tutoring` for `tutors` (1), and one `waived` claim in one run.
+   - **Cost**: Muse Ember 49–50 µUSD per item against 25 (Haiku 5.5: 74). Quotes cut it from 70.
+     Next levers: a shorter instruction (it grew with the definitions), or a cheaper model now
+     that the prompt, not the model, was the problem.
+     Runs vary by a few points, so score every change at least twice.
 3. **Other tasks still reason at the model's default.** `reply` (1,024 tokens) and `plan` (4,096)
    can hit the same limit on a long turn. They now fail as `truncated` instead of replying with
    nothing, but a turn that fails is still a failed turn. Decide per task whether to set

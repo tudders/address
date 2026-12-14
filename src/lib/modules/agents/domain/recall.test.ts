@@ -304,6 +304,57 @@ describe('validating an extraction', () => {
 		expect(droppedCount(dropped)).toBe(7);
 	});
 
+	describe('a claim that quotes its words instead of counting them', () => {
+		const quoted = (quote: unknown, more: Record<string, unknown> = {}) =>
+			validated(batchOf(enrolment), {
+				items: [
+					{
+						n: 11,
+						nodes: [comp2041],
+						claims: [{ ...enrolledClaim({ span: undefined }), quote, ...more }]
+					}
+				]
+			});
+		const words = 'enrolled in COMP2041 Software Construction from 3 June 2026';
+
+		it('is cited where its words are in the message', () => {
+			const { write } = quoted(words);
+			expect(extracted(write, 11).claims[0].span).toEqual(spanOf(enrolment, words));
+		});
+
+		it('is cited where its words are even when their case differs', () => {
+			const { write } = quoted(words.toUpperCase());
+			expect(extracted(write, 11).claims[0].span).toEqual(spanOf(enrolment, words));
+		});
+
+		it('is cited at the first place its words occur', () => {
+			const twice = 'COMP2041 again: COMP2041';
+			const { write } = validated(batchOf(twice), {
+				items: [
+					{
+						n: 11,
+						nodes: [comp2041],
+						claims: [{ ...enrolledClaim({ span: undefined }), quote: 'COMP2041' }]
+					}
+				]
+			});
+			expect(extracted(write, 11).claims[0].span).toEqual([0, 8]);
+		});
+
+		it('trusts the quote over a span that counts wrongly', () => {
+			const { write } = quoted(words, { span: [86, 172] });
+			expect(extracted(write, 11).claims[0].span).toEqual(spanOf(enrolment, words));
+		});
+
+		it('is dropped, and counted, when its words are not in the message', () => {
+			for (const quote of ['enrolled in COMP2521', '', '   ', 42]) {
+				const { write, dropped } = quoted(quote);
+				expect(extracted(write, 11).claims).toEqual([]);
+				expect(dropped.claims.span).toBe(1);
+			}
+		});
+	});
+
 	it('drops a claim about an item that is not in the batch', () => {
 		const { write, dropped } = validated(batchOf(enrolment), {
 			items: [{ n: 99, nodes: [comp2041], claims: [enrolledClaim()] }]
