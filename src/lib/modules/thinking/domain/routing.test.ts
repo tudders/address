@@ -137,6 +137,11 @@ describe('budgets', () => {
 		expect(admit(40, 100, 61)).toBe('budget_used');
 	});
 
+	it('pauses all thinking on a cap of zero, even a call to a free model', () => {
+		expect(admit(0, 0, 0)).toBe('budget_used');
+		expect(admit(0, 1, 0)).toBeNull();
+	});
+
 	it('counts days in UTC', () => {
 		expect(dayOf(new Date('2026-12-09T23:59:59.999Z'))).toBe('2026-12-09');
 		expect(dayOf(new Date('2026-12-10T00:00:00.000Z'))).toBe('2026-12-10');

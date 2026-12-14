@@ -81,21 +81,22 @@ it). `--dump <dir>` writes each raw answer.
 1. **A real OpenRouter key is in `.dev.vars.example`**, a tracked file (its last line). It is not
    committed, but `git add -A` or a commit-all would publish it. Remove the line; `.env` is
    enough. Disposable and capped, but rotate it if it was ever pushed.
-2. **The quality gate is at the line** (≥ 95% / ≥ 85%): Muse Ember 94.5% / 91.5% and 95.5% / 90.4%,
-   every matched claim cited correctly, 46 of 52 questions. Recommendation: Muse Ember for
-   `extract`. The fix that mattered most was asking for a **quote** instead of a counted span:
-   models put up to 45% of counted spans outside their item, which dropped the whole claim, and
-   that is what made supersession look broken (Muse wrote `supersedes` correctly 11 times in 12).
-   What is left:
-   - **A dropped course** (2 claims): the gold keeps the enrolment's start (`from` 1 June, `to` 20
-     June); the model sees only the drop and writes `from` 20 June, so the home would say
-     "enrolled 20 to 20 June". Recommendation: when a superseding claim ends the same `(s, p, o)`
-     (it has a `to`), the home keeps the old claim's `valid_from`. Only the home knows it. Needs
-     Sam's OK: it changes what a stored claim means.
-   - `tutoring` for `tutors` (1), and one `waived` claim in one run.
-   - **Cost**: Muse Ember 49–50 µUSD per item against 25 (Haiku 5.5: 74). Quotes cut it from 70.
-     Next levers: a shorter instruction (it grew with the definitions), or a cheaper model now
-     that the prompt, not the model, was the problem.
+2. **The quality gate is met** (≥ 95% / ≥ 85%): Muse Ember 97.8% / 94.7% and 97.8% / 92.6%,
+   every matched claim cited correctly, supersessions 6 of 6, 47 of 52 questions.
+   `extract` now routes Muse Ember 1.1 (free) → Muse Ember → Haiku 5.5 (Sam, 2026-12-14; the free
+   model scored 94.6% / 93.6% and 97.7% / 91.5%, and is rate-limited).
+   The fix that mattered most was asking for a **quote** instead of a counted span: models put up
+   to 45% of counted spans outside their item, which dropped the whole claim, and that is what made
+   supersession look broken (Muse wrote `supersedes` correctly 11 times in 12). The last two
+   supersessions were a dropped course: the home now keeps an ended enrolment's start (Sam's OK,
+   2026-12-14; `models.md`, "Claim supersession"). What is left:
+   - `tutoring` for `tutors` (1), the ambiguous quiz never at confidence ≤ 50, and the
+     `based-on` claim the acceptance questions need (never extracted).
+   - **Cost**: 0 on the free model. When it is rate-limited, the paid Muse Ember costs 48–53 µUSD
+     per item against 25. Next lever: a shorter instruction (it grew with the definitions).
+   - **The free model's limits**: how often it refuses on rate under real load is unmeasured;
+     the `recall` meter's `model` field shows which model each batch used. Check whether
+     OpenRouter's free endpoints may keep or train on prompts: owner mail passes through them.
      Runs vary by a few points, so score every change at least twice.
 3. **Other tasks still reason at the model's default.** `reply` (1,024 tokens) and `plan` (4,096)
    can hit the same limit on a long turn. They now fail as `truncated` instead of replying with

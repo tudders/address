@@ -150,7 +150,7 @@ function answered(text: string, costMicroUsd = 40): Thought {
 	return {
 		ok: true,
 		text,
-		model: 'anthropic/claude-haiku-5.5',
+		model: 'meta/muse-ember-1.1:free',
 		usage: { costMicroUsd } as never,
 		attempts: 1,
 		rehearsed: false,
@@ -226,7 +226,7 @@ describe('a batch, extracted and written back', () => {
 				kind: 'extract',
 				outcome: 'extracted',
 				reason: null,
-				model: 'anthropic/claude-haiku-5.5',
+				model: 'meta/muse-ember-1.1:free',
 				items: 2,
 				claims: 1,
 				nodes: 1,
@@ -364,7 +364,7 @@ describe('an answer that is not the shape', () => {
 			expect.objectContaining({
 				outcome: 'failed',
 				reason: 'unreadable',
-				model: 'anthropic/claude-haiku-5.5',
+				model: 'meta/muse-ember-1.1:free',
 				microUsd: 35
 			})
 		]);

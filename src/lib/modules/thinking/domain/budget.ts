@@ -23,6 +23,8 @@ export type BudgetVerdict = 'budget_used';
  * reservations today. A cap of zero pauses the agent's thinking entirely.
  */
 export function admit(spent: MicroUsd, cap: MicroUsd, estimate: MicroUsd): BudgetVerdict | null {
+	// Checked apart from the sum: a free model's estimate is 0, which would fit inside a cap of 0.
+	if (cap <= 0) return 'budget_used';
 	return spent + estimate > cap ? 'budget_used' : null;
 }
 

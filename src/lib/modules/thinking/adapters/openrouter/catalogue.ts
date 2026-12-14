@@ -94,6 +94,28 @@ export const models: readonly ModelProfile[] = [
 		capabilities: all,
 		// No separate cache-write price: writes are billed as ordinary input.
 		pricing: perMillion(0.05, 0.48, 0.018, 0.05)
+	},
+	// Muse Ember's two entries were copied from OpenRouter's list on 2026-12-14.
+	{
+		id: 'meta/muse-ember-1.1:free',
+		name: 'Muse Ember 1.1 (free)',
+		host,
+		maker: 'meta',
+		contextWindow: 1_048_576,
+		maxOutputTokens: 524_288,
+		capabilities: all,
+		// Free, and rate-limited: a call refused for its rate falls through to the next model.
+		pricing: perMillion(0, 0, 0, 0)
+	},
+	{
+		id: 'meta/muse-ember',
+		name: 'Muse Ember',
+		host,
+		maker: 'meta',
+		contextWindow: 1_048_576,
+		maxOutputTokens: 943_718,
+		capabilities: all,
+		pricing: perMillion(0.1, 0.5, 0.004, 0.125)
 	}
 ];
 
@@ -101,8 +123,8 @@ export const models: readonly ModelProfile[] = [
  * The recommendation, and why (see the module README for the full rationale): Claude Haiku 5.5 for
  * the fast, frequent work, and to start planning (agents stage 6: the first actions are one tool
  * call each, and Sonnet 5.5 stays in the route for when the meters say Haiku's proposals fail);
- * Claude Opus 5.5 for the rare hard problem; Haiku again for extracting facts. Each route has a model from another maker, so an
- * outage at one lab does not stop an agent from answering.
+ * Claude Opus 5.5 for the rare hard problem; Muse Ember for extracting facts. Each route has a model
+ * from another maker, so an outage at one lab does not stop an agent from answering.
  */
 export const recommended: RoutingPolicy = {
 	reply: ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash'],
@@ -110,9 +132,10 @@ export const recommended: RoutingPolicy = {
 	summarise: ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash'],
 	plan: ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'anthropic/claude-sonnet-5.5'],
 	reason: ['anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5'],
-	// Recall (agents recall R1, decision 9): DeepSeek is cheaper per item, but extraction quality is
-	// recall's main risk, so Haiku leads until the evaluation set says otherwise.
-	extract: ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
+	// Recall (agents recall R1, decision 9; Sam, 2026-12-14): the evaluation set says Muse Ember. Its
+	// free 1.1 scored 94.6% / 93.6% and 97.7% / 91.5%; the paid one, 97.8% / 92.6–94.7%; Haiku 5.5,
+	// about 82% / 76%. The free one is rate-limited, so the paid one follows it, then Haiku.
+	extract: ['meta/muse-ember-1.1:free', 'meta/muse-ember', 'anthropic/claude-haiku-5.5']
 };
 
 /**
