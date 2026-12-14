@@ -37,8 +37,25 @@ const consumers = {
 	}
 };
 
+/** Where SvelteKit puts built files, each named by its content hash. */
+const immutablePrefix = '/_app/immutable/';
+
 export default {
 	...svelteKitWorker,
+
+	// SvelteKit's `_headers` marks everything under `/_app/immutable/` immutable for a year, and the
+	// assets layer applies that to a 404 too. A browser that asks for a new file in the seconds a
+	// deploy takes to reach every edge would then keep the 404, and an app that cannot start, until
+	// its cache is cleared. A missing file is sent `no-store`, so a reload recovers.
+	async fetch(request, env, ctx) {
+		const response = await svelteKitWorker.fetch(request, env, ctx);
+		if (response.status !== 404 || !new URL(request.url).pathname.startsWith(immutablePrefix)) {
+			return response;
+		}
+		const headers = new Headers(response.headers);
+		headers.set('cache-control', 'no-store');
+		return new Response(response.body, { status: 404, statusText: response.statusText, headers });
+	},
 
 	// The Queues, dispatched on the queue's name. `address-turns` (agents stage 6): each message is a
 	// pointer to a chat message or an approved action, and the app runs the turn in its internal
