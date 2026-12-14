@@ -30,7 +30,7 @@ export interface ActionTurn {
  * message exists.
  *
  * - Return an outcome when it is known at once. The home settles the message with it straight away.
- *   (Stage 2's placeholder answers "received" this way.)
+ *   (Under `bun run dev`, with no Queue, every message fails this way, saying why.)
  * - Return null when the answer comes later. The home marks the message `thinking`, and whoever took
  *   the turn settles it through the home's `settle` RPC. (Stage 6: the turns Queue; the consumer
  *   calls the model on the agent's key and settles.)

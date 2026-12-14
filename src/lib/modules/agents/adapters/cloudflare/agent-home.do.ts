@@ -25,8 +25,8 @@ import type { Interpreter } from '../../ports/interpreter';
 import type { StreamChunk } from '../../ports/turn-homes';
 import type { Turns } from '../../ports/turns';
 import { createAgentDirectory } from '../d1/agent-directory';
-import { placeholderTurns } from '../placeholder/turns';
 import { AgentStore } from './agent-store';
+import { unqueuedTurns } from './unqueued-turns';
 import { deliverOutbox } from './deliver-outbox';
 import {
 	approvalFrame,
@@ -74,7 +74,7 @@ export class AgentHome extends DurableObject<Env> {
 	/**
 	 * Where messages go to be answered: the turns Queue, whose consumer settles through the RPCs
 	 * below (stage 6). Under `bun run dev` the home runs in a separate runtime Worker with no Queue
-	 * bound, and the placeholder answers "received" (plan decision 12).
+	 * bound (plan decision 12), so every message fails at once saying why (`unqueuedTurns`).
 	 */
 	private readonly turns: Turns;
 	/**
@@ -96,7 +96,7 @@ export class AgentHome extends DurableObject<Env> {
 		this.store = new AgentStore(ctx.storage);
 		this.directory = createAgentDirectory(env.DB);
 		const queue = (env as Partial<Env>).TURNS as Queue<TurnMessage> | undefined;
-		this.turns = queue ? queueTurns(queue) : placeholderTurns;
+		this.turns = queue ? queueTurns(queue) : unqueuedTurns;
 		const extract = (env as Partial<Env>).EXTRACT;
 		this.interpreter = extract ? queueExtract(extract) : null;
 		this.handOnDelayMs = handOnDelayOf(env);

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { decodeCursor } from '$lib/shared/keyset-cursor';
 import type { Turns } from '../../ports/turns';
 import { placeholderReply, placeholderTurns } from '../placeholder/turns';
+import { unqueuedReason, unqueuedTurns } from './unqueued-turns';
 import { AgentStore, schemaVersion } from './agent-store';
 import { deliverOutbox } from './deliver-outbox';
 import { memoryStorage } from './memory-storage.testing';
@@ -508,6 +509,19 @@ describe('delivering the outbox', () => {
 				['delivered', placeholderReply]
 			]
 		);
+	});
+
+	it('fails a message it cannot hand on, saying why, and never fakes an answer', async () => {
+		await post('c-1');
+
+		await deliverOutbox(store, { directory, turns: unqueuedTurns, now });
+
+		const messages = store.messages(null, 10).items;
+		expect(messages.map((message) => [message.status, message.body])).toEqual([
+			['failed', 'hello']
+		]);
+		expect(messages[0].reason).toBe(unqueuedReason);
+		expect(unqueuedReason).toMatch(/bun run preview/);
 	});
 
 	it('is harmless when a turn is delivered twice', async () => {

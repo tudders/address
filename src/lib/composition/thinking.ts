@@ -28,13 +28,23 @@ const provider = 'openrouter';
 
 export function thinkingFor(env: Env): Thinking {
 	const keys = openRouterKeys(env);
-	const rehearse = env.APP_ENV !== 'production';
+	const rehearse = rehearsesWithoutKey(env);
 	return createThinking(env, {
 		connections: keys.connections,
 		keys: keys.catalogue,
 		rehearseWithoutKey: rehearse,
 		rehearsalPaceMs: rehearse ? rehearsalPaceMs(env) : 0
 	});
+}
+
+/**
+ * Whether an agent with no key is answered by the fake model: only in the E2E run
+ * (`preview:e2e` sets `APP_ENV=test`). Anywhere else, `bun run preview` included, an agent with no
+ * key does not think, and says so: a simulated reply in a real run looks like work that was never
+ * done (Sam, 2026-12-14). It used to be every environment but production.
+ */
+export function rehearsesWithoutKey(env: { readonly APP_ENV?: string }): boolean {
+	return env.APP_ENV === 'test';
 }
 
 /** The longest the fake model waits between words, however the var is set. */

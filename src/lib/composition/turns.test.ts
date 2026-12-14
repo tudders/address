@@ -31,7 +31,7 @@ import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-o
 import { memoryStorage } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import type { Turns } from '$lib/modules/agents/ports/turns';
 import type { InteractionPoint, Meters, SecurityPoint } from './meters';
-import { openRouterKeysFrom, rehearsalPaceMs } from './thinking';
+import { openRouterKeysFrom, rehearsalPaceMs, rehearsesWithoutKey } from './thinking';
 import {
 	consumeTurn,
 	mayApprove,
@@ -1380,6 +1380,15 @@ describe('a watched turn (stage 8)', () => {
 		expect(recorded.interaction).toEqual([
 			expect.objectContaining({ phase: 'action', queueAttempt: 2, liveCalls: 0 })
 		]);
+	});
+});
+
+describe('the rehearsal model', () => {
+	it('answers an agent with no key only in the E2E run, so a real run never fakes a reply', () => {
+		expect(rehearsesWithoutKey({ APP_ENV: 'test' })).toBe(true);
+		for (const appEnv of ['production', 'development', 'preview', undefined]) {
+			expect(rehearsesWithoutKey({ APP_ENV: appEnv })).toBe(false);
+		}
 	});
 });
 
