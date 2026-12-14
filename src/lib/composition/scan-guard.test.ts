@@ -18,6 +18,7 @@ import { RollupStore } from '$lib/modules/thinking/adapters/cloudflare/rollup-st
 import type { SqlStorage } from '$lib/modules/thinking/adapters/cloudflare/sql';
 import type { LedgerScope } from '$lib/modules/thinking/domain/agent';
 import type { ModelProfile } from '$lib/modules/thinking/domain/model';
+import { aModel } from '$lib/modules/thinking/domain/model.testing';
 
 // The scan guard: proof that no Durable Object query reads more rows as an object's history grows
 // (docs/architecture/scan-budget.md). A Durable Object is single-threaded, so one statement that
@@ -1285,16 +1286,10 @@ async function recallOps(n: number): Promise<Measured[]> {
 
 // --- ThinkingLedger and ThinkingRollup ------------------------------------------------------------
 
-const haiku: ModelProfile = {
-	id: 'anthropic/claude-haiku-5.5',
+const haiku: ModelProfile = aModel('anthropic/claude-haiku-5.5', {
 	name: 'Claude Haiku 5.5',
-	host: 'openrouter',
-	maker: 'anthropic',
-	contextWindow: 200_000,
-	maxOutputTokens: 8_192,
-	capabilities: [],
 	pricing: { input: 100_000, output: 500_000, cachedInput: 10_000, cacheWrite: 100_000 }
-};
+});
 const sonnet: ModelProfile = { ...haiku, id: 'anthropic/claude-sonnet-5.5', name: 'Sonnet' };
 const scope: LedgerScope = { organizationId: 'org-a', agent: { id: agentId, name: 'Scout' } };
 

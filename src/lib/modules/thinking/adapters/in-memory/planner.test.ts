@@ -4,17 +4,11 @@ import type { ModelProfile } from '../../domain/model';
 import type { ModelRequest } from '../../ports/model-gateway';
 import { scriptedPlanner } from './planner';
 import { withRehearsal } from './rehearsal';
+import { rehearsalModels } from './rehearsal-models';
 
-const haiku: ModelProfile = {
-	id: 'anthropic/claude-haiku-5.5',
-	name: 'Claude Haiku 5.5',
-	host: 'openrouter',
-	maker: 'anthropic',
-	contextWindow: 1_000_000,
-	maxOutputTokens: 128_000,
-	capabilities: ['tools'],
-	pricing: { input: 100_000, output: 500_000, cachedInput: 10_000, cacheWrite: 125_000 }
-};
+const haiku: ModelProfile = rehearsalModels.find(
+	(model) => model.id === 'anthropic/claude-haiku-5.5'
+)!;
 
 function asked(said: string, task = 'plan'): ModelRequest {
 	return {
@@ -80,7 +74,6 @@ describe('the scripted planner', () => {
 
 describe('the rehearsal gateway', () => {
 	const real = {
-		host: 'openrouter',
 		complete: async () => {
 			throw new Error('the real model must not be called without a key');
 		}

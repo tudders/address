@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { Badge } from '$lib/components/ui/badge';
 	import {
 		Card,
 		CardContent,
@@ -10,11 +11,13 @@
 	import { SubmitButton, SubmitForm } from '$lib/components/ui/form';
 	import { Input } from '$lib/components/ui/input';
 	import { Label } from '$lib/components/ui/label';
-	import { KeyRound, Sparkles } from '@lucide/svelte';
+	import { KeyRound, RefreshCw, Sparkles, TriangleAlert } from '@lucide/svelte';
 	import type { SubmitFunction } from '@sveltejs/kit';
 	import { microUsdPerUsd } from '../domain/money';
 	import type { ModelId, ModelProfile } from '../domain/model';
 	import type { TaskKind } from '../domain/task';
+	import { moment } from './model-format';
+	import RouteEditor from './route-editor.svelte';
 
 	/** What the page needs of the settings view; the server's `SettingsView` satisfies it. */
 	interface SettingsSection {
@@ -22,6 +25,7 @@
 			readonly version: number;
 			readonly dailyBudgetMicroUsd: number;
 			readonly key: { readonly connectionId: string; readonly label: string } | null;
+			readonly routes: readonly { readonly task: TaskKind; readonly models: readonly ModelId[] }[];
 		};
 		/** The organisation's keys this agent can think on. */
 		readonly keys: readonly { readonly connectionId: string; readonly label: string }[];
@@ -30,10 +34,17 @@
 			readonly label: string;
 			readonly description: string;
 			readonly models: readonly ModelId[];
+			/** The route the app proposes from the list. */
+			readonly default: readonly ModelId[];
 			readonly overridden: boolean;
 		}[];
-		readonly models: readonly ModelProfile[];
-		readonly pricedOn: string;
+		/** The key's model list, or null with no key or when it can't be read and nothing is kept. */
+		readonly list: {
+			readonly provider: string;
+			readonly listedAt: Date | string;
+			readonly stale: boolean;
+			readonly models: readonly ModelProfile[];
+		} | null;
 		readonly keyConnected: boolean;
 		readonly rehearsal: boolean;
 	}
@@ -53,19 +64,18 @@
 		thought?: { text: string; model: string; cost: string } | null;
 	} = $props();
 
-	const perMtok = (micro: number) =>
-		`$${(micro / microUsdPerUsd).toFixed(micro < 100_000 ? 3 : 2)}`;
-	const priceOf = (model: ModelProfile) =>
-		`${perMtok(model.pricing.input)} in · ${perMtok(model.pricing.output)} out per Mtok`;
-	const nameOf = (models: readonly ModelProfile[], id: ModelId) =>
-		models.find((model) => model.id === id)?.name ?? id;
+	const nameOf = (current: SettingsSection, id: ModelId) =>
+		current.list?.models.find((model) => model.id === id)?.name ?? id;
+	const storedRoute = (current: SettingsSection, task: TaskKind) =>
+		current.settings.routes.find((route) => route.task === task)?.models ?? null;
 
 	// With no key chosen yet and exactly one to choose, offer that one.
 	const suggested = (current: SettingsSection) =>
 		current.settings.key?.connectionId ??
 		(current.keys.length === 1 ? current.keys[0].connectionId : '');
 
-	// Keep the chosen values after a save: the page re-renders from the stored settings anyway.
+	// Keep the chosen values after a save, and the owner's edits after a refusal: on success the page
+	// re-renders from the stored settings anyway.
 	const keepValues: SubmitFunction =
 		() =>
 		async ({ update }) =>
@@ -96,7 +106,7 @@
 					<div class="space-y-1">
 						<CardTitle class="text-base">Model key</CardTitle>
 						<CardDescription>
-							Each agent thinks on a key you choose for it, so you pay your model host directly.
+							Each agent thinks on a key you choose for it, so you pay your model provider directly.
 							Nothing is spent without one.
 						</CardDescription>
 					</div>
@@ -105,8 +115,7 @@
 			<CardContent>
 				<p data-testid="key-status" class="text-sm">
 					{#if current.settings.key}
-						<span class="font-medium">{current.settings.key.label}.</span> Calls run on this OpenRouter
-						key.
+						<span class="font-medium">{current.settings.key.label}.</span> Calls run on this key.
 					{:else if current.rehearsal}
 						<span class="font-medium">Rehearsal.</span> No key chosen, so answers are simulated and no
 						model is called. Costs shown are what the same tokens would cost.
@@ -115,7 +124,7 @@
 					{/if}
 					{#if current.keys.length === 0}
 						<a href={resolve('/app/integrations')} class="ml-1 underline underline-offset-4">
-							Connect a key
+							Connect a model provider
 						</a>
 					{/if}
 				</p>
@@ -151,51 +160,84 @@
 			</CardContent>
 		</Card>
 
-		<Card>
+		<Card data-testid="models-card">
 			<CardHeader>
-				<CardTitle class="text-base">Models and budget</CardTitle>
+				<div class="flex flex-wrap items-center gap-2">
+					<CardTitle class="text-base">Models and budget</CardTitle>
+					{#if !current.keyConnected}
+						<Badge variant="default" data-testid="models-card-warning">
+							<TriangleAlert aria-hidden="true" /> No model key
+						</Badge>
+					{/if}
+				</div>
 				<CardDescription>
-					Choose this agent's first model for each kind of thinking. If it is down, or today's
-					budget can't cover it, the next one in line answers instead. A new agent starts on the
-					recommended models and $1.00 a day. Prices from OpenRouter, checked {current.pricedOn}.
+					Choose the models each kind of thinking tries, in order, from your key's own list. If the
+					first is down, or today's budget can't cover it, the next one answers instead. Until you
+					choose, each task follows a default drawn from the list. A new agent thinks within $1.00 a
+					day.
 				</CardDescription>
 			</CardHeader>
-			<CardContent>
+			<CardContent class="grid gap-6">
+				<div
+					class="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-sm"
+					data-testid="model-list-status"
+				>
+					<p>
+						{#if current.list}
+							<span class="font-medium">{current.list.models.length} models</span>
+							listed by {current.list.provider}, refreshed {moment(current.list.listedAt)}.
+							{#if current.list.stale}
+								<span class="text-destructive">
+									The provider's list could not be read just now, so this is the last copy.
+								</span>
+							{/if}
+						{:else if current.keyConnected}
+							<span class="text-destructive">
+								The model provider's list could not be read just now. Try refreshing it shortly.
+							</span>
+						{:else}
+							Choose a model key above to pick from its provider's models.
+						{/if}
+					</p>
+					{#if canChange && current.keyConnected}
+						<SubmitForm action="?/refreshModels">
+							<SubmitButton size="sm" variant="outline">
+								<RefreshCw aria-hidden="true" /> Refresh the list
+							</SubmitButton>
+						</SubmitForm>
+					{/if}
+				</div>
+
 				{#key current.settings.version}
 					<SubmitForm action="?/save" submit={keepValues} class="grid gap-6">
-						<fieldset disabled={!canChange} class="grid gap-5">
-							<legend class="sr-only">Model for each task</legend>
+						<fieldset disabled={!canChange} class="grid gap-6">
+							<legend class="sr-only">Models for each task</legend>
 							{#each current.routes as route (route.task)}
-								<div class="grid gap-1.5 sm:grid-cols-[14rem_1fr] sm:items-start sm:gap-4">
-									<div>
-										<Label for="route-{route.task}">{route.label}</Label>
-										<p class="text-xs text-muted-foreground">{route.description}</p>
-									</div>
-									<div class="grid gap-1">
-										<select
-											id="route-{route.task}"
-											name="route-{route.task}"
-											class="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs disabled:opacity-60"
-										>
-											{#each current.models as model (model.id)}
-												<option value={model.id} selected={model.id === route.models[0]}>
-													{model.name} — {priceOf(model)}
-												</option>
-											{/each}
-										</select>
-										<p class="text-xs text-muted-foreground" data-testid="fallbacks-{route.task}">
-											{#if route.models.length > 1}
-												Then {route.models
-													.slice(1)
-													.map((id) => nameOf(current.models, id))
-													.join(', then ')}.
-											{:else}
-												No fallback.
-											{/if}
-											{route.overridden ? 'Chosen here.' : 'Recommended.'}
+								{#if current.list}
+									<RouteEditor
+										task={route.task}
+										label={route.label}
+										description={route.description}
+										defaults={route.default}
+										stored={route.overridden ? storedRoute(current, route.task) : null}
+										models={current.list.models}
+										{canChange}
+									/>
+								{:else}
+									<!-- No list to choose from: the route is shown, and a save leaves it as it is. -->
+									<div class="grid gap-1 sm:grid-cols-[14rem_1fr] sm:gap-4" data-route={route.task}>
+										<div>
+											<p class="text-sm font-medium">{route.label}</p>
+											<p class="text-xs text-muted-foreground">{route.description}</p>
+										</div>
+										<p class="text-sm text-muted-foreground">
+											{route.models.length > 0
+												? route.models.map((id) => nameOf(current, id)).join(', then ')
+												: 'No models yet.'}
+											{route.overridden ? 'Chosen here.' : ''}
 										</p>
 									</div>
-								</div>
+								{/if}
 							{/each}
 
 							<div class="grid gap-1.5 sm:grid-cols-[14rem_1fr] sm:items-start sm:gap-4">
@@ -252,7 +294,7 @@
 						<div class="rounded-lg border p-3 text-sm" data-testid="test-thought">
 							<p>{thought.text}</p>
 							<p class="mt-1 text-xs text-muted-foreground">
-								{nameOf(current.models, thought.model)} · {thought.cost}
+								{nameOf(current, thought.model)} · {thought.cost}
 							</p>
 						</div>
 					{/if}

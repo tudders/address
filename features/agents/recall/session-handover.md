@@ -112,6 +112,16 @@ it). `--dump <dir>` writes each raw answer.
 6. **Still unanswered from stage 8:** the socket under `bun run dev` (recommendation: accept
    polling in dev; `preview` is where live chat runs).
 7. **Uncounted rows:** each extraction batch writes 7 rows to the thinking ledger, in no budget.
+8. **Models from OpenRouter, not a hand-kept list** (Sam, 2026-12-14; asked for earlier and never
+   planned). `thinking/adapters/openrouter/catalogue.ts` hard-codes 8 models, their prices, and
+   claims every one supports tools, vision, reasoning, and structured output. Replace it with
+   OpenRouter's live `/api/v1/models`, read on the owner's key, filtered and cached in KV, as
+   dokusan does (`tailk/src/lib/server/services/openrouter.ts`, `model-cache.ts`). Capabilities
+   (`supported_parameters`: tools; `pricing.web_search`: search) then come from the provider, which
+   is what tool use and search in a turn need. The owner picks models per task from that list.
+9. **An agent with no key must be impossible to miss** (Sam, 2026-12-14). Today the only signs
+   are a refused message and a line on the Thinking page. Add a banner on the agent's page and a
+   warning badge on its model card until a key is chosen.
 
 ## What to do first in a fresh session
 

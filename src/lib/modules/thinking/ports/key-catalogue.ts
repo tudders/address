@@ -10,7 +10,7 @@ export interface KeyOption {
 }
 
 export interface KeyCatalogue {
-	/** The organisation's connections an agent can think on: active, for this gateway's host. */
+	/** The organisation's connections an agent can think on: active, to a provider of models. */
 	list(organizationId: string): Promise<readonly KeyOption[]>;
 	/** The connection sealed for an agent's ledger, or null when it cannot be (gone, revoked). */
 	seal(organizationId: string, connectionId: string): Promise<AgentKey | null>;

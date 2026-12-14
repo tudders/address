@@ -1,6 +1,8 @@
 import { assertProviderContract } from '../application/provider-contract';
 import { createDeclarativeProvider } from './declarative/http-provider';
 import { findDescriptor } from './declarative/catalog';
+import { isProviderAvailable } from './integration-catalog';
+import { integrationManifests as codeManifests } from './providers/manifest-registry.generated';
 import { providerLoaders } from './providers/provider-registry.generated';
 import type { DescriptorAuth } from '../domain/integration-descriptor';
 import type { IntegrationProvider, IntegrationProviderLoader } from '../ports/integration-provider';
@@ -18,13 +20,20 @@ export type SecretReader = (key: string) => string | undefined;
  *
  * `readSecret` supplies the app's OAuth registration for redirect-based providers, one named value
  * at a time and only for the descriptor being loaded. A code plug-in receives it too, for settings
- * of its own transport (OpenRouter reads its AI Gateway route from it).
+ * of its own transport (OpenRouter reads its AI Gateway route from it). It also says whether this is
+ * the E2E run (`APP_ENV=test`), the only place a test-only provider loads.
  */
 export function createProviderLoader(readSecret: SecretReader) {
 	return async (id: string): Promise<IntegrationProvider> => {
 		const loader: IntegrationProviderLoader | undefined =
 			providerLoaders[id as RegisteredIntegrationId];
 		if (loader) {
+			// A test-only provider does not exist outside the E2E run: not loaded, so never connected
+			// or run, whatever stored connection or form names it. Checked before its code is imported.
+			const listed = codeManifests.find((manifest) => manifest.id === id);
+			if (listed && !isProviderAvailable(listed, readSecret)) {
+				throw new Error(`Unknown integration provider: ${id}`);
+			}
 			const provider = (await loader()).createProvider(readSecret);
 			assertProviderContract(provider);
 			return provider;

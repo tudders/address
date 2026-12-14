@@ -183,7 +183,7 @@ Every endpoint needs a signed-in session with an active organisation: otherwise 
 ### Thinking: models, budget, and usage: Built (2026-12-09; per agent since 2026-12-09)
 
 **Each agent owns its thinking**: which model it uses for each task (with fallbacks) and its own
-daily budget. A new agent starts on the recommended models and **$1.00 a day**. There is no
+daily budget. A new agent starts on the default models (chosen by rule from its key's model list) and **$1.00 a day**. There is no
 organisation-wide budget: the owner's daily exposure is the sum of the agents' budgets, which the
 overview shows. Same rules as the agents endpoints: a signed-in session with an active organisation,
 else 401 `unauthenticated` or 403 `no_organisation`; an agent that is missing or another
@@ -213,17 +213,22 @@ reset at midnight UTC.
   },
   "routes": [                         // every task, as it will actually run for this agent
     { "task": "reply", "label": "Chat reply", "description": "…",
-      "models": ["anthropic/claude-haiku-5.5", "deepseek/deepseek-v4.1-flash"], // first = choice, rest = fallbacks
-      "recommended": ["anthropic/claude-haiku-5.5", "deepseek/deepseek-v4.1-flash"],
-      "overridden": false }
-    // … plan, summarise, classify, reason
+      "models": ["anthropic/claude-haiku-5.5", "meta/muse-ember"], // first = choice, rest = fallbacks
+      "default": ["anthropic/claude-haiku-5.5", "meta/muse-ember"], // the rule's pick from the list
+      "overridden": false,
+      "unlisted": [] }                // chosen models the provider no longer offers: skipped
+    // … plan, summarise, classify, reason, extract
   ],
   "models": [{ "id": "anthropic/claude-haiku-5.5", "name": "Claude Haiku 5.5", "maker": "anthropic",
-    "contextWindow": 1000000, "maxOutputTokens": 128000, "capabilities": ["tools", "vision", "…"],
+    "contextWindow": 1000000, "maxOutputTokens": 128000,
+    "capabilities": ["tools", "search", "vision", "reasoning", "structured-output"],
+    "tier": "economy",                // economy (input ≤ $1/M), standard (≤ $3/M), flagship
+    "free": false,
     "pricing": { "input": 100000, "output": 500000, "cachedInput": 10000, "cacheWrite": 125000,
                  "longContext": { "aboveInputTokens": 100000, "input": 500000, "…": 0 } } }],
-  "pricedOn": "2026-12-09",
-  "keyConnected": true,               // the owner's OpenRouter key is connected (one key per organisation)
+  "list": { "provider": "openrouter", "listedAt": "…", "stale": false }, // null: no key, or unreadable
+  "keys": [{ "connectionId": "…", "label": "My OpenRouter key" }],
+  "keyConnected": true,               // this agent has a model key chosen
   "rehearsal": false,                 // dev only: no key, answers are simulated, no model called
   "canChange": true                   // whether this caller may PUT
 }
@@ -259,17 +264,21 @@ reset at midnight UTC.
   "inputTokens": 20000, "outputTokens": 3000, "cachedInputTokens": 0 }
 ```
 
+- **The model list is the provider's own** (models stage 1, 2026-12-14): read on the agent's key,
+  cached about 6 hours, and only models that can call tools and search the web. `models` holds only
+  those. Each task's `default` is chosen from it by rule, not named in code.
 - **PUT replaces** the agent's routes and budget. `models` must be ones listed in `models` (1–4 per
-  task, no repeats); `task` is a known task or any `^[a-z][a-z0-9-]{0,31}$` kind (unrouted kinds
-  borrow `reply`). A route equal to the recommendation is stored as none, so it keeps following
-  future recommendations. Send `routes: []` to go back to the recommendation.
+  task, no repeats) and have what the task needs (`plan` needs `structured-output`); `task` is a
+  known task or any `^[a-z][a-z0-9-]{0,31}$` kind (unrouted kinds borrow `reply`). A route equal to
+  the default is stored as none, so it keeps following the default as the list changes. Send
+  `routes: []` to go back to the defaults.
 - **The overview lags** each agent's own figures by a few seconds: every agent's ledger reports its
   totals to the organisation's rollup shortly after they change. An agent that has never thought or
   been set up is not in `agents` yet; it has the default $1.00 budget and has spent nothing. For an
   exact figure, read that agent's usage.
 - Errors: `invalid_request` 400 (shape, unknown field such as `agents` or `organizationId`),
-  `invalid_settings` 400 (a rule, with a message to show, e.g. "\"x/y\" is not a model this app can
-  price."), `forbidden` 403 (not an admin), `not_found` 404 (no such agent here),
+  `invalid_settings` 400 (a rule, with a message to show, e.g. "\"x/y\" is not offered by this
+  provider."), `forbidden` 403 (not an admin), `not_found` 404 (no such agent here),
   `ledger_unavailable` 503 (retry), `unsupported_media_type` 415.
 - A chat message that was not answered for a budget or key reason carries the reason as its
   `refused` status (see Chat below); the same refusal appears in the agent's `recent` with

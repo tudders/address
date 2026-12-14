@@ -9,6 +9,7 @@ export const refusalCodes = [
 	'too_long',
 	'screened',
 	'models_failed',
+	'models_unlisted',
 	'ledger_unavailable'
 ] as const;
 
@@ -42,6 +43,10 @@ const refusals: Readonly<Record<RefusalCode, Omit<Refusal, 'code'>>> = {
 	},
 	models_failed: {
 		message: 'No model could answer just now. Try again shortly.',
+		retryable: true
+	},
+	models_unlisted: {
+		message: "The model provider's list could not be read just now.",
 		retryable: true
 	},
 	ledger_unavailable: {

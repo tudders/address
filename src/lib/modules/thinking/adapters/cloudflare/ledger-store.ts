@@ -428,6 +428,17 @@ export class LedgerStore {
 		});
 	}
 
+	/**
+	 * The sealed key, for reading the key's model list from its provider (models stage 1). Never
+	 * leaves through `settings()`, which the owner's pages read.
+	 */
+	key(scope: LedgerScope): AgentKey | null {
+		return this.storage.transactionSync(() => {
+			this.claim(scope);
+			return this.sealedKey();
+		});
+	}
+
 	/** The sealed key, or null when the agent has none. Never leaves through `settings()`. */
 	private sealedKey(): AgentKey | null {
 		const row = this.storage.sql
@@ -608,7 +619,8 @@ export class LedgerStore {
 				request.agent.id,
 				request.task,
 				decision.model.id,
-				decision.model.host,
+				// The `host` column predates models stage 1; it holds the provider the model was listed by.
+				decision.model.provider,
 				request.causeId,
 				decision.estimate,
 				at
@@ -635,7 +647,7 @@ export class LedgerStore {
 			task: request.task,
 			// A budget refusal names the model that was wanted; one before any choice names none.
 			model: refusal.code === 'no_model' || refusal.code === 'no_key' ? '' : (first?.id ?? ''),
-			host: first?.host ?? '',
+			host: first?.provider ?? '',
 			input_tokens: 0,
 			output_tokens: 0,
 			cached_input_tokens: 0,

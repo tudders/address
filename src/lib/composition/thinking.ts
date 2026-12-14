@@ -10,6 +10,8 @@ import {
 	createCredentialVault,
 	createProviderLoader,
 	executeSealed,
+	providerOfSealed,
+	providersWith,
 	sealConnection,
 	type ConnectionRepository,
 	type CredentialVault
@@ -19,15 +21,18 @@ import {
 	type AgentKey,
 	type KeyCatalogue,
 	type LedgerScope,
-	type OpenRouterConnections,
+	type ModelConnections,
 	type Thinking
 } from '$lib/modules/thinking/server';
 
-/** The provider whose connections an agent can think on. */
-const provider = 'openrouter';
+/**
+ * What a connection's provider must declare for an agent to think on it. Any provider that does is a
+ * model key: which one is the owner's choice of connection, never this file's (models stage 1).
+ */
+const thinksWith = 'ai.generate';
 
 export function thinkingFor(env: Env): Thinking {
-	const keys = openRouterKeys(env);
+	const keys = modelKeys(env);
 	const rehearse = rehearsesWithoutKey(env);
 	return createThinking(env, {
 		connections: keys.connections,
@@ -68,13 +73,15 @@ export function rehearsalPaceMs(env: { readonly APP_ENV?: string }): number {
  * recorder either: every model call is already recorded, with its tokens and cost, in the agent's
  * `ThinkingLedger`.
  *
- * The provider loader reads the app's settings from `env`, so the OpenRouter provider routes through
- * Cloudflare AI Gateway when `CF_ACCOUNT_ID`, `AI_GATEWAY_ID`, and `AI_GATEWAY_TOKEN` are set.
+ * The provider loader reads the app's settings from `env`, so a provider can route through its own
+ * transport settings (an AI Gateway, for one) when they are set. The same settings decide which
+ * providers exist: the test model providers only when `APP_ENV` is `test`.
  */
-function openRouterKeys(env: Env): OpenRouterKeys {
+function modelKeys(env: Env): ModelKeys {
 	const secrets = env as unknown as Record<string, string | undefined>;
+	const settings = (key: string) => secrets[key];
 	let vault: ReturnType<typeof createCredentialVault> | undefined;
-	return openRouterKeysFrom({
+	return modelKeysFrom({
 		repository: createConnectionRepository(env.DB),
 		// Read lazily, as `createIntegrations` does: listing keys needs no secret, and a missing one
 		// surfaces as an authentication failure on the call itself.
@@ -84,32 +91,41 @@ function openRouterKeys(env: Env): OpenRouterKeys {
 			}
 			return (vault ??= createCredentialVault(env.DB, { key: env.INTEGRATION_CREDENTIAL_KEY }));
 		},
-		loadProvider: createProviderLoader((key) => secrets[key])
+		loadProvider: createProviderLoader(settings),
+		providers: providersWith(thinksWith, settings)
 	});
 }
 
-export interface OpenRouterKeys {
-	readonly connections: OpenRouterConnections;
+export interface ModelKeys {
+	readonly connections: ModelConnections;
 	readonly catalogue: KeyCatalogue;
 }
 
 /**
  * The same wiring from its parts, so a test can run a real model call end to end (sealing, the
- * integrations executor, the OpenRouter provider) against a recorded response, with in-memory
- * connections and vault and no network (agents stage 6).
+ * integrations executor, a real provider plug-in) against a recorded response, with in-memory
+ * connections and vault and no network (agents stage 6). `providers` defaults to the providers that
+ * declare `ai.generate` outside a test run.
  */
-export function openRouterKeysFrom(parts: {
+export function modelKeysFrom(parts: {
 	readonly repository: ConnectionRepository;
 	readonly vault: () => CredentialVault;
 	readonly loadProvider: ReturnType<typeof createProviderLoader>;
-}): OpenRouterKeys {
+	readonly providers?: readonly string[];
+}): ModelKeys {
 	const { repository, vault: vaultOf, loadProvider } = parts;
+	const providers = new Set(parts.providers ?? providersWith(thinksWith));
+	// Opened lazily, per call: a missing credential key is a failed call, not a failed wiring.
+	const run = {
+		open: (material: Parameters<CredentialVault['open']>[0]) => vaultOf().open(material),
+		loadProvider
+	};
 	return {
 		catalogue: {
 			async list(organizationId) {
 				const connections = await repository.listByOrganisation(organizationId);
 				return connections
-					.filter((c) => c.providerId === provider && c.status === 'active' && !c.refreshAfter)
+					.filter((c) => providers.has(c.providerId) && c.status === 'active' && !c.refreshAfter)
 					.map((c) => ({ connectionId: c.id, label: c.displayName }));
 			},
 			async seal(organizationId, connectionId) {
@@ -122,7 +138,7 @@ export function openRouterKeysFrom(parts: {
 					},
 					{ organizationId, connectionId }
 				);
-				if (!sealed || sealed.connection.providerId !== provider) return null;
+				if (!sealed || !providers.has(sealed.connection.providerId)) return null;
 				return { connectionId, label: sealed.connection.displayName, sealed: sealed.sealed };
 			}
 		},
@@ -140,7 +156,7 @@ export function openRouterKeysFrom(parts: {
 				signal,
 				onPartial
 			}) =>
-				executeSealed({ open: (material) => vaultOf().open(material), loadProvider }, sealed, {
+				executeSealed(run, sealed, {
 					organizationId,
 					operationId: 'chat.converse',
 					input: { model, messages, maxTokens, ...(reasoning ? { reasoning } : {}), trace, price },
@@ -149,7 +165,30 @@ export function openRouterKeysFrom(parts: {
 					// `chat.converse` declares `streams: 'text'`: with a listener, the executor streams the
 					// reply and still validates the whole (agents stage 8).
 					onPartial
-				})
+				}),
+			async listModels({ organizationId, sealed, signal }) {
+				const listed = await executeSealed(run, sealed, {
+					organizationId,
+					operationId: 'models.list',
+					input: {},
+					signal
+				});
+				if (!listed.ok) return listed;
+				// Read from the seal, not the agent: the list belongs to the connection's provider, and
+				// two agents on one key share it.
+				const provider = providerOfSealed(sealed);
+				if (!provider) {
+					return {
+						ok: false,
+						error: {
+							code: 'invalid-request',
+							message: 'The key does not say which provider it is for.',
+							retryable: false
+						}
+					};
+				}
+				return { ok: true, value: listed.value, provider };
+			}
 		}
 	};
 }
@@ -169,7 +208,7 @@ export async function rekeyAgents(
 	connectionId: string,
 	change: 'reconnected' | 'revoked'
 ): Promise<number> {
-	const keys = openRouterKeys(env).catalogue;
+	const keys = modelKeys(env).catalogue;
 	const key: AgentKey | null =
 		change === 'revoked' ? null : await keys.seal(organizationId, connectionId);
 	const agents = await createAgents(env).list(organizationId, null, agentRules.perOrganisation);
@@ -177,5 +216,7 @@ export async function rekeyAgents(
 		organizationId,
 		agent: { id: listing.agentId, name: listing.name, jurisdiction: listing.jurisdiction }
 	}));
+	// A revoked key's kept model list goes with it; a reconnected one keeps its list until it is
+	// refreshed (thinking's `rekey`).
 	return thinkingFor(env).rekey(scopes, connectionId, key);
 }

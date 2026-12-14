@@ -17,6 +17,7 @@
 		Inbox,
 		MessagesSquare,
 		Receipt as ReceiptIcon,
+		TriangleAlert,
 		Webhook
 	} from '@lucide/svelte';
 	import type { AgentProfile } from '../domain/agent';
@@ -42,7 +43,8 @@
 		addresses,
 		trail,
 		approvals,
-		canManage = true
+		canManage = true,
+		modelKey = Promise.resolve(null)
 	}: {
 		/** Who the agent is, from its home; read before the page renders (it is the ownership check). */
 		agent: Pick<AgentProfile, 'agentId' | 'address' | 'name'>;
@@ -68,6 +70,11 @@
 		 * grant or revoke its waiting actions (stage 6).
 		 */
 		canManage?: boolean;
+		/**
+		 * Whether the agent has a model key (models stage 1): a warning on the Models and budget link
+		 * until it does. Null or pending shows nothing.
+		 */
+		modelKey?: Promise<{ readonly chosen: boolean } | null>;
 	} = $props();
 
 	// The page's one socket to the agent's home (agents stage 8). The chat section starts it, from
@@ -111,6 +118,16 @@
 				class="ml-auto inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
 			>
 				<Brain class="size-4" aria-hidden="true" /> Models and budget
+				{#await modelKey then key}
+					{#if key && !key.chosen}
+						<span
+							class="ml-1 inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive"
+							data-testid="models-link-warning"
+						>
+							<TriangleAlert class="size-3" aria-hidden="true" /> No key
+						</span>
+					{/if}
+				{/await}
 			</a>
 		</div>
 	</div>

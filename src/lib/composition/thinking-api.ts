@@ -6,7 +6,10 @@ import { createAgents } from '$lib/modules/agents/server';
 import { roleHasPermission } from '$lib/modules/auth/server';
 import type { ModelProfile, UsageRecord } from '$lib/modules/thinking/client';
 import {
+	capabilitiesOf,
+	isFree,
 	statusOf,
+	tierOf,
 	ThinkingError,
 	type LedgerScope,
 	type OverviewView,
@@ -85,13 +88,19 @@ function modelView(model: ModelProfile) {
 		maker: model.maker,
 		contextWindow: model.contextWindow,
 		maxOutputTokens: model.maxOutputTokens,
-		capabilities: model.capabilities,
+		capabilities: capabilitiesOf(model),
+		tier: tierOf(model),
+		free: isFree(model),
 		// Micro-USD per million tokens.
 		pricing: model.pricing
 	};
 }
 
-/** An agent's settings on the wire. The organisation id, the agent id, and hosts stay inside. */
+/**
+ * An agent's settings on the wire. The organisation id, the agent id, and sealed keys stay inside.
+ * `models` is the key's model list, as its provider published it (empty with no key, or when the
+ * list can't be read and nothing is cached); `list` says whose list it is and when it was read.
+ */
 export function settingsView(view: SettingsView & { rehearsal: boolean }, canChange: boolean) {
 	return {
 		agent: view.agent,
@@ -103,9 +112,19 @@ export function settingsView(view: SettingsView & { rehearsal: boolean }, canCha
 			key: view.settings.key
 		},
 		keys: view.keys,
-		routes: view.routes,
-		models: view.models.map(modelView),
-		pricedOn: view.pricedOn,
+		routes: view.routes.map((route) => ({
+			task: route.task,
+			label: route.label,
+			description: route.description,
+			models: route.models,
+			default: route.default,
+			overridden: route.overridden,
+			unlisted: route.unlisted
+		})),
+		models: (view.list?.models ?? []).map(modelView),
+		list: view.list
+			? { provider: view.list.provider, listedAt: view.list.listedAt, stale: view.list.stale }
+			: null,
 		keyConnected: view.keyConnected,
 		rehearsal: view.rehearsal,
 		canChange

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	createInMemoryConnectionRepository,
 	createInMemoryCredentialVault,
-	createProviderLoader
+	createProviderLoader,
+	providersWith
 } from '$lib/modules/integrations/server';
 import {
 	createInMemoryThinking,
@@ -31,7 +32,7 @@ import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-o
 import { memoryStorage } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import type { Turns } from '$lib/modules/agents/ports/turns';
 import type { InteractionPoint, Meters, SecurityPoint } from './meters';
-import { openRouterKeysFrom, rehearsalPaceMs, rehearsesWithoutKey } from './thinking';
+import { modelKeysFrom, rehearsalPaceMs, rehearsesWithoutKey } from './thinking';
 import {
 	consumeTurn,
 	mayApprove,
@@ -1410,8 +1411,183 @@ describe('the rehearsal pace (stage 8)', () => {
 	});
 });
 
-describe('the real model path, on a recorded OpenRouter response', () => {
-	/** Scout on Sam's OpenRouter key: sealed, in its ledger, with a budget. No rehearsal. */
+// Recorded from OpenRouter (2026-12-14), the app's one model provider today, and so the provider a
+// key is a connection to here. The suite names no vendor in code: it takes the provider the app would
+// offer as a key, and that provider's own plug-in maps the recordings.
+describe('the real model path, on a recorded provider response', () => {
+	/** The provider an owner's key is a connection to: the app's real `ai.generate` provider. */
+	const [providerId] = providersWith('ai.generate');
+
+	/**
+	 * The provider's `models.list` answer, trimmed to two real entries (each benchmark list cut to its
+	 * first figure). Both can call tools and search the web, so an owner can pick either; Haiku 5.5
+	 * ranks first on the provider's general figure, so it is every everyday task's default.
+	 */
+	const recordedList = {
+		data: [
+			{
+				id: 'anthropic/claude-haiku-5.5',
+				canonical_slug: 'anthropic/claude-haiku-5.5-20261007',
+				hugging_face_id: null,
+				is_open_weight: false,
+				name: 'Anthropic: Claude Haiku 5.5',
+				created: 1791397883,
+				description:
+					"Claude Haiku 5.5 is Anthropic's small, fast model for high-volume, cost-sensitive work such as summarization, subagents, and browser use. It succeeds Claude Haiku 4.5 with stronger coding, computer use, and...",
+				context_length: 1000000,
+				architecture: {
+					modality: 'text+image+file->text',
+					input_modalities: ['text', 'image', 'file'],
+					output_modalities: ['text'],
+					tokenizer: 'Claude',
+					instruct_type: null
+				},
+				pricing: {
+					prompt: '0.0000001',
+					completion: '0.0000005',
+					web_search: '0.01',
+					input_cache_read: '0.00000001',
+					input_cache_write: '0.000000125',
+					input_cache_write_1h: '0.0000002',
+					overrides: [
+						{
+							min_prompt_tokens: 100000,
+							prompt: '0.0000005',
+							completion: '0.0000025',
+							input_cache_read: '0.00000005',
+							input_cache_write: '0.000000625',
+							input_cache_write_1h: '0.000001'
+						}
+					]
+				},
+				top_provider: {
+					context_length: 1000000,
+					max_completion_tokens: 128000,
+					is_moderated: true
+				},
+				per_request_limits: null,
+				supported_parameters: [
+					'include_reasoning',
+					'max_completion_tokens',
+					'max_tokens',
+					'reasoning',
+					'reasoning_effort',
+					'response_format',
+					'stop',
+					'structured_outputs',
+					'tool_choice',
+					'tools',
+					'verbosity'
+				],
+				default_parameters: {},
+				supported_voices: null,
+				knowledge_cutoff: null,
+				expiration_date: null,
+				links: { details: '/api/v1/models/anthropic/claude-haiku-5.5-20261007/endpoints' },
+				endpoints: [
+					'/api/v1/chat/completions',
+					'/api/v1/completions',
+					'/api/v1/messages',
+					'/api/v1/responses'
+				],
+				benchmarks: {
+					design_arena: [
+						{ arena: 'agents', category: 'codetovideo', elo: 1101, win_rate: 41.5, rank: 24 }
+					],
+					artificial_analysis: { intelligence_index: 37 }
+				},
+				reasoning: {
+					mandatory: false,
+					supported_efforts: ['max', 'xhigh', 'high', 'medium', 'low', 'none'],
+					default_effort: 'medium'
+				}
+			},
+			{
+				id: 'meta/muse-ember',
+				canonical_slug: 'meta/muse-ember-20261109',
+				hugging_face_id: null,
+				is_open_weight: false,
+				name: 'Meta: Muse Ember',
+				created: 1794247648,
+				description:
+					'Muse Ember is the smallest and most efficient model from Meta that’s designed for complex reasoning execution and the work agents repeat all day: tool calls, coding agent subtasks, routing,...',
+				context_length: 1048576,
+				architecture: {
+					modality: 'text+image+file+audio+video->text',
+					input_modalities: ['text', 'image', 'video', 'file', 'audio'],
+					output_modalities: ['text'],
+					tokenizer: 'Other',
+					instruct_type: null
+				},
+				pricing: {
+					prompt: '0.0000001',
+					completion: '0.0000005',
+					web_search: '0.0025',
+					input_cache_read: '0.000000004',
+					input_cache_write: '0.000000125'
+				},
+				top_provider: {
+					context_length: 1048576,
+					max_completion_tokens: 943718,
+					is_moderated: true
+				},
+				per_request_limits: null,
+				supported_parameters: [
+					'include_reasoning',
+					'max_tokens',
+					'reasoning',
+					'reasoning_effort',
+					'repetition_penalty',
+					'response_format',
+					'seed',
+					'structured_outputs',
+					'temperature',
+					'tool_choice',
+					'tools',
+					'top_k',
+					'top_p'
+				],
+				default_parameters: {},
+				supported_voices: null,
+				knowledge_cutoff: null,
+				expiration_date: null,
+				links: { details: '/api/v1/models/meta/muse-ember-20261109/endpoints' },
+				endpoints: [
+					'/api/v1/chat/completions',
+					'/api/v1/completions',
+					'/api/v1/messages',
+					'/api/v1/responses'
+				],
+				benchmarks: {
+					design_arena: [{ arena: 'models', category: '3d', elo: 1345, win_rate: 61.5, rank: 12 }],
+					artificial_analysis: { intelligence_index: 36 }
+				},
+				reasoning: {
+					mandatory: true,
+					supported_efforts: ['max', 'xhigh', 'high', 'medium', 'low', 'minimal'],
+					default_effort: 'max'
+				}
+			}
+		]
+	};
+
+	/**
+	 * The provider's HTTP API: its model list from the recording, and every chat call to `chat`.
+	 * `chats` holds the chat calls only, in order.
+	 */
+	function provider(chat: (url: string, init: RequestInit) => Promise<Response>) {
+		const chats: [string, RequestInit][] = [];
+		const fetched = vi.fn(async (input: string | URL | Request, init: RequestInit = {}) => {
+			const url = input instanceof Request ? input.url : String(input);
+			if (new URL(url).pathname.endsWith('/models')) return Response.json(recordedList);
+			chats.push([url, init]);
+			return chat(url, init);
+		});
+		vi.stubGlobal('fetch', fetched);
+		return chats;
+	}
+
+	/** Scout on Sam's key: sealed, in its ledger, with a budget. No rehearsal. */
 	async function scoutOnSamsKey(
 		loadProvider: ReturnType<typeof createProviderLoader> = createProviderLoader(() => undefined)
 	) {
@@ -1420,7 +1596,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 			{
 				id: 'conn-1',
 				organizationId,
-				providerId: 'openrouter',
+				providerId,
 				externalAccountId: null,
 				displayName: 'Personal',
 				authMode: 'api-key',
@@ -1435,7 +1611,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 			}
 		]);
 		const vault = createInMemoryCredentialVault({ 'cred-1': { apiKey: 'sk-or-sam' } });
-		const keys = openRouterKeysFrom({
+		const keys = modelKeysFrom({
 			repository,
 			vault: () => vault,
 			loadProvider
@@ -1457,7 +1633,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		);
 	}
 
-	it("calls Haiku 5.5 on the agent's sealed key, records what OpenRouter charged, and acts", async () => {
+	it("calls Haiku 5.5 on the agent's sealed key, records what the provider charged, and acts", async () => {
 		await scoutOnSamsKey();
 
 		// Recorded from OpenRouter's chat completions API (Haiku 5.5 answering a stage 6 turn).
@@ -1492,22 +1668,22 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 				completion_tokens_details: { reasoning_tokens: 0 }
 			}
 		};
-		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+		const chats = provider(
 			async () =>
 				new Response(JSON.stringify(recording), {
 					status: 200,
 					headers: { 'content-type': 'application/json' }
 				})
 		);
-		vi.stubGlobal('fetch', fetched);
 
 		const messageId = home.post('Create a forum called Allotment Swap');
 		await consumeTurn(ports(), turn(messageId), first);
 
-		// One call, straight to OpenRouter, on Sam's key, for Haiku 5.5.
-		expect(fetched).toHaveBeenCalledOnce();
-		const [url, init] = fetched.mock.calls[0];
-		expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+		// One call, straight to the provider's chat completions, on Sam's key, for Haiku 5.5: the
+		// default plan route's first model, from the provider's own list.
+		expect(chats).toHaveLength(1);
+		const [url, init] = chats[0];
+		expect(new URL(url).pathname).toBe('/api/v1/chat/completions');
 		expect(new Headers(init.headers).get('authorization')).toBe('Bearer sk-or-sam');
 		const sent = JSON.parse(init.body as string) as { model: string; messages: unknown[] };
 		expect(sent.model).toBe('anthropic/claude-haiku-5.5');
@@ -1520,7 +1696,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 
 		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
 		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
-		// What OpenRouter charged ($0.0000642) is what the owner paid, in micro-USD.
+		// What the provider charged ($0.0000642) is what the owner paid, in micro-USD.
 		expect(recorded.interaction).toEqual([
 			expect.objectContaining({
 				outcome: 'completed',
@@ -1538,7 +1714,10 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 	const answerText =
 		'{"say":"I\'ll create the Allotment Swap forum for the organisation.","actions":[{"tool":"create_forum","title":"Allotment Swap","visibility":"organisation"}]}';
 
-	/** OpenRouter's server-sent events for `pieces`: comments, deltas, a finish, usage, `[DONE]`. */
+	/**
+	 * The provider's server-sent events for `pieces`: comments, deltas, a finish, usage, `[DONE]`.
+	 * (OpenRouter's keep-alive comment names itself; any comment line is ignored the same way.)
+	 */
 	function sse(pieces: readonly string[], ending: 'done' | 'error' = 'done'): Response {
 		const event = (body: Record<string, unknown>) =>
 			`data: ${JSON.stringify({ id: 'gen-1765540800-Hk55str3am', model: 'anthropic/claude-haiku-5.5', object: 'chat.completion.chunk', ...body })}\n\n`;
@@ -1546,7 +1725,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 			event({
 				choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: finish }]
 			});
-		const lines = [': OPENROUTER PROCESSING\n\n', ...pieces.map((piece) => delta(piece))];
+		const lines = [': PROCESSING\n\n', ...pieces.map((piece) => delta(piece))];
 		if (ending === 'error') {
 			lines.push(
 				event({
@@ -1576,17 +1755,14 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 	it('streams a watched turn over SSE, relays its words, and acts on the validated whole', async () => {
 		await scoutOnSamsKey();
 		home.watchers = 1;
-		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
-			sse(inPieces(answerText, 11))
-		);
-		vi.stubGlobal('fetch', fetched);
+		const chats = provider(async () => sse(inPieces(answerText, 11)));
 		let clock = at.getTime();
 
 		const messageId = home.post('Create a forum called Allotment Swap');
 		await consumeTurn(ports({ now: () => new Date((clock += 90)) }), turn(messageId), first);
 
-		expect(fetched).toHaveBeenCalledOnce();
-		expect(JSON.parse(fetched.mock.calls[0][1].body as string)).toMatchObject({
+		expect(chats).toHaveLength(1);
+		expect(JSON.parse(chats[0][1].body as string)).toMatchObject({
 			model: 'anthropic/claude-haiku-5.5',
 			stream: true,
 			usage: { include: true }
@@ -1600,7 +1776,7 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		expect(home.streamed.every((chunk) => chunk.causeId === messageId && chunk.attempt === 1)).toBe(
 			true
 		);
-		// The action came from the whole answer, once, and the cost is what OpenRouter reported.
+		// The action came from the whole answer, once, and the cost is what the provider reported.
 		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
 		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
 		expect(recorded.interaction).toEqual([
@@ -1618,21 +1794,16 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 	it('acts on nothing when every stream fails part-way, whatever the watchers were shown', async () => {
 		await scoutOnSamsKey();
 		home.watchers = 1;
-		// Each model gets as far as a whole-looking proposal's first half, then the host drops.
-		const fetched = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () =>
-			sse(inPieces(answerText, 11).slice(0, 8), 'error')
-		);
-		vi.stubGlobal('fetch', fetched);
+		// Each model gets as far as a whole-looking proposal's first half, then the provider drops.
+		const chats = provider(async () => sse(inPieces(answerText, 11).slice(0, 8), 'error'));
 		let clock = at.getTime();
 
 		const messageId = home.post('Create a forum called Allotment Swap');
 		await consumeTurn(ports({ now: () => new Date((clock += 300)) }), turn(messageId), first);
 
 		// Every model in the plan route was tried, each under its own attempt.
-		expect(fetched.mock.calls.length).toBeGreaterThan(1);
-		expect(new Set(home.streamed.map((chunk) => chunk.attempt)).size).toBe(
-			fetched.mock.calls.length
-		);
+		expect(chats.length).toBeGreaterThan(1);
+		expect(new Set(home.streamed.map((chunk) => chunk.attempt)).size).toBe(chats.length);
 		expect(home.streamed.length).toBeGreaterThan(0);
 		// Nothing of it was stored, parsed, or acted on.
 		expect(home.messages.get(messageId)).toMatchObject({
@@ -1683,6 +1854,10 @@ describe('the real model path, on a recorded OpenRouter response', () => {
 		};
 		await scoutOnSamsKey(twoFaced);
 		home.watchers = 1;
+		// The model list is still the provider's; the chat never reaches it.
+		provider(async () => {
+			throw new Error('chat.converse is the two-faced plug-in, not HTTP');
+		});
 
 		const messageId = home.post('Create a forum called Allotment Swap');
 		await consumeTurn(ports(), turn(messageId), first);

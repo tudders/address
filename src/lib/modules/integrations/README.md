@@ -8,6 +8,37 @@ Every provider declares a versioned manifest, implements only the capabilities i
 passes the shared contract suite. The control plane loads provider metadata; execution runtimes load
 provider implementations through the generated registry.
 
+## Capability contracts: `ai.generate`
+
+Some capabilities own their operations, so a product can run them on any provider's connection
+without knowing which provider it is (models stage 1). `domain/ai-generate.ts` defines the
+`ai.generate` contract:
+
+- `chat.converse`: a conversation turn (messages, `maxTokens`, `reasoning` `none` … `max`, `tools`,
+  `toolChoice`, `webSearch`) answered with text, `toolCalls`, `citations`, and usage (tokens, cost,
+  searches). It streams `text`.
+- `models.list`: every model the account can converse with, as `ListedModel` (identity, limits,
+  modalities, tools, search, reasoning, structure, sampling, prices per million tokens, moderation,
+  the provider's benchmarks as `evidence`, and the provider's own entry as `source`).
+
+A provider declaring `ai.generate` declares both, with exactly these definitions;
+`validateProviderContract` fails it otherwise. It may add operations of its own. `server.ts` exports
+the TypeScript shapes (`ConverseInput`, `ConverseOutput`, `ListedModel`, `ModelsListOutput`,
+`Effort`), `providersWith(capability, settings?)` (the provider ids declaring a capability), and
+`providerOfSealed(sealed)` (the provider inside a sealed connection, read without opening it).
+
+## Test-only providers
+
+A manifest may say `testOnly: true`. Such a provider exists only in the E2E run, when the app's
+`APP_ENV` is `test`: `integrationManifestsFor(settings)` lists it, `providersWith` names it, and the
+provider loader loads it, so it can be connected and run. Everywhere else the loader refuses it
+before importing its code and the catalogue (`integrationManifests`, `integrationManifestsFor`
+without that setting) does not list it, so a stored connection or a forged form naming it fails as an
+unknown provider. `test-models-a` and `test-models-b` are the two today: `ai.generate` over fixed,
+real-shaped lists (`adapters/providers/_test-models/`), steered by the API key (`drop:<model-id>`,
+`fail-list`). They are made with `bun run integration:new` like any provider; their shared code sits
+in an `_`-prefixed folder, which the registry generator and the layout check pass over.
+
 ## Two ways to add an integration
 
 Most integrations are an HTTP API behind an API key or an OAuth client-credentials exchange, and

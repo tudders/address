@@ -1,0 +1,30 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"id":"call_recorded","type":"function","function":{"name":"get_time","arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"{\""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"time"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"Zone"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"\":\""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"Asia"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"/T"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"ok"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"yo"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"\"}"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"completed"}]}
+
+data: {"id":"gen-recorded","object":"chat.completion.chunk","created":1797252619,"model":"openai/gpt-6.1-terra","provider":"OpenAI","service_tier":"default","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"completed"}],"usage":{"prompt_tokens":73,"completion_tokens":22,"total_tokens":95,"cost":0.000183,"is_byok":false,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.000183,"upstream_inference_prompt_cost":0.000073,"upstream_inference_completions_cost":0.00011},"completion_tokens_details":{"reasoning_tokens":0,"image_tokens":0,"audio_tokens":0}}}
+
+data: [DONE]
+

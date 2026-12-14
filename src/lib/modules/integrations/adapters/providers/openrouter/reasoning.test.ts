@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createValidator } from '$lib/shared/validation';
-import { chatConverse } from './operations';
+import { chatConverse } from '../../../domain/ai-generate';
 import { createProvider } from './provider';
 
 // How much a reasoning model thinks, and what an answer cut off at the token limit looks like
 // (recall R1's evaluation, 2026-12-14). Left to its default, Haiku 5.5 spent a whole 4,096-token
 // extraction allowance reasoning and returned no text with `finish_reason: "length"`, which was
 // passed on as an empty answer. Muse Ember's reasoning is mandatory: it refuses `none` with a 400.
+// The caller fits the effort to what the model's list entry accepts (models stage 1), so the plug-in
+// sends what it is given and no longer retries a refusal with `minimal`.
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -73,35 +75,30 @@ describe('chat.converse, reasoning', () => {
 		expect(sent(fetched, 1)).not.toHaveProperty('reasoning');
 	});
 
-	it('asks once more with minimal when the model refuses to stop reasoning', async () => {
-		const fetched = answers(mandatory, answered('{"items":[]}'));
-
-		const result = await converse({ reasoning: 'none' });
-
-		expect(result).toMatchObject({ ok: true, value: { text: '{"items":[]}' } });
-		expect(fetched).toHaveBeenCalledTimes(2);
-		expect(sent(fetched, 1).reasoning).toEqual({ effort: 'minimal' });
-	});
-
-	it('does not ask again for any other refusal, or for an effort other than none', async () => {
-		const other = () =>
-			Response.json({ error: { code: 400, message: 'Bad model.' } }, { status: 400 });
-		const fetched = answers(other, mandatory);
+	it('asks only once, as told: a model that refuses the effort is refused, not retried', async () => {
+		const fetched = answers(mandatory, mandatory);
 
 		expect(await converse({ reasoning: 'none' })).toMatchObject({
 			ok: false,
 			error: { code: 'invalid-request' }
 		});
-		expect(await converse({ reasoning: 'low' })).toMatchObject({
-			ok: false,
-			error: { code: 'invalid-request' }
-		});
-		expect(fetched).toHaveBeenCalledTimes(2);
+		expect(fetched).toHaveBeenCalledTimes(1);
 	});
 
-	it('takes only the efforts OpenRouter knows', () => {
+	it('passes xhigh and max on as they are', async () => {
+		const fetched = answers(answered('{}'), answered('{}'));
+
+		await converse({ reasoning: 'xhigh' });
+		await converse({ reasoning: 'max' });
+
+		expect(sent(fetched, 0).reasoning).toEqual({ effort: 'xhigh' });
+		expect(sent(fetched, 1).reasoning).toEqual({ effort: 'max' });
+	});
+
+	it('takes only the efforts the contract knows', () => {
 		const input = createValidator(chatConverse.input);
-		expect(input.parse({ model, messages, reasoning: 'minimal' }).ok).toBe(true);
+		for (const reasoning of ['minimal', 'xhigh', 'max'])
+			expect(input.parse({ model, messages, reasoning }).ok).toBe(true);
 		expect(input.parse({ model, messages, reasoning: 'maximum' }).ok).toBe(false);
 	});
 });

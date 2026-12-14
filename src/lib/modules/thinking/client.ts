@@ -3,13 +3,24 @@
 export { budgetRules, defaultDailyBudget, dayOf } from './domain/budget';
 export { formatUsd, microUsdPerUsd, usdToMicro, type MicroUsd } from './domain/money';
 export type { AgentRef } from './domain/agent';
-export type {
-	ModelCapability,
-	ModelId,
-	ModelProfile,
-	ThinkingMessage,
-	TokenUsage
+export {
+	capabilitiesOf,
+	isFree,
+	isSelectable,
+	modelCapabilities,
+	modelTiers,
+	reasoningEfforts,
+	tierOf,
+	type ModelCapability,
+	type ModelEvidence,
+	type ModelId,
+	type ModelProfile,
+	type ModelTier,
+	type ReasoningEffort,
+	type ThinkingMessage,
+	type TokenUsage
 } from './domain/model';
+export type { ModelList } from './ports/model-catalogue';
 export {
 	verdicts,
 	type ContentPart,

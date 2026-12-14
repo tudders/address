@@ -17,7 +17,9 @@
 		{ "binding": "AUTH_KV" },
 		{ "binding": "DIAGNOSTICS_KV" },
 		// Inbound mail routes: issued local part -> { agentId, addressId } (ADR 0007).
-		{ "binding": "MAIL_ROUTES" }
+		{ "binding": "MAIL_ROUTES" },
+		// Each model key's list of models, from its provider (models stage 1).
+		{ "binding": "MODELS_KV" }
 	],
 	"r2_buckets": [{ "binding": "FILES" }],
 	"durable_objects": {

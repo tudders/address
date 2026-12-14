@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { LedgerScope } from '../../domain/agent';
 import type { ModelProfile } from '../../domain/model';
+import { aModel } from '../../domain/model.testing';
 import type { ReservationRequest } from '../../ports/usage-ledger';
 import { LedgerStore, ledgerMigrations, reservationTtlMs, schemaVersion } from './ledger-store';
 import { memoryStorage } from './memory-storage';
@@ -11,16 +12,11 @@ import { dayMs, migrate } from './sql';
 // run the store's real SQL against Node's SQLite, with the same engine as the Workers runtime.
 
 function model(id: string, input: number, output: number): ModelProfile {
-	return {
-		id,
-		name: id,
-		host: 'test',
+	return aModel(id, {
+		provider: 'test',
 		maker: 'test',
-		contextWindow: 200_000,
-		maxOutputTokens: 8_192,
-		capabilities: [],
 		pricing: { input, output, cachedInput: input / 10, cacheWrite: input }
-	};
+	});
 }
 
 // $1 in / $5 out per Mtok: 2,000 prompt tokens + 1,000 answer tokens reserve 7,000 µ$.

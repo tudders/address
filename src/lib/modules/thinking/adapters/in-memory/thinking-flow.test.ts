@@ -1,16 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { ThinkingDependencies } from '../../application/dependencies';
-import { changeSettings, viewSettings } from '../../application/settings';
+import { changeSettings, refreshModels, viewSettings } from '../../application/settings';
 import { think, type ThinkInput } from '../../application/think';
 import { viewOverview, viewUsage } from '../../application/usage-report';
 import type { LedgerScope } from '../../domain/agent';
 import { InvalidSettingsError, InvalidThoughtError } from '../../domain/errors';
 import type { ModelProfile } from '../../domain/model';
+import { aModel, general, priced } from '../../domain/model.testing';
 import type { PromptPart } from '../../domain/prompt';
-import type { ModelCatalogue } from '../../ports/model-catalogue';
 import type { PromptScreen } from '../../ports/prompt-screen';
 import { createInMemoryLedger, type InMemoryLedger } from './ledger';
+import { createInMemoryCatalogue, type InMemoryCatalogue } from './model-catalogue';
 import { createFakeGateway, type Scripted } from './model-gateway';
 import { createHeuristicScreen } from './prompt-screen';
 
@@ -19,29 +20,22 @@ import { createHeuristicScreen } from './prompt-screen';
 // rollup, with no model and no Durable Object. It lives beside the adapters because application
 // code may not import them.
 
-function model(id: string, input: number, output: number): ModelProfile {
-	return {
-		id,
-		name: id,
-		host: 'test',
-		maker: id.split('/')[0],
-		contextWindow: 200_000,
-		maxOutputTokens: 8_192,
-		capabilities: ['tools'],
-		pricing: { input, output, cachedInput: input / 10, cacheWrite: input }
-	};
+function model(id: string, input: number, output: number, score: number): ModelProfile {
+	return aModel(id, {
+		provider: 'test-provider',
+		pricing: priced(input, output),
+		evidence: general(score),
+		// Reasons, at whatever effort it is asked for (the provider publishes no list).
+		reasoning: { supported: true }
+	});
 }
 
-const fast = model('lab/fast', 1_000_000, 5_000_000);
-const backup = model('other/backup', 100_000, 500_000);
-const deep = model('lab/deep', 5_000_000, 25_000_000);
-
-const catalogue: ModelCatalogue = {
-	pricedOn: '2026-12-09',
-	list: () => [fast, backup, deep],
-	find: (id) => [fast, backup, deep].find((entry) => entry.id === id),
-	recommended: () => ({ reply: [fast.id, backup.id], plan: [deep.id, fast.id] })
-};
+// The provider's list. By the default rule (cheapest first), everyday tasks go to `fast` then
+// `backup` (same input price, dearer output, another maker); hard reasoning to `deep` (flagship).
+const fast = model('lab/fast', 1_000_000, 5_000_000, 50);
+const backup = model('other/backup', 1_000_000, 6_000_000, 40);
+const deep = model('lab/deep', 5_000_000, 25_000_000, 60);
+const listed = [fast, backup, deep];
 
 const now = new Date('2026-12-09T12:00:00Z');
 
@@ -64,6 +58,7 @@ const ask = (content: string, overrides: Partial<ThinkInput> = {}): ThinkInput =
 });
 
 let ledger: InMemoryLedger;
+let catalogue: InMemoryCatalogue;
 let ids: number;
 
 function deps(
@@ -75,7 +70,7 @@ function deps(
 } {
 	return {
 		catalogue,
-		gateway: createFakeGateway({ host: 'test', script }),
+		gateway: createFakeGateway({ script }),
 		keys: {
 			list: async () => [{ connectionId: 'conn-1', label: 'Personal' }],
 			seal: async (_organizationId, connectionId) =>
@@ -83,8 +78,10 @@ function deps(
 					? { connectionId, label: 'Personal', sealed: `sealed:${connectionId}` }
 					: null
 		},
-		// "Connected" in these tests means routing as if keyed: the fake gateway answers either way.
+		// "Connected" in these tests means routing as if keyed: the fake gateway answers either way, and
+		// an agent with no key rehearses on the same list.
 		rehearsal: connected,
+		rehearsalModels: listed,
 		ledger,
 		settings: ledger,
 		rollup: ledger.rollup,
@@ -97,6 +94,7 @@ function deps(
 beforeEach(() => {
 	ids = 0;
 	ledger = createInMemoryLedger(() => `r-${++ids}`);
+	catalogue = createInMemoryCatalogue({ models: listed, now: () => now });
 });
 
 describe('think', () => {
@@ -132,7 +130,7 @@ describe('think', () => {
 		expect(ledger.held).toEqual([]);
 	});
 
-	it('prices the tokens from the catalogue when the host reports no cost', async () => {
+	it('prices the tokens from the list when the provider reports no cost', async () => {
 		const thought = await think(
 			deps(() => ({ text: 'ok' })),
 			ask('hello')
@@ -303,19 +301,27 @@ describe('think', () => {
 	});
 
 	it("refuses once the agent's own budget is spent, while another agent keeps thinking", async () => {
-		const world = deps(() => ({ text: 'ok', reportedCostMicroUsd: 600 }));
+		// The owner put a dearer model first; a tenth-the-price one follows it.
+		const thrifty = model('other/thrifty', 100_000, 500_000, 40);
+		const world = {
+			...deps(() => ({ text: 'ok', reportedCostMicroUsd: 600 })),
+			rehearsalModels: [...listed, thrifty]
+		};
 		await changeSettings(world, {
 			scope: scout,
 			actor: 'user:alice',
-			settings: { routes: [], dailyBudgetMicroUsd: 8_000 }
+			settings: {
+				routes: [{ task: 'reply', models: [fast.id, thrifty.id] }],
+				dailyBudgetMicroUsd: 8_000
+			}
 		});
-		// Each reply reserves its worst case (about 5,100 µ$ on `fast`, 500 on `backup`) and settles
-		// at 600. Near the cap the cheaper backup still fits; then nothing does.
+		// Each reply reserves its worst case (about 5,100 µ$ on `fast`, 500 on `thrifty`) and settles
+		// at 600. Near the cap the cheaper fallback still fits; then nothing does.
 		const results = [];
 		for (let i = 0; i < 20; i++) results.push(await think(world, ask('hello')));
 		const answeredBy = results.flatMap((r) => (r.ok ? [r.model] : []));
 		expect(answeredBy.slice(0, 5)).toEqual(Array(5).fill(fast.id));
-		expect(answeredBy).toContain(backup.id);
+		expect(answeredBy).toContain(thrifty.id);
 		const refused = results.find((r) => !r.ok);
 		expect(refused).toMatchObject({
 			ok: false,
@@ -330,7 +336,7 @@ describe('think', () => {
 		expect(await think(world, ask('hello', { agent: atlas.agent }))).toMatchObject({ ok: true });
 	});
 
-	it("routes by the agent's own settings, and every other agent by the recommendation", async () => {
+	it("routes by the agent's own settings, and every other agent by the default", async () => {
 		const world = deps(() => ({ text: 'ok', reportedCostMicroUsd: 1 }));
 		await changeSettings(world, {
 			scope: scout,
@@ -347,11 +353,14 @@ describe('think', () => {
 		const plan = await think(world, ask('plan it', { task: 'plan' }));
 		const atlasPlan = await think(world, ask('plan it', { task: 'plan', agent: atlas.agent }));
 		const triage = await think(world, ask('sort these', { task: 'triage' }));
-		expect([reply, plan, atlasPlan, triage].map((t) => t.ok && t.model)).toEqual([
+		const reason = await think(world, ask('prove it', { task: 'reason', agent: atlas.agent }));
+		expect([reply, plan, atlasPlan, triage, reason].map((t) => t.ok && t.model)).toEqual([
 			backup.id,
 			fast.id,
-			deep.id,
-			backup.id
+			fast.id,
+			backup.id,
+			// Hard reasoning defaults to the flagship tier.
+			deep.id
 		]);
 	});
 
@@ -640,11 +649,11 @@ describe('settings', () => {
 			models: [fast.id, backup.id],
 			overridden: false
 		});
-		// A known task the recommendation does not route borrows the reply route.
+		// A known task with the same needs and tiers as a reply gets the same default.
 		expect(view.routes.find((r) => r.task === 'classify')?.models).toEqual([fast.id, backup.id]);
 	});
 
-	it('does not store a route that equals the recommendation, so it keeps following it', async () => {
+	it('does not store a route that equals the default, so it keeps following it', async () => {
 		const world = deps();
 		const stored = await changeSettings(world, {
 			scope: scout,
@@ -663,7 +672,7 @@ describe('settings', () => {
 		expect((await viewSettings(world, atlas)).settings.version).toBe(0);
 	});
 
-	it("refuses a model the catalogue can't price", async () => {
+	it("refuses a model the provider doesn't list", async () => {
 		await expect(
 			changeSettings(deps(), {
 				scope: scout,
@@ -723,5 +732,249 @@ describe('usage', () => {
 		});
 		expect(overview.report.totals.today.calls).toBe(3);
 		expect((await viewOverview(world, 'org-2', 7)).agents).toEqual([]);
+	});
+});
+
+describe("an agent on a key thinks over its provider's list (models stage 1)", () => {
+	const settings = { routes: [], dailyBudgetMicroUsd: 1_000_000 };
+
+	/** Scout on `conn-1`, in a world that never rehearses. */
+	async function keyed(script?: Scripted) {
+		const world = { ...deps(script), rehearsal: false };
+		await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings,
+			connectionId: 'conn-1'
+		});
+		return world;
+	}
+
+	it('reads the list once per thought, even when a model fails over to the next', async () => {
+		const world = await keyed((request) =>
+			request.model.id === fast.id
+				? { kind: 'unavailable', message: 'Down.', retryable: true }
+				: { text: 'Backup here.' }
+		);
+		const before = catalogue.reads.length;
+
+		const thought = await think(world, ask('hello'));
+
+		expect(thought).toMatchObject({ ok: true, model: backup.id, attempts: 2 });
+		expect(catalogue.reads.length - before).toBe(1);
+		const read = catalogue.reads.at(-1)!;
+		expect(read).toMatchObject({ organizationId: 'org-1', connectionId: 'conn-1' });
+		// The seal is asked of the agent's ledger only if the provider has to be read.
+		expect(typeof read.sealed).toBe('function');
+		expect(await (read.sealed as () => Promise<string | null>)()).toBe('sealed:conn-1');
+	});
+
+	it('is refused, retryably, with no model called, when the list cannot be read and none is kept', async () => {
+		const world = await keyed();
+		catalogue.set('conn-1', null);
+
+		const thought = await think(world, ask('hello'));
+
+		expect(thought).toMatchObject({
+			ok: false,
+			attempts: 0,
+			refusal: {
+				code: 'models_unlisted',
+				message: "The model provider's list could not be read just now.",
+				retryable: true
+			}
+		});
+		expect(world.gateway.requests).toEqual([]);
+	});
+
+	it('keeps thinking on a list kept from earlier when the provider cannot be read', async () => {
+		const world = await keyed();
+		catalogue.set('conn-1', listed, true);
+		expect(await think(world, ask('hello'))).toMatchObject({ ok: true, model: fast.id });
+	});
+
+	it('skips a chosen model the provider no longer lists, and marks it on the settings page', async () => {
+		const world = await keyed(() => ({ text: 'ok' }));
+		await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { ...settings, routes: [{ task: 'reply', models: [backup.id, fast.id] }] }
+		});
+		catalogue.set('conn-1', [fast, deep]);
+
+		expect(await think(world, ask('hello'))).toMatchObject({ ok: true, model: fast.id });
+		const view = await viewSettings(world, scout);
+		expect(view.routes.find((r) => r.task === 'reply')).toMatchObject({
+			models: [fast.id],
+			overridden: true,
+			unlisted: [backup.id]
+		});
+	});
+
+	it('falls back to the default when the provider lists none of the chosen models', async () => {
+		const world = await keyed(() => ({ text: 'ok' }));
+		await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { ...settings, routes: [{ task: 'reply', models: [backup.id] }] }
+		});
+		const other = model('third/one', 200_000, 400_000, 45);
+		catalogue.set('conn-1', [other]);
+
+		expect(await think(world, ask('hello'))).toMatchObject({ ok: true, model: other.id });
+		const reply = (await viewSettings(world, scout)).routes.find((r) => r.task === 'reply');
+		expect(reply).toMatchObject({ models: [other.id], default: [other.id], unlisted: [backup.id] });
+	});
+
+	it('asks a model that must reason for the least it accepts when the task asks for none', async () => {
+		const world = await keyed(() => ({ text: '{"items":[]}' }));
+		const flash = aModel('google/gemini-3.8-flash', {
+			reasoning: { supported: true, mandatory: true, efforts: ['high', 'medium', 'low'] },
+			pricing: priced(825_000, 4_125_000)
+		});
+		catalogue.set('conn-1', [flash]);
+
+		await think(world, ask('Extract the facts.', { task: 'extract' }));
+
+		expect(world.gateway.requests[0]).toMatchObject({ model: { id: flash.id }, reasoning: 'low' });
+	});
+
+	it("asks for the model's largest answer when the task's cap is larger, and reserves for that", async () => {
+		const world = await keyed(() => ({ text: 'ok' }));
+		const short = model('lab/short', 1_000_000, 5_000_000, 50);
+		catalogue.set('conn-1', [{ ...short, maxOutputTokens: 100 }]);
+
+		await think(world, ask('hello'));
+
+		expect(world.gateway.requests[0].maxOutputTokens).toBe(100);
+	});
+
+	it("records the provider the model was listed by in the ledger's host column", async () => {
+		const world = await keyed(() => ({ text: 'ok' }));
+		await think(world, ask('hello'));
+		expect(ledger.records.at(-1)).toMatchObject({ model: fast.id, host: 'test-provider' });
+	});
+
+	it('shows the list with its time, and each task with its default', async () => {
+		const world = await keyed();
+		const view = await viewSettings(world, scout);
+		expect(view.list).toMatchObject({ provider: 'test-provider', listedAt: now, stale: false });
+		expect(view.list?.models.map((m) => m.id)).toEqual(listed.map((m) => m.id));
+		expect(view.routes.find((r) => r.task === 'reply')).toEqual({
+			task: 'reply',
+			label: 'Chat reply',
+			description: expect.any(String),
+			needs: [],
+			models: [fast.id, backup.id],
+			default: [fast.id, backup.id],
+			overridden: false,
+			unlisted: []
+		});
+		expect(view.routes.find((r) => r.task === 'plan')?.needs).toEqual(['structured-output']);
+		expect(view.routes.find((r) => r.task === 'reason')?.default).toEqual([deep.id]);
+	});
+
+	it('shows no list for an agent with no key, and for a list that cannot be read', async () => {
+		const unkeyed = { ...deps(), rehearsal: false };
+		expect(await viewSettings(unkeyed, atlas)).toMatchObject({ keyConnected: false, list: null });
+
+		const world = await keyed();
+		await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { ...settings, routes: [{ task: 'reply', models: [backup.id] }] }
+		});
+		catalogue.set('conn-1', null);
+		const view = await viewSettings(world, scout);
+		expect(view).toMatchObject({ keyConnected: true, list: null });
+		expect(view.routes.find((r) => r.task === 'reply')).toMatchObject({
+			models: [backup.id],
+			default: [],
+			unlisted: []
+		});
+	});
+
+	it('re-reads the list from the provider when the owner asks', async () => {
+		const world = await keyed();
+		const refreshed = await refreshModels(world, scout);
+		expect(refreshed?.models).toHaveLength(3);
+		expect(catalogue.reads.at(-1)).toMatchObject({ connectionId: 'conn-1', refresh: true });
+		expect(await refreshModels({ ...deps(), rehearsal: false }, atlas)).toBeNull();
+	});
+
+	it('refuses a model without the structure plan needs, and saves nothing', async () => {
+		const shapeless = aModel('lab/shapeless', { structure: { schema: false, json: true } });
+		const world = await keyed();
+		catalogue.set('conn-1', [...listed, shapeless]);
+		const before = (await ledger.read(scout)).version;
+
+		await expect(
+			changeSettings(world, {
+				scope: scout,
+				actor: 'user:alice',
+				settings: { ...settings, routes: [{ task: 'plan', models: [shapeless.id] }] }
+			})
+		).rejects.toThrow("This model can't answer in the structure plan needs.");
+		expect((await ledger.read(scout)).version).toBe(before);
+	});
+
+	it('saves a free model for extraction', async () => {
+		const free = aModel('meta/muse-ember-1.1:free', { pricing: priced(0, 0) });
+		const world = await keyed();
+		catalogue.set('conn-1', [...listed, free]);
+		const stored = await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { ...settings, routes: [{ task: 'extract', models: [free.id, fast.id] }] }
+		});
+		expect(stored.routes).toEqual([{ task: 'extract', models: [free.id, fast.id] }]);
+	});
+
+	it('checks a change against the list of the key being chosen', async () => {
+		const world = { ...deps(), rehearsal: false };
+		catalogue.set('conn-1', [backup]);
+		await expect(
+			changeSettings(world, {
+				scope: scout,
+				actor: 'user:alice',
+				settings: { ...settings, routes: [{ task: 'reply', models: [fast.id] }] },
+				connectionId: 'conn-1'
+			})
+		).rejects.toThrow(`"${fast.id}" is not offered by this provider.`);
+	});
+
+	it('refuses to choose models with no key in production', async () => {
+		await expect(
+			changeSettings(
+				{ ...deps(), rehearsal: false },
+				{
+					scope: scout,
+					actor: 'user:alice',
+					settings: { ...settings, routes: [{ task: 'reply', models: [fast.id] }] }
+				}
+			)
+		).rejects.toThrow('Choose a model key before choosing models.');
+	});
+
+	it('still saves a budget while the list cannot be read, but no new route', async () => {
+		const world = await keyed();
+		const chosen = { ...settings, routes: [{ task: 'reply', models: [backup.id] }] };
+		await changeSettings(world, { scope: scout, actor: 'user:alice', settings: chosen });
+		catalogue.set('conn-1', null);
+
+		const saved = await changeSettings(world, {
+			scope: scout,
+			actor: 'user:alice',
+			settings: { ...chosen, dailyBudgetMicroUsd: 2_000_000 }
+		});
+		expect(saved).toMatchObject({ dailyBudgetMicroUsd: 2_000_000, routes: chosen.routes });
+
+		await expect(
+			changeSettings(world, {
+				scope: scout,
+				actor: 'user:alice',
+				settings: { ...chosen, routes: [{ task: 'reply', models: [fast.id] }] }
+			})
+		).rejects.toThrow("The model provider's list could not be read just now.");
 	});
 });

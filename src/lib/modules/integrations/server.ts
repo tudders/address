@@ -34,10 +34,28 @@ import type { ListAvailableOperationsInput } from './application/list-available-
 export { executeOperation, type ExecuteOperationInput } from './application/execute-operation';
 export {
 	executeSealed,
+	providerOfSealed,
 	sealConnection,
 	type SealConnectionInput,
 	type SealedDependencies
 } from './application/sealed-connection';
+export {
+	integrationManifestsFor,
+	providersWith,
+	testProvidersEnabled
+} from './adapters/integration-catalog';
+export type {
+	Citation,
+	ConverseInput,
+	ConverseOutput,
+	ConverseTool,
+	Effort,
+	ListedModel,
+	ModelsListOutput,
+	ToolCall,
+	ToolChoice
+} from './domain/ai-generate';
+export { EFFORTS } from './domain/ai-generate';
 export {
 	listAvailableOperations,
 	type AvailableOperation,
@@ -108,6 +126,7 @@ export type {
 } from './ports/execution-recorder';
 export type { LanguageModel, GenerationInput, GenerationResult } from './ports/language-model';
 export type {
+	AppSettingReader,
 	IntegrationProvider,
 	IntegrationExecutionContext,
 	IntegrationOperationHandler,

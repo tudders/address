@@ -1,10 +1,18 @@
-// One agent's thinking: which model thinks for each task, its daily budget, and what its thinking
-// cost. A protocol adapter: it reads a form, validates it, names a use case, and turns the result
-// into a message. Changing models or the budget is gated server-side on the admin permission.
+// One agent's thinking: which models think for each task, chosen from its key's model list, its
+// daily budget, and what its thinking cost. A protocol adapter: it reads a form, validates it, names
+// a use case, and turns the result into a message. Changing models or the budget, and refreshing the
+// list, are gated server-side on the admin permission.
 
 import { canChangeThinking, scopeOf } from '$lib/composition/thinking-api';
 import { thinkingFor } from '$lib/composition/thinking';
-import { formatUsd, routingRules, taskKinds, usdToMicro } from '$lib/modules/thinking/client';
+import {
+	formatUsd,
+	routingRules,
+	taskKinds,
+	usdToMicro,
+	type TaskKind,
+	type TaskRoute
+} from '$lib/modules/thinking/client';
 import {
 	InvalidSettingsError,
 	ThinkingError,
@@ -43,19 +51,48 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
 	};
 };
 
-// One select per known task (`route-<task>`), plus the budget in dollars as typed.
+// One route per known task (`route-<task>`): model ids in order, comma-separated, or empty for the
+// default. A task left out of the form keeps what it has. Plus the budget in dollars as typed.
 const settingsForm = createValidator<Record<string, string>>({
 	type: 'object',
 	properties: {
 		dailyBudgetUsd: { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,6})?$' },
 		...Object.fromEntries(
-			taskKinds.map((task) => [`route-${task}`, { type: 'string', minLength: 1, maxLength: 200 }])
+			taskKinds.map((task) => [
+				`route-${task}`,
+				{ type: 'string', maxLength: (routingRules.maxModelsPerRoute + 1) * 201 }
+			])
 		)
 	},
 	required: ['dailyBudgetUsd'],
 	additionalProperties: false,
-	errorMessage: 'Choose a model for each task and a daily budget in dollars, like 2 or 0.50.'
+	errorMessage: 'Choose models for each task and a daily budget in dollars, like 2 or 0.50.'
 });
+
+/** The routes a save asks for: each task in the form as posted, every other as it was. */
+function routesFrom(
+	form: Record<string, string>,
+	stored: readonly TaskRoute[]
+): readonly TaskRoute[] {
+	const posted = new Map<TaskKind, string[]>(
+		taskKinds.flatMap((task) => {
+			const raw = form[`route-${task}`];
+			if (raw === undefined) return [];
+			const models = raw
+				.split(',')
+				.map((id) => id.trim())
+				.filter(Boolean);
+			return [[task, models] as [TaskKind, string[]]];
+		})
+	);
+	return [
+		...stored.filter((route) => !posted.has(route.task)),
+		// An empty route is the default: nothing is stored, so the task follows the list.
+		...[...posted]
+			.filter(([, models]) => models.length > 0)
+			.map(([task, models]) => ({ task, models }))
+	];
+}
 
 const keyForm = createValidator<{ connectionId?: string }>({
 	type: 'object',
@@ -116,25 +153,15 @@ export const actions: Actions = {
 		const thinking = thinkingFor(platform.env);
 		try {
 			const current = await thinking.viewSettings(scope);
-			// The form chooses the first model for each task. The rest of the recommended route stays
-			// behind it as fallbacks, so choosing a model never removes the safety net.
-			const routes = current.routes.map((route) => {
-				const chosen = parsed.value[`route-${route.task}`];
-				if (!chosen || chosen === route.models[0]) {
-					return route.overridden ? { task: route.task, models: route.models } : null;
-				}
-				const fallbacks = route.recommended.filter((model) => model !== chosen);
-				return {
-					task: route.task,
-					models: [chosen, ...fallbacks].slice(0, routingRules.maxModelsPerRoute)
-				};
-			});
+			// Checked against the key's list and each task's needs by the use case: a model the list
+			// does not offer, or one that lacks what the task needs, is refused and nothing is saved.
+			const routes = routesFrom(parsed.value, current.settings.routes);
 			const saved = await thinking.changeSettings({
 				scope,
 				actor: `user:${user.id}`,
 				settings: {
 					dailyBudgetMicroUsd: usdToMicro(Number(parsed.value.dailyBudgetUsd)),
-					routes: routes.filter((route) => route !== null)
+					routes
 				}
 			});
 			return {
@@ -142,6 +169,33 @@ export const actions: Actions = {
 			};
 		} catch (cause) {
 			if (cause instanceof InvalidSettingsError) return fail(400, { problem: cause.message });
+			if (cause instanceof ThinkingError) return fail(503, { problem: cause.message });
+			throw cause;
+		}
+	},
+
+	/**
+	 * Reads the key's model list from its provider now, rather than when the cached copy goes stale:
+	 * after the provider adds a model, or to see whether a failing list reads again. Every agent on the
+	 * same key sees the new list.
+	 */
+	async refreshModels({ locals, params, platform }) {
+		const user = locals.user;
+		if (!user) redirect(303, '/login');
+		if (!platform) return fail(503, { problem: 'Platform bindings are unavailable.' });
+		if (!(await canChangeThinking(locals))) {
+			return fail(403, { problem: 'Only an organisation admin can refresh the model list.' });
+		}
+		const scope = await agentOf(locals, platform, params.agent);
+		if (!scope) return fail(404, { problem: 'Agent not found.' });
+
+		try {
+			const list = await thinkingFor(platform.env).refreshModels(scope);
+			if (!list || list.stale) {
+				return fail(503, { problem: "The model provider's list could not be read just now." });
+			}
+			return { message: `Model list refreshed: ${list.models.length} models.` };
+		} catch (cause) {
 			if (cause instanceof ThinkingError) return fail(503, { problem: cause.message });
 			throw cause;
 		}

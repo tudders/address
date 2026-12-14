@@ -2,7 +2,7 @@ import {
 	INTEGRATION_CONTRACT_VERSION,
 	defineIntegration
 } from '../../../domain/integration-manifest';
-import { chatComplete, chatConverse } from './operations';
+import { chatComplete, chatConverse, modelsList } from './operations';
 
 export const manifest = defineIntegration({
 	id: 'openrouter',
@@ -11,7 +11,7 @@ export const manifest = defineIntegration({
 	contractVersion: INTEGRATION_CONTRACT_VERSION,
 	auth: { type: 'api-key', fields: ['apiKey'] },
 	capabilities: ['ai.generate'],
-	operations: [chatComplete, chatConverse],
+	operations: [chatComplete, chatConverse, modelsList],
 	webhooks: false,
 	polling: false
 });

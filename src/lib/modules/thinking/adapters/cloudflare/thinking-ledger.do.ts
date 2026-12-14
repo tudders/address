@@ -69,6 +69,11 @@ export class ThinkingLedger extends DurableObject<Env> {
 		return this.born ? this.store.settings(scope) : LedgerStore.unbornSettings();
 	}
 
+	/** The sealed key, for reading its model list. A never-written ledger has none. */
+	async key(scope: LedgerScope) {
+		return this.born ? this.store.key(scope) : null;
+	}
+
 	async saveSettings(scope: LedgerScope, change: SettingsChange) {
 		const saved = this.written().saveSettings(scope, change);
 		await this.reportSoon();

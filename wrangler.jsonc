@@ -39,7 +39,10 @@
 		{ "binding": "AUTH_KV" },
 		{ "binding": "DIAGNOSTICS_KV" },
 		// Inbound mail routes: issued local part -> { agentId, addressId } (ADR 0007).
-		{ "binding": "MAIL_ROUTES" }
+		{ "binding": "MAIL_ROUTES" },
+		// Each model key's model list, as its provider published it: `models:v1:<connectionId>`, fresh
+		// for six hours, kept seven days as the fallback when the provider can't be read (models stage 1).
+		{ "binding": "MODELS_KV" }
 	],
 	"r2_buckets": [{ "binding": "FILES" }],
 	// Turns (agents stage 6). The home's alarm sends a pointer per chat message, never the body; the

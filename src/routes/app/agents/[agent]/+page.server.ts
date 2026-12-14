@@ -12,6 +12,8 @@ import {
 	statusOf
 } from '$lib/modules/agents/server';
 import { hookRules, mailAddressRules, messageRules } from '$lib/modules/agents/client';
+import { thinkingFor } from '$lib/composition/thinking';
+import { scopeOf } from '$lib/composition/thinking-api';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
@@ -62,9 +64,28 @@ export const load: PageServerLoad = async ({ locals, params, parent, platform, u
 		emailDomain,
 		addresses: Promise.resolve(opening.addresses.items),
 		trail: Promise.resolve(opening.trail.items),
-		approvals: Promise.resolve(opening.approvals.items)
+		approvals: Promise.resolve(opening.approvals.items),
+		// Whether the agent can think: a section of its own, from its thinking ledger and the
+		// organisation's model keys, streamed so the page never waits on it (ADR 0003). Unreadable is
+		// null, and the page says nothing rather than something wrong.
+		modelKey: modelKeyOf(platform.env, organizationId, profile.agentId)
 	};
 };
+
+/** Whether the agent has a model key, and whether the organisation has any to choose from. */
+async function modelKeyOf(
+	env: Env,
+	organizationId: string,
+	agentId: string
+): Promise<{ readonly chosen: boolean; readonly connected: boolean } | null> {
+	try {
+		const scope = await scopeOf(env, organizationId, agentId);
+		if (!scope) return null;
+		return await thinkingFor(env).keyStatus(scope);
+	} catch {
+		return null;
+	}
+}
 
 // Shape only; the message rules belong to the domain and are applied by the use case.
 const sendForm = createValidator<{ body: string; clientId: string }>({

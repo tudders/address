@@ -10,6 +10,20 @@
 
 export type OpenRouterRole = 'system' | 'user' | 'assistant';
 
+export type OpenRouterTool = {
+	type: 'function';
+	function: { name: string; description?: string; parameters: Record<string, unknown> };
+};
+
+export type OpenRouterToolChoice =
+	'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
+
+/**
+ * OpenRouter's `web` plug-in. `engine: 'native'` uses the model's own search and never substitutes
+ * another engine: a model without native search answers without searching.
+ */
+export type OpenRouterWebPlugin = { id: 'web'; engine: 'native'; max_results?: number };
+
 export type OpenRouterChatRequest = {
 	model: string;
 	messages: readonly { role: OpenRouterRole; content: string }[];
@@ -18,7 +32,10 @@ export type OpenRouterChatRequest = {
 	 * How much a reasoning model thinks before it answers. `none` turns reasoning off where the model
 	 * allows it; a model whose reasoning is mandatory refuses `none` with a 400.
 	 */
-	reasoning?: { effort: 'none' | 'minimal' | 'low' | 'medium' | 'high' };
+	reasoning?: { effort: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' };
+	tools?: readonly OpenRouterTool[];
+	tool_choice?: OpenRouterToolChoice;
+	plugins?: readonly OpenRouterWebPlugin[];
 	/**
 	 * Usage accounting: asks OpenRouter to report token counts (including cached prompt tokens) and
 	 * the cost it charged, in credits (USD), on the response.
@@ -35,13 +52,37 @@ export type OpenRouterUsage = {
 	/** What OpenRouter charged for the call, in credits (USD). Present with usage accounting. */
 	cost?: number;
 	prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+	/** Server-side tools OpenRouter ran for the call: `web_search_requests` counts searches. */
+	server_tool_use_details?: { web_search_requests?: number };
+	/** The same count in Anthropic's own words, should a response carry it that way. */
+	server_tool_use?: { web_search_requests?: number };
+};
+
+/** A call the model made. `arguments` is the JSON string the model wrote. */
+export type OpenRouterToolCall = {
+	id?: string;
+	type?: string;
+	function?: { name?: string; arguments?: string | Record<string, unknown> };
+};
+
+/** A source the answer drew on, when the model searched. */
+export type OpenRouterAnnotation = {
+	type?: string;
+	url_citation?: { url?: string; title?: string; content?: string };
 };
 
 export type OpenRouterChatResponse = {
 	model: string;
 	choices: readonly {
-		message: { content: string | null };
-		/** `length`: the answer stopped at `max_tokens`, so it is cut off (or empty: reasoning used it all). */
+		message: {
+			content: string | null;
+			tool_calls?: readonly OpenRouterToolCall[];
+			annotations?: readonly OpenRouterAnnotation[];
+		};
+		/**
+		 * `length`: the answer stopped at `max_tokens`, so it is cut off (or empty: reasoning used it
+		 * all). `tool_calls`: it stopped to call tools.
+		 */
 		finish_reason?: string | null;
 	}[];
 	usage?: OpenRouterUsage;
@@ -55,12 +96,59 @@ export type OpenRouterChatResponse = {
 export type OpenRouterStreamChunk = {
 	model?: string;
 	choices?: readonly {
-		delta?: { content?: string | null };
+		delta?: {
+			content?: string | null;
+			/** Tool calls in pieces: the first piece of each (by `index`) has its id and name. */
+			tool_calls?: readonly (OpenRouterToolCall & { index?: number })[];
+			annotations?: readonly OpenRouterAnnotation[];
+		};
 		finish_reason?: string | null;
 	}[];
 	usage?: OpenRouterUsage;
 	error?: { code?: number | string; message?: string };
 };
+
+/**
+ * One entry of `GET /models`, as OpenRouter publishes it (2026-12-14). Every field may be null or
+ * missing; the mapper reads only what it can trust and keeps the entry whole as the model's `source`.
+ * Prices are USD per token (per search, per request, per image where named), as decimal strings.
+ */
+export type OpenRouterModel = {
+	id?: string;
+	canonical_slug?: string | null;
+	alias_target?: { slug?: string; name?: string } | null;
+	name?: string | null;
+	created?: number | null;
+	description?: string | null;
+	knowledge_cutoff?: string | null;
+	expiration_date?: string | null;
+	is_open_weight?: boolean | null;
+	context_length?: number | null;
+	architecture?: { input_modalities?: string[] | null; output_modalities?: string[] | null } | null;
+	pricing?: Record<string, unknown> | null;
+	top_provider?: {
+		context_length?: number | null;
+		max_completion_tokens?: number | null;
+		is_moderated?: boolean | null;
+	} | null;
+	per_request_limits?: Record<string, unknown> | null;
+	supported_parameters?: string[] | null;
+	endpoints?: string[] | null;
+	reasoning?: {
+		mandatory?: boolean | null;
+		default_enabled?: boolean | null;
+		supported_efforts?: string[] | null;
+		default_effort?: string | null;
+	} | null;
+	benchmarks?: {
+		artificial_analysis?: Record<string, number | null> | null;
+		design_arena?:
+			| { arena?: string; category?: string; elo?: number; win_rate?: number; rank?: number }[]
+			| null;
+	} | null;
+};
+
+export type OpenRouterModelList = { data: OpenRouterModel[] };
 
 export class OpenRouterHttpError extends Error {
 	constructor(
@@ -177,6 +265,28 @@ export class OpenRouterClient {
 		return response;
 	}
 
+	/**
+	 * OpenRouter's model list (`GET /models`). Always straight to OpenRouter, even when chat goes
+	 * through AI Gateway: the list is catalogue metadata, not an inference call, so there is nothing
+	 * for the gateway to log, cache, guard, or price, and its OpenRouter provider documents only
+	 * chat completions. The tenant's key travels as it does for chat; the endpoint itself needs none.
+	 */
+	async listModels(): Promise<OpenRouterModelList> {
+		const response = await fetch(`${directBase}/models`, {
+			method: 'GET',
+			headers: { authorization: `Bearer ${this.apiKey}` },
+			signal: this.signal
+		});
+		if (!response.ok) {
+			throw new OpenRouterHttpError(response.status, await response.text().catch(() => ''));
+		}
+		const body = (await response.json()) as { data?: unknown };
+		if (!Array.isArray(body?.data)) {
+			throw new Error('OpenRouter sent a model list that could not be read.');
+		}
+		return { data: body.data as OpenRouterModel[] };
+	}
+
 	async chatComplete(
 		request: OpenRouterChatRequest,
 		extras: GatewayExtras = {}
@@ -212,6 +322,9 @@ export class OpenRouterClient {
 		let usage: OpenRouterUsage | undefined;
 		let finished = false;
 		let finishReason: string | null = null;
+		// Tool calls arrive in pieces keyed by `index`; annotations whole, in any chunk.
+		const calls = new Map<number, { id?: string; name: string; arguments: string }>();
+		const annotations: OpenRouterAnnotation[] = [];
 
 		/** Reads one line of the event stream. True at `[DONE]`. */
 		const readLine = (raw: string): boolean => {
@@ -238,6 +351,16 @@ export class OpenRouterClient {
 				finished = true;
 				finishReason = choice.finish_reason;
 			}
+			for (const piece of choice?.delta?.tool_calls ?? []) {
+				const index = typeof piece.index === 'number' ? piece.index : calls.size;
+				const call = calls.get(index) ?? { name: '', arguments: '' };
+				if (piece.id) call.id = piece.id;
+				if (piece.function?.name) call.name += piece.function.name;
+				const args = piece.function?.arguments;
+				if (typeof args === 'string') call.arguments += args;
+				calls.set(index, call);
+			}
+			annotations.push(...(choice?.delta?.annotations ?? []));
 			const content = choice?.delta?.content;
 			if (typeof content === 'string' && content.length > 0) {
 				text += content;
@@ -272,7 +395,27 @@ export class OpenRouterClient {
 
 		// A body that just stops, with no finish reason and no `[DONE]`, was cut off.
 		if (!done && !finished) throw new OpenRouterHttpError(502, '');
-		return { model, choices: [{ message: { content: text }, finish_reason: finishReason }], usage };
+		const toolCalls = [...calls.entries()]
+			.sort(([a], [b]) => a - b)
+			.map(([, call]) => ({
+				id: call.id,
+				type: 'function',
+				function: { name: call.name, arguments: call.arguments }
+			}));
+		return {
+			model,
+			choices: [
+				{
+					message: {
+						content: text,
+						...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+						...(annotations.length > 0 ? { annotations } : {})
+					},
+					finish_reason: finishReason
+				}
+			],
+			usage
+		};
 	}
 }
 

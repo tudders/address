@@ -11,7 +11,8 @@ import {
 	itemsAsked,
 	keyedThink,
 	rehearsalThink,
-	runExtractor
+	runExtractor,
+	UnlistedModelError
 } from '../tests/fixtures/recall/run';
 import { formatReport, score, type PredictedClaim } from '../tests/fixtures/recall/scorer';
 
@@ -22,6 +23,84 @@ import { formatReport, score, type PredictedClaim } from '../tests/fixtures/reca
 
 const set = { sources, questions };
 const byId = new Map(sources.map((source) => [source.id, source]));
+
+/**
+ * Claude Haiku 5.5 as OpenRouter's `models.list` gave it (2026-12-14), its benchmark lists trimmed to
+ * one figure. It can call tools and search the web, so an owner could pick it.
+ */
+const listedHaiku = {
+	id: 'anthropic/claude-haiku-5.5',
+	canonical_slug: 'anthropic/claude-haiku-5.5-20261007',
+	hugging_face_id: null,
+	is_open_weight: false,
+	name: 'Anthropic: Claude Haiku 5.5',
+	created: 1791397883,
+	description:
+		"Claude Haiku 5.5 is Anthropic's small, fast model for high-volume, cost-sensitive work such as summarization, subagents, and browser use. It succeeds Claude Haiku 4.5 with stronger coding, computer use, and...",
+	context_length: 1000000,
+	architecture: {
+		modality: 'text+image+file->text',
+		input_modalities: ['text', 'image', 'file'],
+		output_modalities: ['text'],
+		tokenizer: 'Claude',
+		instruct_type: null
+	},
+	pricing: {
+		prompt: '0.0000001',
+		completion: '0.0000005',
+		web_search: '0.01',
+		input_cache_read: '0.00000001',
+		input_cache_write: '0.000000125',
+		input_cache_write_1h: '0.0000002',
+		overrides: [
+			{
+				min_prompt_tokens: 100000,
+				prompt: '0.0000005',
+				completion: '0.0000025',
+				input_cache_read: '0.00000005',
+				input_cache_write: '0.000000625',
+				input_cache_write_1h: '0.000001'
+			}
+		]
+	},
+	top_provider: { context_length: 1000000, max_completion_tokens: 128000, is_moderated: true },
+	per_request_limits: null,
+	supported_parameters: [
+		'include_reasoning',
+		'max_completion_tokens',
+		'max_tokens',
+		'reasoning',
+		'reasoning_effort',
+		'response_format',
+		'stop',
+		'structured_outputs',
+		'tool_choice',
+		'tools',
+		'verbosity'
+	],
+	default_parameters: {},
+	supported_voices: null,
+	knowledge_cutoff: null,
+	expiration_date: null,
+	links: { details: '/api/v1/models/anthropic/claude-haiku-5.5-20261007/endpoints' },
+	endpoints: [
+		'/api/v1/chat/completions',
+		'/api/v1/completions',
+		'/api/v1/messages',
+		'/api/v1/responses'
+	],
+	benchmarks: {
+		design_arena: [
+			{ arena: 'agents', category: 'codetovideo', elo: 1101, win_rate: 41.5, rank: 24 }
+		],
+		artificial_analysis: { intelligence_index: 37 }
+	},
+	reasoning: {
+		mandatory: false,
+		supported_efforts: ['max', 'xhigh', 'high', 'medium', 'low', 'none'],
+		default_effort: 'medium'
+	}
+};
 
 /** The gold itself, as an extractor that is always right would have produced it. */
 function goldClaims(only: (source: EvalSource) => boolean = () => true): PredictedClaim[] {
@@ -263,7 +342,11 @@ describe('extractors through the consumer', () => {
 
 	it('runs the keyed path end to end on a stubbed OpenRouter that answers the gold', async () => {
 		const requests: { model: string; max_tokens: number; reasoning?: unknown }[] = [];
-		const stub: typeof fetch = async (_url, init) => {
+		const stub: typeof fetch = async (input, init) => {
+			// The provider's model list, on the key: Haiku 5.5 as OpenRouter lists it.
+			if (new URL(String(input)).pathname.endsWith('/models')) {
+				return Response.json({ data: [listedHaiku] });
+			}
 			const body = JSON.parse(String(init!.body)) as {
 				model: string;
 				max_tokens: number;
@@ -297,5 +380,23 @@ describe('extractors through the consumer', () => {
 		expect(run.microUsd).toBe(run.calls * 400);
 		expect(report.overall).toMatchObject({ precision: 1, recall: 1 });
 		expect(report.questions.unanswered).toEqual([]);
+	});
+
+	it("refuses a model the provider's list does not offer, calling no model", async () => {
+		const chats: string[] = [];
+		vi.stubGlobal('fetch', (async (input) => {
+			if (new URL(String(input)).pathname.endsWith('/models')) {
+				return Response.json({ data: [listedHaiku] });
+			}
+			chats.push(String(input));
+			return Response.json({});
+		}) satisfies typeof fetch);
+
+		await expect(
+			keyedThink({ apiKey: 'sk-or-test', model: 'anthropic/claude-sonnet-5.5' })
+		).rejects.toThrow(
+			new UnlistedModelError('"anthropic/claude-sonnet-5.5" is not offered by this provider.')
+		);
+		expect(chats).toEqual([]);
 	});
 });

@@ -9,7 +9,10 @@
 //
 //   OPENROUTER_API_KEY=sk-or-... bun scripts/recall-eval.ts --model anthropic/claude-haiku-5.5
 //       A real model, through the consumer's own prompt and validation and the thinking module's
-//       real gateway, ledger, and budget (in memory). 10 calls for the whole set (`--scope all`,
+//       real gateway, model list, ledger, and budget (in memory). The model must be one the
+//       provider's `models.list` offers on that key and an owner could pick (it can call tools and
+//       search the web), priced as that list says: there is no other way in. Bun reads the key from
+//       `.env`. 10 calls for the whole set (`--scope all`,
 //       the default for a real model, so the extractor is scored on every kind of source), or 6
 //       for what R1 extracts (`--scope instruction`). Spends real money: about 200 items at the
 //       plan's ≤ 25 µUSD each, well under the default `--budget 5` (USD a day).
@@ -23,9 +26,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { questions, sources } from '../tests/fixtures/recall/evaluation-set';
 import {
 	keyedThink,
-	listedModel,
 	rehearsalThink,
-	runExtractor
+	runExtractor,
+	UnlistedModelError
 } from '../tests/fixtures/recall/run';
 import { formatReport, score, type Scope } from '../tests/fixtures/recall/scorer';
 
@@ -52,18 +55,13 @@ if (model) {
 		console.error('Set OPENROUTER_API_KEY to score a real model.');
 		process.exit(2);
 	}
-	// A model outside the catalogue is priced from OpenRouter's public list, for this run only.
-	const listed = await listedModel(model);
-	if (!listed) {
-		console.error(`OpenRouter does not list ${model}.`);
+	try {
+		think = await keyedThink({ apiKey, model, budgetUsd: Number(option('budget') ?? 5) });
+	} catch (cause) {
+		if (!(cause instanceof UnlistedModelError)) throw cause;
+		console.error(`${cause.message} (on this key's model list)`);
 		process.exit(2);
 	}
-	think = await keyedThink({
-		apiKey,
-		model,
-		budgetUsd: Number(option('budget') ?? 5),
-		extraModels: [listed]
-	});
 } else {
 	think = rehearsalThink();
 }

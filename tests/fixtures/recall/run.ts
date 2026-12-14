@@ -9,8 +9,9 @@ import {
 } from '$lib/modules/agents/server';
 import {
 	createInMemoryThinking,
-	type ModelProfile,
-	type OpenRouterConnections,
+	InvalidSettingsError,
+	listedModels,
+	type ModelConnections,
 	type ThinkInput,
 	type Thought
 } from '$lib/modules/thinking/server';
@@ -27,7 +28,8 @@ import type { PredictedClaim, Scope } from './scorer';
 //
 // Two thinkers: the rehearsal (no key, the rule-based extractor E2E uses; free) and a real model on
 // an OpenRouter key, by hand (scripts/recall-eval.ts). The keyed one runs the thinking module's real
-// gateway, ledger, budget, and prompt screen in memory; only the HTTP call is this file's.
+// gateway, model list, ledger, budget, and prompt screen in memory; the model comes from the
+// provider's own `models.list` on that key, and only the HTTP calls are the provider plug-in's.
 
 const agentId = 'evaluation';
 const organizationId = 'org-evaluation';
@@ -185,106 +187,96 @@ function batchOf(
 
 // --- a real model, by hand ---------------------------------------------------------------------------
 
+/** The provider the evaluation's key is for: the app's own plug-in, as a connection would load it. */
+export const evaluationProvider = 'openrouter';
+
 /**
- * `chat.converse` on the app's own OpenRouter provider with the key in hand: the same request,
- * reasoning effort, and cut-off check as the app, without sealed keys or the AI Gateway. Never
- * throws; failures come back as results the gateway maps to refusals, as in the app. It calls the
- * global `fetch`, which a test stubs.
+ * A key in hand, as thinking's model connections: `chat.converse` and `models.list` on the app's own
+ * provider plug-in, with the same requests, reasoning, and cut-off check as the app, without sealed
+ * keys or the AI Gateway. Never throws; failures come back as results thinking maps to refusals, as
+ * in the app. It calls the global `fetch`, which a test stubs.
  */
-export function openRouterConnections(apiKey: string): OpenRouterConnections {
-	const provider = createProviderLoader(() => undefined)('openrouter');
+export function keyConnections(apiKey: string, providerId = evaluationProvider): ModelConnections {
+	const provider = createProviderLoader(() => undefined)(providerId);
+	const context = (signal?: AbortSignal, onPartial?: (delta: string) => void) => ({
+		organizationId,
+		connectionId: 'evaluation-key',
+		credentials: { apiKey },
+		signal,
+		onPartial
+	});
 	return {
 		async converse({ model, messages, maxTokens, reasoning, trace, price, signal, onPartial }) {
 			const converse = (await provider).operations['chat.converse'];
-			return converse(
-				{
-					organizationId,
-					connectionId: 'evaluation-key',
-					credentials: { apiKey },
-					signal,
-					onPartial
-				},
-				{ model, messages, maxTokens, ...(reasoning ? { reasoning } : {}), trace, price }
-			);
+			return converse(context(signal, onPartial), {
+				model,
+				messages,
+				maxTokens,
+				...(reasoning ? { reasoning } : {}),
+				trace,
+				price
+			});
+		},
+		async listModels({ signal }) {
+			const list = (await provider).operations['models.list'];
+			const listed = await list(context(signal), {});
+			return listed.ok ? { ...listed, provider: providerId } : listed;
 		}
 	};
 }
 
 /**
- * A real model on an OpenRouter key: in-memory thinking with the real gateway, the agent's key
- * chosen and the `extract` route set to `model`, and a daily budget of `budgetUsd`.
+ * The model is not in the provider's list on this key, or not one an owner could pick; or the list
+ * could not be read.
+ */
+export class UnlistedModelError extends Error {}
+
+/**
+ * A real model on a key: in-memory thinking with the real gateway and the provider's model list, the
+ * agent's key chosen and the `extract` route set to `model`, and a daily budget of `budgetUsd`. The
+ * model must be one the provider lists on the key and an owner could pick, exactly as in the app: no
+ * other way in. Throws `UnlistedModelError` with thinking's own words when it is not.
  */
 export async function keyedThink(options: {
 	readonly apiKey: string;
 	readonly model: string;
 	readonly budgetUsd?: number;
-	/** A model outside the catalogue, priced from OpenRouter's list (`listedModel`). */
-	readonly extraModels?: readonly ModelProfile[];
+	readonly connections?: ModelConnections;
 }): Promise<Think> {
 	const connection = { connectionId: 'evaluation-key', label: 'Evaluation key' };
+	const connections = options.connections ?? keyConnections(options.apiKey);
+	// The provider's own list on this key, read once, as a key's list is kept for a run.
+	const models = await listedModels(connections, { organizationId, sealed: 'in-memory' });
+	if (!models)
+		throw new UnlistedModelError("The model provider's list could not be read just now.");
 	const thinking = createInMemoryThinking({
 		rehearsal: false,
-		extraModels: options.extraModels,
-		connections: openRouterConnections(options.apiKey),
+		connections,
+		models,
 		keys: {
 			list: async () => [connection],
 			seal: async () => ({ ...connection, sealed: 'in-memory' })
 		}
 	});
+	const dailyBudgetMicroUsd = Math.round((options.budgetUsd ?? 5) * 1_000_000);
+	// The key first, as an owner chooses it; then the route, checked against that key's list.
 	await thinking.changeSettings({
 		scope,
 		actor: owner,
-		settings: {
-			routes: [{ task: 'extract', models: [options.model] }],
-			dailyBudgetMicroUsd: Math.round((options.budgetUsd ?? 5) * 1_000_000)
-		},
+		settings: { routes: [], dailyBudgetMicroUsd },
 		connectionId: connection.connectionId
 	});
+	try {
+		await thinking.changeSettings({
+			scope,
+			actor: owner,
+			settings: { routes: [{ task: 'extract', models: [options.model] }], dailyBudgetMicroUsd }
+		});
+	} catch (cause) {
+		if (cause instanceof InvalidSettingsError) throw new UnlistedModelError(cause.message);
+		throw cause;
+	}
 	return (input) => thinking.think(input);
-}
-
-/**
- * A model from OpenRouter's public list (no key needed), as a catalogue profile, so a model outside
- * the catalogue can be scored by hand. Null when OpenRouter does not list it. Prices are USD per
- * token there, micro-USD per million here.
- */
-export async function listedModel(
-	id: string,
-	fetcher: typeof fetch = fetch
-): Promise<ModelProfile | null> {
-	const response = await fetcher('https://openrouter.ai/api/v1/models');
-	if (!response.ok) throw new Error(`OpenRouter's model list answered ${response.status}.`);
-	const { data } = (await response.json()) as {
-		data: {
-			id: string;
-			name: string;
-			context_length: number;
-			pricing: { prompt: string; completion: string; input_cache_read?: string };
-			top_provider?: { max_completion_tokens?: number | null };
-		}[];
-	};
-	const listed = data.find((model) => model.id === id);
-	if (!listed) return null;
-	const perMillion = (usdPerToken: string | undefined) =>
-		Math.round(Number(usdPerToken ?? 0) * 1_000_000 * 1_000_000);
-	const input = perMillion(listed.pricing.prompt);
-	return {
-		id: listed.id,
-		name: listed.name,
-		host: 'openrouter',
-		maker: listed.id.split('/')[0],
-		contextWindow: listed.context_length,
-		maxOutputTokens: listed.top_provider?.max_completion_tokens ?? 16_384,
-		capabilities: ['structured-output'],
-		pricing: {
-			input,
-			output: perMillion(listed.pricing.completion),
-			cachedInput: listed.pricing.input_cache_read
-				? perMillion(listed.pricing.input_cache_read)
-				: input,
-			cacheWrite: input
-		}
-	};
 }
 
 // --- the gold as an extractor's answer -------------------------------------------------------------

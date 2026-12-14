@@ -299,6 +299,97 @@ for (const entry of await readdir(providerRoot, { withFileTypes: true })) {
 	}
 }
 
+// Thinking and its composition never name a model vendor (Sam, 2026-12-14: other providers will be
+// added). A provider is whatever connection an owner chose as an agent's key; its plug-in lives in
+// `integrations/adapters/providers/`, and that is the only place its name belongs. Code and comments
+// both count: a comment that says "OpenRouter" is how the next change assumes it. The one exception
+// is a comment in a test, which may say where a recorded response came from; the recording itself
+// must not reach for the vendor by name. Docs (`README.md`) describe the system as deployed and are
+// not scanned.
+const vendorNames = ['openrouter'];
+const vendorPattern = new RegExp(vendorNames.join('|'), 'i');
+const vendorFree = [path.join(moduleRoot, 'thinking'), path.join(sourceRoot, 'lib', 'composition')];
+
+/** The source without its comments, so a test may say where a recording came from. */
+function withoutComments(source: string): string {
+	let output = '';
+	let quote: string | null = null;
+	for (let index = 0; index < source.length; index += 1) {
+		const character = source[index];
+		const next = source[index + 1];
+		if (quote) {
+			output += character;
+			if (character === '\\') {
+				output += next ?? '';
+				index += 1;
+			} else if (character === quote) {
+				quote = null;
+			}
+			continue;
+		}
+		if (character === '"' || character === "'" || character === '`') {
+			quote = character;
+			output += character;
+			continue;
+		}
+		// A regular expression literal, which may hold a quote: a `/` where a value starts. Kept
+		// whole, so its contents are scanned like code.
+		if (
+			character === '/' &&
+			next !== '/' &&
+			next !== '*' &&
+			/(?:^|[(,=:[!&|?{};])\s*$/.test(output.slice(-80))
+		) {
+			let inClass = false;
+			let end = index + 1;
+			for (; end < source.length && source[end] !== '\n'; end += 1) {
+				const inside = source[end];
+				if (inside === '\\') end += 1;
+				else if (inside === '[') inClass = true;
+				else if (inside === ']') inClass = false;
+				else if (inside === '/' && !inClass) break;
+			}
+			output += source.slice(index, end + 1);
+			index = end;
+			continue;
+		}
+		const closer =
+			character === '/' && next === '/'
+				? '\n'
+				: character === '/' && next === '*'
+					? '*/'
+					: source.startsWith('<!--', index)
+						? '-->'
+						: null;
+		if (closer) {
+			// The comment goes; its line breaks stay, so a line number still points at the source.
+			const found = source.indexOf(closer, index + 2);
+			const end = found === -1 ? source.length : found + closer.length;
+			output += source.slice(index, end).replace(/[^\n]/g, '');
+			index = end - 1;
+			continue;
+		}
+		output += character;
+	}
+	return output;
+}
+
+for (const directory of vendorFree) {
+	for (const file of await walk(directory)) {
+		if (!/\.(?:ts|js|svelte)$/.test(file)) continue;
+		const fileName = relative(file);
+		const isTest = /\.(?:test|testing)\.ts$/.test(fileName);
+		const content = await readFile(file, 'utf8');
+		const scanned = isTest ? withoutComments(content) : content;
+		const line = scanned.split('\n').findIndex((text) => vendorPattern.test(text));
+		if (line !== -1) {
+			violations.push(
+				`${fileName}:${line + 1}: thinking and composition must not name a model vendor (${vendorNames.join(', ')}); the agent's key is any connection whose provider declares ai.generate, and the vendor's name belongs only in its integrations plug-in${isTest ? ' (a comment in a test may name it)' : ''}`
+			);
+		}
+	}
+}
+
 const rootTypescript = (await readdir(root)).filter((file) => file.endsWith('.ts'));
 for (const file of rootTypescript) {
 	if (!file.endsWith('.config.ts') && file !== 'worker-configuration.d.ts') {

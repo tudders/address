@@ -1,18 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createOpenRouterCatalogue, models, recommended } from './catalogue';
-import { createOpenRouterGateway, type OpenRouterConnections } from './model-gateway';
+import { aModel } from '../../domain/model.testing';
+import type { ModelConnections } from './connections';
+import { createConnectionGateway } from './model-gateway';
 
-const catalogue = createOpenRouterCatalogue();
-const haiku = catalogue.find('anthropic/claude-haiku-5.5')!;
+type Connections = Pick<ModelConnections, 'converse'>;
 
-function connections(result: Awaited<ReturnType<OpenRouterConnections['converse']>>) {
+const haiku = aModel('anthropic/claude-haiku-5.5', {
+	pricing: { input: 100_000, output: 500_000, cachedInput: 10_000, cacheWrite: 125_000 }
+});
+
+function connections(result: Awaited<ReturnType<Connections['converse']>>) {
 	return {
-		converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+		converse: vi.fn(async (input: Parameters<Connections['converse']>[0]) => {
 			void input;
 			return result;
 		})
-	} satisfies OpenRouterConnections;
+	} satisfies Connections;
 }
 
 const key = { connectionId: 'conn-1', label: 'Personal', sealed: 'sealed-conn-1' };
@@ -27,8 +31,8 @@ const request = {
 	key
 };
 
-describe('the OpenRouter gateway', () => {
-	it("runs chat.converse on the agent's sealed key and keeps OpenRouter's cost", async () => {
+describe('the gateway over a model key', () => {
+	it("runs chat.converse on the agent's sealed key and keeps the provider's reported cost", async () => {
 		const wire = connections({
 			ok: true,
 			value: {
@@ -43,7 +47,7 @@ describe('the OpenRouter gateway', () => {
 				}
 			}
 		});
-		const gateway = createOpenRouterGateway(wire);
+		const gateway = createConnectionGateway(wire);
 
 		const answer = await gateway.complete(request);
 
@@ -59,21 +63,21 @@ describe('the OpenRouter gateway', () => {
 				sealed: 'sealed-conn-1',
 				model: haiku.id,
 				maxTokens: 1_024,
-				// Labels for the AI Gateway's logs, and the catalogue's price as USD per token.
+				// Labels for a gateway's logs, and the list's price as USD per token.
 				trace: { agent: 'scout', task: 'reply', cause: 'message-1' },
 				price: { inputUsdPerToken: 0.000_000_1, outputUsdPerToken: 0.000_000_5 }
 			})
 		);
 	});
 
-	it('passes the task’s reasoning effort down, and none when the task sets none', async () => {
+	it('passes the fitted reasoning effort down, and none when there is none', async () => {
 		const value = {
 			text: '{"items":[]}',
 			model: haiku.id,
 			usage: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 }
 		};
 		const wire = connections({ ok: true, value });
-		const gateway = createOpenRouterGateway(wire);
+		const gateway = createConnectionGateway(wire);
 
 		await gateway.complete({ ...request, reasoning: 'none' });
 		await gateway.complete(request);
@@ -100,7 +104,7 @@ describe('the OpenRouter gateway', () => {
 				}
 			}
 		});
-		const gateway = createOpenRouterGateway(wire);
+		const gateway = createConnectionGateway(wire);
 
 		const answer = await gateway.complete(request);
 
@@ -120,15 +124,15 @@ describe('the OpenRouter gateway', () => {
 			usage: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 }
 		};
 		const wire = {
-			converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+			converse: vi.fn(async (input: Parameters<Connections['converse']>[0]) => {
 				input.onPartial?.('Hi ');
 				input.onPartial?.('there.');
 				return { ok: true as const, value };
 			})
-		} satisfies OpenRouterConnections;
+		} satisfies Connections;
 		const heard: string[] = [];
 
-		const answer = await createOpenRouterGateway(wire).complete({
+		const answer = await createConnectionGateway(wire).complete({
 			...request,
 			onText: (delta) => heard.push(delta)
 		});
@@ -147,14 +151,14 @@ describe('the OpenRouter gateway', () => {
 				usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 }
 			}
 		});
-		await createOpenRouterGateway(wire).complete(request);
+		await createConnectionGateway(wire).complete(request);
 		expect(wire.converse.mock.calls[0]).toHaveLength(1);
 		expect(wire.converse.mock.calls[0][0]).not.toHaveProperty('onPartial');
 	});
 
 	it('passes on a failure after partials, so the caller discards them', async () => {
 		const wire = {
-			converse: vi.fn(async (input: Parameters<OpenRouterConnections['converse']>[0]) => {
+			converse: vi.fn(async (input: Parameters<Connections['converse']>[0]) => {
 				input.onPartial?.('Half ');
 				return {
 					ok: false as const,
@@ -165,10 +169,10 @@ describe('the OpenRouter gateway', () => {
 					}
 				};
 			})
-		} satisfies OpenRouterConnections;
+		} satisfies Connections;
 		const heard: string[] = [];
 
-		const answer = await createOpenRouterGateway(wire).complete({
+		const answer = await createConnectionGateway(wire).complete({
 			...request,
 			onText: (delta) => heard.push(delta)
 		});
@@ -182,8 +186,8 @@ describe('the OpenRouter gateway', () => {
 		});
 	});
 
-	it('leaves the cost to the catalogue when OpenRouter reports none', async () => {
-		const gateway = createOpenRouterGateway(
+	it("leaves the cost to the list's prices when the provider reports none", async () => {
+		const gateway = createConnectionGateway(
 			connections({
 				ok: true,
 				value: {
@@ -198,7 +202,7 @@ describe('the OpenRouter gateway', () => {
 
 	it('says there is no key when the agent has none, and looks nothing up', async () => {
 		const wire = connections({ ok: true, value: {} });
-		const gateway = createOpenRouterGateway(wire);
+		const gateway = createConnectionGateway(wire);
 		expect(await gateway.complete({ ...request, key: null })).toMatchObject({
 			ok: false,
 			kind: 'no_key'
@@ -214,31 +218,9 @@ describe('the OpenRouter gateway', () => {
 		['blocked', 'screened'],
 		['provider-error', 'error']
 	])('translates an integrations %s failure into %s', async (code, kind) => {
-		const gateway = createOpenRouterGateway(
+		const gateway = createConnectionGateway(
 			connections({ ok: false, error: { code, message: 'nope', retryable: false } })
 		);
 		expect(await gateway.complete(request)).toMatchObject({ ok: false, kind });
-	});
-});
-
-describe('the OpenRouter catalogue', () => {
-	it('can price every model it recommends', () => {
-		for (const chain of Object.values(recommended)) {
-			for (const id of chain) expect(catalogue.find(id), id).toBeDefined();
-		}
-		expect(recommended.reply?.length).toBeGreaterThan(0);
-	});
-
-	it('plans on Haiku 5.5 first, with Sonnet 5.5 kept as the last fallback (agents stage 6)', () => {
-		expect(recommended.plan).toEqual([
-			'anthropic/claude-haiku-5.5',
-			'google/gemini-3.8-flash',
-			'anthropic/claude-sonnet-5.5'
-		]);
-	});
-
-	it('quotes prices as micro-USD per million tokens', () => {
-		expect(haiku.pricing).toMatchObject({ input: 100_000, output: 500_000, cachedInput: 10_000 });
-		expect(new Set(models.map((model) => model.id)).size).toBe(models.length);
 	});
 });

@@ -43,27 +43,38 @@ test("an owner sets one agent's model and budget, sees a thought refused once it
 	await expect(page.getByTestId(`thinking-agent-${atlas}`)).toContainText('$0.00 of $1.00');
 	await expect(page.getByTestId('spent-today')).toContainText("of $2.00 all agents' daily budgets");
 
+	// Models stage 1: with no key there is no provider list to pick from, so the owner's route is
+	// chosen through the API here (models.e2e.ts picks from a list). The rehearsal routes over its
+	// own fixed list, and the page shows the default for every other task.
+	const chosen = await page.request.put(`/api/thinking/agents/${scout}/settings`, {
+		data: {
+			dailyBudgetMicroUsd: 1_000_000,
+			routes: [{ task: 'reply', models: ['anthropic/claude-sonnet-5.5'] }]
+		}
+	});
+	expect(chosen.status()).toBe(200);
+
 	await page.getByRole('link', { name: 'Thinking settings for Scout' }).click();
 	await expect(page).toHaveURL(new RegExp(`/app/agents/${scout}/thinking$`));
 	await expect(page.getByTestId('key-status')).toContainText('Rehearsal.');
-	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-haiku-5.5');
-	await expect(page.getByTestId('fallbacks-reply')).toContainText('Then DeepSeek V4.1 Flash.');
-	await expect(page.getByTestId('fallbacks-reply')).toContainText('Recommended.');
+	const reply = page.locator('[data-route="reply"]');
+	await expect(reply).toContainText('anthropic/claude-sonnet-5.5');
+	await expect(reply).toContainText('Chosen here.');
+	await expect(page.locator('[data-route="classify"]')).toContainText(
+		'anthropic/claude-haiku-5.5, then meta/muse-ember, then google/gemini-3.8-flash'
+	);
+	await expect(page.locator('[data-route="classify"]')).not.toContainText('Chosen here.');
 	await expect(page.getByText('Nothing yet.')).toBeVisible();
 
-	// Route this agent's chat replies to Sonnet and raise its budget. The recommendation stays behind
-	// as fallback, and the page is never reloaded.
+	// Raise this agent's budget. The page is never reloaded, and the chosen route is kept.
 	await page.evaluate(() => {
 		(window as unknown as { __alive?: boolean }).__alive = true;
 	});
-	await page.getByLabel('Chat reply').selectOption('anthropic/claude-sonnet-5.5');
 	await page.getByLabel('Daily budget (USD)').fill('2.5');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toContainText('Scout now stops thinking at $2.50 a day');
-	await expect(page.getByLabel('Chat reply')).toHaveValue('anthropic/claude-sonnet-5.5');
-	await expect(page.getByTestId('fallbacks-reply')).toContainText(
-		'Then Claude Haiku 5.5, then DeepSeek V4.1 Flash. Chosen here.'
-	);
+	await expect(reply).toContainText('anthropic/claude-sonnet-5.5');
+	await expect(reply).toContainText('Chosen here.');
 	expect(await page.evaluate(() => (window as unknown as { __alive?: boolean }).__alive)).toBe(
 		true
 	);
@@ -118,7 +129,9 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		keyConnected: false,
 		rehearsal: true,
 		canChange: true,
-		pricedOn: expect.any(String)
+		// No key, so no provider list (models stage 1); the rehearsal's defaults are still shown.
+		list: null,
+		models: []
 	});
 	expect(body.routes.map((route: { task: string }) => route.task)).toEqual([
 		'reply',
@@ -128,6 +141,11 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		'reason',
 		'extract'
 	]);
+	expect(body.routes.find((route: { task: string }) => route.task === 'reply')).toMatchObject({
+		default: ['anthropic/claude-haiku-5.5', 'meta/muse-ember', 'google/gemini-3.8-flash'],
+		overridden: false,
+		unlisted: []
+	});
 
 	const saved = await api.put(`/api/thinking/agents/${agentId}/settings`, {
 		data: {

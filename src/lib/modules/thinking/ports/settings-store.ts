@@ -15,5 +15,10 @@ export interface SettingsChange {
 export interface SettingsStore {
 	/** The agent's settings, or the defaults (version 0) when its owner has never saved any. */
 	read(scope: LedgerScope): Promise<StoredSettings>;
+	/**
+	 * The agent's key with its seal, or null. Read only when the key's model list has to be fetched
+	 * from the provider (models stage 1), never to show settings.
+	 */
+	key(scope: LedgerScope): Promise<AgentKey | null>;
 	write(scope: LedgerScope, change: SettingsChange): Promise<StoredSettings>;
 }

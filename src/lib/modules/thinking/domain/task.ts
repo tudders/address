@@ -1,3 +1,5 @@
+import type { ModelCapability, ModelTier, ReasoningEffort } from './model';
+
 // A task is what the thinking is for. The kind decides which models are tried, in what order, and how
 // long an answer may be. The list is open: any well-formed kind can be asked for and given its own
 // route in settings. A kind with no route of its own is routed like a chat reply.
@@ -9,46 +11,62 @@ export type KnownTask = (typeof taskKinds)[number];
 /** A known kind or any other well-formed one. */
 export type TaskKind = KnownTask | (string & {});
 
-/**
- * How much a reasoning model may think before it answers. `none` asks for no reasoning, and a model
- * that must reason does the least it can. A task that sets nothing leaves the model its default.
- */
-export const reasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high'] as const;
-export type ReasoningEffort = (typeof reasoningEfforts)[number];
+export { reasoningEfforts, type ReasoningEffort } from './model';
 
 export interface TaskProfile {
 	readonly label: string;
 	readonly description: string;
 	/** The answer length cap. It bounds the cost estimate, so it bounds overshoot of a budget. */
 	readonly maxOutputTokens: number;
+	/**
+	 * How much a reasoning model may think before it answers. A task that sets nothing leaves the
+	 * model its default; what is sent is fitted to the model (`fitReasoning`).
+	 */
 	readonly reasoning?: ReasoningEffort;
+	/** What a model must be able to do for this task, beyond the list's own rule (tools and search). */
+	readonly needs: readonly ModelCapability[];
+	/** The tiers its default route is drawn from, when the list has any (`defaultRoute`). */
+	readonly tiers: readonly ModelTier[];
 }
+
+const everyday: readonly ModelTier[] = ['economy'];
 
 export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
 	reply: {
 		label: 'Chat reply',
 		description: 'Answering the owner in conversation. Fast and cheap matters most.',
-		maxOutputTokens: 1_024
+		maxOutputTokens: 1_024,
+		needs: [],
+		tiers: everyday
 	},
 	plan: {
 		label: 'Plan and use tools',
 		description: 'Deciding what to do next and which tools to call.',
-		maxOutputTokens: 4_096
+		maxOutputTokens: 4_096,
+		// A turn's proposal is JSON in a set shape (agents stage 6).
+		needs: ['structured-output'],
+		tiers: everyday
 	},
 	summarise: {
 		label: 'Summarise',
 		description: 'Condensing a thread, an inbox, or a document.',
-		maxOutputTokens: 1_024
+		maxOutputTokens: 1_024,
+		needs: [],
+		tiers: everyday
 	},
 	classify: {
 		label: 'Classify',
 		description: 'Sorting, tagging, and yes-or-no judgements.',
-		maxOutputTokens: 256
+		maxOutputTokens: 256,
+		needs: [],
+		tiers: everyday
 	},
 	reason: {
 		label: 'Hard reasoning',
 		description: 'The occasional problem worth the most capable model.',
-		maxOutputTokens: 8_192
+		maxOutputTokens: 8_192,
+		needs: [],
+		tiers: ['standard', 'flagship']
 	},
 	extract: {
 		label: 'Extract facts',
@@ -59,7 +77,9 @@ export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
 		// Extraction copies facts and their spans out of text it is given; it needs no reasoning. Left to
 		// their default, Haiku 5.5 and Muse Ember spent the whole 4,096 reasoning on a batch of 20 and
 		// answered nothing (recall R1's evaluation, 2026-12-14).
-		reasoning: 'none'
+		reasoning: 'none',
+		needs: [],
+		tiers: everyday
 	}
 };
 

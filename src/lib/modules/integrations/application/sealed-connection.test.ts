@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { executeSealed, sealConnection } from './sealed-connection';
+import { executeSealed, providerOfSealed, sealConnection } from './sealed-connection';
 import { defineIntegration } from '../domain/integration-manifest';
 import { defineOperation } from '../domain/integration-operation';
 import type { ConnectionRepository, IntegrationConnection } from '../ports/connection-repository';
@@ -209,5 +209,27 @@ describe('running a sealed connection', () => {
 			request
 		);
 		expect(result).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+	});
+});
+
+describe('the provider inside a sealed connection', () => {
+	it('is read without opening the credential', async () => {
+		const open = vi.fn(vault.open);
+		const sealed = (await sealConnection(
+			{ ...deps(), credentials: { ...deps().credentials, open } },
+			{ organizationId: 'tenant-1', connectionId: 'conn-1' }
+		))!.sealed;
+
+		expect(providerOfSealed(sealed)).toBe(connection.providerId);
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['not a seal', 'not a seal'],
+		['JSON that is not a seal', '{"v":1}'],
+		['a seal of another version', JSON.stringify({ v: 2, connection: { providerId: 'x' } })],
+		['null', 'null']
+	])('is null for %s', (_name, sealed) => {
+		expect(providerOfSealed(sealed)).toBeNull();
 	});
 });

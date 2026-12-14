@@ -226,7 +226,9 @@ describe('a batch, extracted and written back', () => {
 				kind: 'extract',
 				outcome: 'extracted',
 				reason: null,
-				model: 'meta/muse-ember-1.1:free',
+				// The rehearsal answers as the first model of `extract`'s default route over the
+				// rehearsal list (the provider's quality figure first, then price).
+				model: 'anthropic/claude-haiku-5.5',
 				items: 2,
 				claims: 1,
 				nodes: 1,

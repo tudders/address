@@ -11,7 +11,7 @@
 		"dev": "bun run scripts/dev.ts",
 		"build": "vite build && wrangler types --check --env-file .env.types",
 		"preview": "wrangler dev --config wrangler.local.jsonc --port 4173",
-		"preview:e2e": "bun run db:migrate:local && bun run build && wrangler dev --config wrangler.local.jsonc --port 4173 --var APP_ENV:test --var BETTER_AUTH_SECRET:e2e-secret-that-is-long-enough-for-tests --var BETTER_AUTH_URL:http://127.0.0.1:4173 --var TRUSTED_ORIGINS:http://127.0.0.1:4173 --var DEV_OTP:111111 --var AGENT_EMAIL_DOMAIN:agents.test --var REHEARSAL_STREAM_MS:40 --var EXTRACT_HANDON_MS:0",
+		"preview:e2e": "bun run db:migrate:local && bun run build && wrangler dev --config wrangler.local.jsonc --port 4173 --var APP_ENV:test --var BETTER_AUTH_SECRET:e2e-secret-that-is-long-enough-for-tests --var BETTER_AUTH_URL:http://127.0.0.1:4173 --var TRUSTED_ORIGINS:http://127.0.0.1:4173 --var DEV_OTP:111111 --var AGENT_EMAIL_DOMAIN:agents.test --var REHEARSAL_STREAM_MS:40 --var EXTRACT_HANDON_MS:0 --var INTEGRATION_CREDENTIAL_KEY:ZTJlLWNyZWRlbnRpYWwta2V5LTMyLWJ5dGVzLWxvbmc=",
 		"deploy": "bun run build && wrangler deploy",
 		"prepare": "lefthook install && bun run scripts/link-claude-skills.ts && svelte-kit sync",
 		"check": "wrangler types --check --env-file .env.types && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

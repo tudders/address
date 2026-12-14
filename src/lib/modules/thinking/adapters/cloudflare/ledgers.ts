@@ -34,6 +34,7 @@ export function createLedgers(
 		},
 		settings: {
 			read: async (scope) => await ledgerOf(scope).settings(scope),
+			key: async (scope) => await ledgerOf(scope).key(scope),
 			write: async (scope, change) => await ledgerOf(scope).saveSettings(scope, change)
 		},
 		rollup: {

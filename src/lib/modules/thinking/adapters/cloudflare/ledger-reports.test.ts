@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LedgerScope } from '../../domain/agent';
 import type { ModelProfile } from '../../domain/model';
+import { aModel } from '../../domain/model.testing';
 import {
 	reportDataPoint,
 	reportMeterFor,
@@ -16,16 +17,12 @@ import { RollupStore } from './rollup-store';
 // The ledger's alarm (agents stage 9): it reports changed days to the rollup, and meters what that
 // wrote, which no turn's `interaction` point can see. Real SQL on Node's SQLite for both stores.
 
-const fast: ModelProfile = {
-	id: 'maker/fast',
+const fast: ModelProfile = aModel('maker/fast', {
 	name: 'Fast',
-	host: 'test',
+	provider: 'test',
 	maker: 'test',
-	contextWindow: 200_000,
-	maxOutputTokens: 8_192,
-	capabilities: [],
 	pricing: { input: 1_000_000, output: 5_000_000, cachedInput: 100_000, cacheWrite: 1_000_000 }
-};
+});
 
 const t0 = new Date('2026-12-09T10:00:00Z');
 const scope: LedgerScope = { organizationId: 'org-1', agent: { id: 'agent-1', name: 'Scout' } };

@@ -135,6 +135,10 @@ export function createInMemoryLedger(
 			claim(scope);
 			return settings.get(scope.agent.id)?.stored ?? defaultSettings;
 		},
+		async key(scope) {
+			claim(scope);
+			return keyOf(scope.agent.id);
+		},
 		async write(scope, change) {
 			claim(scope);
 			const key = change.key === undefined ? keyOf(scope.agent.id) : change.key;
@@ -208,7 +212,7 @@ export function createInMemoryLedger(
 				agent: request.agent.id,
 				task: request.task,
 				model: decision.model.id,
-				host: decision.model.host,
+				host: decision.model.provider,
 				causeId: request.causeId,
 				estimate: decision.estimate,
 				at

@@ -1,0 +1,64 @@
+{
+	"id": "gen-recorded",
+	"object": "chat.completion",
+	"created": 1797252621,
+	"model": "openai/gpt-6.1-terra",
+	"provider": "OpenAI",
+	"system_fingerprint": null,
+	"service_tier": "default",
+	"choices": [
+		{
+			"index": 0,
+			"logprobs": null,
+			"finish_reason": "stop",
+			"native_finish_reason": "completed",
+			"message": {
+				"role": "assistant",
+				"content": "[The answer, trimmed: one sentence citing its source.] ([clickmarlow.co.uk](https://clickmarlow.co.uk/ii/about/rss/?q=bbc))",
+				"refusal": null,
+				"reasoning": null,
+				"reasoning_details": [
+					{
+						"type": "reasoning.encrypted",
+						"data": "[trimmed]"
+					}
+				],
+				"annotations": [
+					{
+						"type": "url_citation",
+						"url_citation": {
+							"url": "https://clickmarlow.co.uk/ii/about/rss/?q=bbc",
+							"title": "Local Headlines | clickmarlow.co.uk"
+						}
+					}
+				]
+			}
+		}
+	],
+	"usage": {
+		"prompt_tokens": 29306,
+		"completion_tokens": 317,
+		"total_tokens": 29623,
+		"cost": 0.06200675,
+		"is_byok": false,
+		"prompt_tokens_details": {
+			"cached_tokens": 0,
+			"cache_write_tokens": 4463,
+			"audio_tokens": 0,
+			"video_tokens": 0
+		},
+		"cost_details": {
+			"upstream_inference_cost": 0.06200675,
+			"upstream_inference_prompt_cost": 0.03042175,
+			"upstream_inference_completions_cost": 0.001585
+		},
+		"completion_tokens_details": {
+			"reasoning_tokens": 268,
+			"image_tokens": 0,
+			"audio_tokens": 0
+		},
+		"server_tool_use_details": {
+			"web_search_requests": 3
+		}
+	}
+}

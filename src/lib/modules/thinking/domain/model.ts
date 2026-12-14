@@ -1,21 +1,52 @@
 import { tokensPerPriceUnit, type MicroUsd } from './money';
 
-// A model is something that can think for an owner, at a price. Its id is the slug the host serves
-// it under (for example `anthropic/claude-haiku-5.5`), because that is the name the owner sees on
-// their own bill.
+// A model is something that can think for an owner, at a price. Its id is the one the provider
+// serves it under (for example `anthropic/claude-haiku-5.5`), because that is the name the owner
+// sees on their own bill. Everything else in a profile is what the provider's own list says about
+// it, in the app's terms (models stage 1): nothing here is hard-coded, and a field the provider does
+// not give is absent, never guessed.
 
 export type ModelId = string;
 
-export const modelCapabilities = ['tools', 'vision', 'reasoning', 'structured-output'] as const;
+/**
+ * What a model can do. A vocabulary, not a closed set: it grows when a provider describes something
+ * new, or when another service for the model is added.
+ */
+export const modelCapabilities = [
+	'tools',
+	'search',
+	'vision',
+	'reasoning',
+	'structured-output'
+] as const;
 export type ModelCapability = (typeof modelCapabilities)[number];
+
+/**
+ * How much a reasoning model may think before it answers, least first. `none` asks for no
+ * reasoning; a model that must reason is asked for the least it accepts (`fitReasoning`).
+ */
+export const reasoningEfforts = [
+	'none',
+	'minimal',
+	'low',
+	'medium',
+	'high',
+	'xhigh',
+	'max'
+] as const;
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
+
+/** Economy, standard, or flagship, by the model's input price. Derived, never stored. */
+export const modelTiers = ['economy', 'standard', 'flagship'] as const;
+export type ModelTier = (typeof modelTiers)[number];
 
 /** Micro-USD per million tokens, for each kind of token a call can be billed for. */
 export interface TokenPrices {
 	readonly input: MicroUsd;
 	readonly output: MicroUsd;
-	/** Input tokens served from the host's prompt cache. */
+	/** Input tokens served from the provider's prompt cache. The input price when none is given. */
 	readonly cachedInput: MicroUsd;
-	/** Input tokens written to the prompt cache. Zero when the host does not bill cache writes. */
+	/** Input tokens written to the prompt cache. The input price when none is given. */
 	readonly cacheWrite: MicroUsd;
 }
 
@@ -24,17 +55,176 @@ export interface ModelPricing extends TokenPrices {
 	readonly longContext?: TokenPrices & { readonly aboveInputTokens: number };
 }
 
+/**
+ * Every other price the provider publishes. Token prices are micro-USD per million tokens;
+ * `perRequest` and `perSearch` are micro-USD each. Absent means not given.
+ */
+export interface ModelOtherPrices {
+	readonly cacheWrite1h?: MicroUsd;
+	readonly reasoning?: MicroUsd;
+	readonly audioIn?: MicroUsd;
+	readonly audioOut?: MicroUsd;
+	readonly imageIn?: MicroUsd;
+	readonly imageOut?: MicroUsd;
+	readonly perRequest?: MicroUsd;
+	readonly perSearch?: MicroUsd;
+}
+
+/** What a model takes in and gives out: `text`, `image`, `audio`, `video`, `file`. */
+export interface ModelModalities {
+	readonly input: readonly string[];
+	readonly output: readonly string[];
+}
+
+export interface ModelTools {
+	readonly supported: boolean;
+	/** A call can require a tool (or a named one). */
+	readonly forced?: boolean;
+	/** Several tool calls in one answer. */
+	readonly parallel?: boolean;
+	/** Strict tool schemas. */
+	readonly strict?: boolean;
+}
+
+export interface ModelSearch {
+	/** Searches the web natively, at the provider's published price per search. */
+	readonly supported: boolean;
+	/** Takes search options. */
+	readonly options?: boolean;
+}
+
+export interface ModelReasoning {
+	readonly supported: boolean;
+	/** Cannot be turned off: asked for none, it does the least it accepts. */
+	readonly mandatory?: boolean;
+	/** The efforts it accepts. Absent: the provider does not say. */
+	readonly efforts?: readonly ReasoningEffort[];
+	readonly defaultEffort?: ReasoningEffort;
+	/** Whether its reasoning text can be returned. */
+	readonly returnsText?: boolean;
+}
+
+export interface ModelStructure {
+	/** Answers to a JSON Schema. */
+	readonly schema: boolean;
+	/** Answers in JSON. */
+	readonly json: boolean;
+}
+
+/** One figure a provider publishes about a model, labelled with where it comes from. */
+export interface ModelEvidence {
+	readonly source: string;
+	readonly name: string;
+	readonly value: number;
+	readonly rank?: number;
+	readonly category?: string;
+	/** The one figure the provider publishes as overall quality. */
+	readonly general?: boolean;
+}
+
 export interface ModelProfile {
 	readonly id: ModelId;
+	/** The dated id behind an alias or slug, when the provider gives one. */
+	readonly version?: string;
 	readonly name: string;
-	/** Who serves the model and bills the owner's key: the gateway's host, e.g. `openrouter`. */
-	readonly host: string;
+	/** Whose list it came from, and who bills the owner's key for it (a provider id). */
+	readonly provider: string;
 	/** Who made it, e.g. `anthropic`. */
 	readonly maker: string;
+	readonly description?: string;
+	/** ISO date. */
+	readonly released?: string;
+	/** ISO date, when the provider has announced one. */
+	readonly retires?: string;
+	readonly knowledgeCutoff?: string;
+	readonly openWeights?: boolean;
 	readonly contextWindow: number;
+	/** The largest answer. The context window when the provider gives none. */
 	readonly maxOutputTokens: number;
+	readonly perRequestLimits?: Readonly<Record<string, number>>;
+	readonly modalities: ModelModalities;
+	readonly tools: ModelTools;
+	readonly search: ModelSearch;
+	readonly reasoning: ModelReasoning;
+	readonly structure: ModelStructure;
+	/** The sampling parameters it accepts (`temperature`, `top_p`, `seed`, …). */
+	readonly sampling: readonly string[];
+	/** What `costOf` prices tokens at. */
 	readonly pricing: ModelPricing;
-	readonly capabilities: readonly ModelCapability[];
+	readonly otherPrices: ModelOtherPrices;
+	readonly moderated?: boolean;
+	readonly evidence: readonly ModelEvidence[];
+	/** The provider's original entry, as it came. Shown to the owner; product logic never reads it. */
+	readonly source?: unknown;
+}
+
+/** What the model can do, in the app's vocabulary. */
+export function capabilitiesOf(model: ModelProfile): readonly ModelCapability[] {
+	const found: ModelCapability[] = [];
+	if (model.tools.supported) found.push('tools');
+	if (model.search.supported) found.push('search');
+	if (model.modalities.input.includes('image')) found.push('vision');
+	if (model.reasoning.supported) found.push('reasoning');
+	if (model.structure.schema) found.push('structured-output');
+	return found;
+}
+
+export function hasCapabilities(model: ModelProfile, needs: readonly ModelCapability[]): boolean {
+	const has = capabilitiesOf(model);
+	return needs.every((need) => has.includes(need));
+}
+
+/** Input price bounds, micro-USD per million tokens: economy ≤ $1, standard ≤ $3, flagship above. */
+export const tierRules = { economyUpTo: 1_000_000, standardUpTo: 3_000_000 } as const;
+
+export function tierOf(model: ModelProfile): ModelTier {
+	if (model.pricing.input <= tierRules.economyUpTo) return 'economy';
+	if (model.pricing.input <= tierRules.standardUpTo) return 'standard';
+	return 'flagship';
+}
+
+/** Free when every price the provider gives is zero. */
+export function isFree(model: ModelProfile): boolean {
+	const { input, output, cachedInput, cacheWrite, longContext } = model.pricing;
+	const prices: (number | undefined)[] = [input, output, cachedInput, cacheWrite];
+	if (longContext) {
+		prices.push(longContext.input, longContext.output);
+		prices.push(longContext.cachedInput, longContext.cacheWrite);
+	}
+	prices.push(...Object.values(model.otherPrices));
+	return prices.every((price) => price === undefined || price === 0);
+}
+
+/**
+ * Whether an owner can pick it (Sam, 2026-12-14): text in and out, and it can call tools and search
+ * the web. A model without both is never offered and never in a default.
+ */
+export function isSelectable(model: ModelProfile): boolean {
+	return (
+		model.modalities.input.includes('text') &&
+		model.modalities.output.includes('text') &&
+		model.tools.supported &&
+		model.search.supported
+	);
+}
+
+const rank = (effort: ReasoningEffort) => reasoningEfforts.indexOf(effort);
+
+/**
+ * The effort to ask a model for, given what the task asked. Nothing asked, or a model that does not
+ * reason: nothing is sent. A model that accepts what was asked gets that; otherwise the least it
+ * accepts at or above what was asked, else the most it accepts. A model whose efforts are not
+ * published gets what was asked.
+ */
+export function fitReasoning(
+	asked: ReasoningEffort | undefined,
+	model: ModelProfile
+): ReasoningEffort | undefined {
+	if (asked === undefined || !model.reasoning.supported) return undefined;
+	const accepted = model.reasoning.efforts;
+	if (!accepted || accepted.length === 0 || accepted.includes(asked)) return asked;
+	const ordered = [...accepted].sort((a, b) => rank(a) - rank(b));
+	return ordered.find((effort) => rank(effort) >= rank(asked)) ?? ordered[ordered.length - 1];
 }
 
 /**
@@ -60,7 +250,7 @@ function pricesFor(pricing: ModelPricing, inputTokens: number): TokenPrices {
 	return long && inputTokens > long.aboveInputTokens ? long : pricing;
 }
 
-/** What the catalogue says a call costs. Rounded up, so a priced call is never free. */
+/** What the list's prices say a call costs. Rounded up, so a priced call is never free. */
 export function costOf(pricing: ModelPricing, usage: TokenUsage): MicroUsd {
 	const prices = pricesFor(pricing, usage.inputTokens);
 	const cached = Math.min(usage.cachedInputTokens, usage.inputTokens);

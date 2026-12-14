@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { models } from '../openrouter/catalogue';
+import { rehearsalModels as models } from './rehearsal-models';
 import {
 	extractItem,
 	extractRehearsal,
@@ -287,7 +287,6 @@ describe('the rehearsal reading its batch from the prompt', () => {
 describe('the rehearsal gateway', () => {
 	const haiku = models.find((model) => model.id === 'anthropic/claude-haiku-5.5')!;
 	const unkeyed = {
-		host: 'openrouter',
 		complete: async () => ({
 			ok: false as const,
 			kind: 'no_key' as const,

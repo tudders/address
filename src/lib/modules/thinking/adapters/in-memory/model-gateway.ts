@@ -8,21 +8,19 @@ import type {
 
 // A gateway that answers without calling any model: for tests, and for rehearsing the whole thinking
 // flow (routing, budgets, the usage view) on a machine with no model key. It counts tokens roughly
-// as a real host would (about four characters a token) and reports no cost, so usage is priced
-// from the catalogue exactly as a real call with no reported cost would be.
+// as a real provider would (about four characters a token) and reports no cost, so usage is priced
+// from the model list exactly as a real call with no reported cost would be.
 
 export type Scripted = (request: ModelRequest) =>
 	| (Omit<ModelAnswer, 'ok' | 'tokens' | 'servedBy' | 'reportedCostMicroUsd'> & {
 			readonly reportedCostMicroUsd?: number | null;
 	  })
 	| (Omit<ModelFailure, 'ok'> & {
-			/** Text the model streamed before it failed: a host that breaks part-way (agents stage 8). */
+			/** Text the model streamed before it failed: a provider that breaks part-way (agents stage 8). */
 			readonly streamed?: string;
 	  });
 
 export interface FakeGatewayOptions {
-	/** The host whose catalogue models it stands in for. */
-	readonly host: string;
 	/**
 	 * Whether a request's key works. Defaults to any request working, keyed or not (a test
 	 * rehearsing without a key). Return false to answer `no_key`.
@@ -71,7 +69,6 @@ export function createFakeGateway(options: FakeGatewayOptions): FakeGateway {
 	}
 
 	return {
-		host: options.host,
 		requests,
 		async complete(request): Promise<ModelAnswer | ModelFailure> {
 			requests.push(request);

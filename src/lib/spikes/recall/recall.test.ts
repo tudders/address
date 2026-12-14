@@ -1,7 +1,7 @@
 import { Miniflare } from 'miniflare';
 import { describe, expect, it } from 'vitest';
 
-import { models } from '$lib/modules/thinking/adapters/openrouter/catalogue';
+import { rehearsalModels as models } from '$lib/modules/thinking/adapters/in-memory/rehearsal-models';
 
 import workerScript from './recall-spike.worker.js?raw';
 
@@ -93,7 +93,7 @@ async function call<T>(mf: Miniflare, path: string, body: Record<string, unknown
 	}
 }
 
-/** The cheapest catalogue model's cost to extract one item, in micro-USD. */
+/** The cheapest model's cost to extract one item, in micro-USD (prices copied from the provider's list). */
 function extractionCost(inputBytes: number, outputBytes: number) {
 	// The repo's own token estimate (thinking/adapters/in-memory/model-gateway.ts): 4 characters a token.
 	const tokens = (bytes: number) => Math.ceil(bytes / 4);

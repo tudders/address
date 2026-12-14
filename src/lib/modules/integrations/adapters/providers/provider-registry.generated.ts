@@ -2,5 +2,7 @@
 import type { IntegrationProviderLoader } from '../../ports/integration-provider';
 
 export const providerLoaders: Record<string, IntegrationProviderLoader> = {
-	openrouter: () => import('./openrouter/provider')
+	openrouter: () => import('./openrouter/provider'),
+	'test-models-a': () => import('./test-models-a/provider'),
+	'test-models-b': () => import('./test-models-b/provider')
 };

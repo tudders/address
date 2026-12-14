@@ -36,6 +36,7 @@ import type { MessageAnswering } from '$lib/modules/agents/domain/message';
 import type { ResolvedProposal } from '$lib/modules/agents/domain/proposal';
 import type { LedgerScope } from '$lib/modules/thinking/domain/agent';
 import type { ModelProfile } from '$lib/modules/thinking/domain/model';
+import { aModel } from '$lib/modules/thinking/domain/model.testing';
 import { LedgerStore } from '$lib/modules/thinking/adapters/cloudflare/ledger-store';
 import { memoryStorage as ledgerMemory } from '$lib/modules/thinking/adapters/cloudflare/memory-storage';
 import { RollupStore } from '$lib/modules/thinking/adapters/cloudflare/rollup-store';
@@ -261,16 +262,10 @@ const birth = {
 	}
 };
 
-const haiku: ModelProfile = {
-	id: 'anthropic/claude-haiku-5.5',
+const haiku: ModelProfile = aModel('anthropic/claude-haiku-5.5', {
 	name: 'Claude Haiku 5.5',
-	host: 'openrouter',
-	maker: 'anthropic',
-	contextWindow: 200_000,
-	maxOutputTokens: 8_192,
-	capabilities: [],
 	pricing: { input: 100_000, output: 500_000, cachedInput: 10_000, cacheWrite: 100_000 }
-};
+});
 
 const scope: LedgerScope = { organizationId: 'org-a', agent: { id: 'agent-1', name: 'Scout' } };
 

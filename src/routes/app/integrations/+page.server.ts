@@ -1,6 +1,11 @@
 import { rekeyAgents } from '$lib/composition/thinking';
-import { callbackUrl, createIntegrations } from '$lib/modules/integrations/server';
-import { integrationManifests } from '$lib/modules/integrations/client';
+import {
+	callbackUrl,
+	createIntegrations,
+	integrationManifestsFor,
+	testProvidersEnabled,
+	type AppSettingReader
+} from '$lib/modules/integrations/server';
 import { createValidator, formDataToObject } from '$lib/shared/validation';
 import { error, fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
@@ -39,8 +44,11 @@ export const load: PageServerLoad = async ({ locals, parent, platform, url }) =>
 	if (!user) redirect(303, '/login');
 
 	// Manifests are browser-safe metadata: no provider implementation, credential, or vendor client
-	// crosses this boundary.
-	const providers = integrationManifests.map((manifest) => ({ ...manifest }));
+	// crosses this boundary. Read with the app's settings, so the E2E run's test providers are listed
+	// there and nowhere else.
+	const providers = integrationManifestsFor(settingsOf(platform?.env)).map((manifest) => ({
+		...manifest
+	}));
 	// The OAuth callback cannot return an action result, so it redirects here with its outcome: a
 	// `notice` when the connection was made, a `problem` when it was cancelled or refused.
 	const notice = url.searchParams.get('notice');
@@ -69,15 +77,42 @@ export const load: PageServerLoad = async ({ locals, parent, platform, url }) =>
 	};
 };
 
-const connectForm = createValidator<{ providerId: string; displayName?: string }>({
-	type: 'object',
-	properties: {
-		providerId: { type: 'string', enum: integrationManifests.map((manifest) => manifest.id) },
-		displayName: { type: 'string' }
-	},
-	required: ['providerId'],
-	errorMessage: 'Choose a provider to connect.'
-});
+/** The app's settings, read by name, as the provider loader reads them. */
+function settingsOf(env: Env | undefined): AppSettingReader {
+	const settings = (env ?? {}) as unknown as Record<string, string | undefined>;
+	return (key) => settings[key];
+}
+
+interface ConnectForm {
+	providerId: string;
+	displayName?: string;
+}
+
+const connectFormOf = (providerIds: readonly string[]) =>
+	createValidator<ConnectForm>({
+		type: 'object',
+		properties: {
+			providerId: { type: 'string', enum: [...providerIds] },
+			displayName: { type: 'string' }
+		},
+		required: ['providerId'],
+		errorMessage: 'Choose a provider to connect.'
+	});
+
+// Two forms, built once: with the test providers (only in the E2E run) and without.
+const connectForms = new Map<boolean, ReturnType<typeof connectFormOf>>();
+
+/** A provider this app can connect to here: the test providers only in the E2E run. */
+function connectFormFor(env: Env) {
+	const settings = settingsOf(env);
+	const withTestProviders = testProvidersEnabled(settings);
+	let form = connectForms.get(withTestProviders);
+	if (!form) {
+		form = connectFormOf(integrationManifestsFor(settings).map((manifest) => manifest.id));
+		connectForms.set(withTestProviders, form);
+	}
+	return form;
+}
 
 const connectionForm = createValidator<{ connectionId: string }>({
 	type: 'object',
@@ -111,7 +146,7 @@ export const actions: Actions = {
 			return fail(503, { message: 'Platform bindings are unavailable.', failed: true });
 
 		const form = formDataToObject(await request.formData());
-		const parsed = connectForm.parse(form);
+		const parsed = connectFormFor(platform.env).parse(form);
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
 
 		const result = await createIntegrations(platform.env).startAuthorization({
@@ -135,7 +170,7 @@ export const actions: Actions = {
 			return fail(503, { message: 'Platform bindings are unavailable.', failed: true });
 
 		const form = formDataToObject(await request.formData());
-		const parsed = connectForm.parse(form);
+		const parsed = connectFormFor(platform.env).parse(form);
 		if (!parsed.ok) return fail(400, { message: parsed.message, failed: true });
 
 		const result = await createIntegrations(platform.env).connect({

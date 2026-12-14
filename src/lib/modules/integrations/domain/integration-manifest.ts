@@ -39,6 +39,12 @@ export type IntegrationManifest = {
 	operations: readonly IntegrationOperation[];
 	webhooks: boolean;
 	polling: boolean;
+	/**
+	 * A provider that exists only for the E2E run (`APP_ENV=test`), such as the test model
+	 * providers. Anywhere else it is not in the catalogue and cannot be loaded, so it can be neither
+	 * connected nor run (`adapters/integration-catalog.ts`, `adapters/provider-loader.ts`).
+	 */
+	testOnly?: boolean;
 };
 
 export function defineIntegration(manifest: IntegrationManifest): IntegrationManifest {

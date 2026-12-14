@@ -3,6 +3,7 @@ import { InvalidThoughtError } from '../domain/errors';
 import {
 	costOf,
 	estimateInputTokens,
+	fitReasoning,
 	noTokens,
 	type ModelId,
 	type ModelProfile
@@ -15,12 +16,13 @@ import {
 	type Screening
 } from '../domain/prompt';
 import { refusal, type Refusal } from '../domain/refusal';
-import { chainFor } from '../domain/routing';
+import { chainFor, type StoredSettings } from '../domain/routing';
 import { isTaskKind, profileOf, type TaskKind } from '../domain/task';
 import type { UsageRecord } from '../domain/usage';
 import type { ModelFailure } from '../ports/model-gateway';
 import type { LedgerMeter, Settlement } from '../ports/usage-ledger';
 import type { ThinkingDependencies } from './dependencies';
+import { listOf } from './model-list';
 
 export interface ThinkInput {
 	readonly organizationId: string;
@@ -155,21 +157,39 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		meter: meter()
 	});
 
+	// The models the agent can route over: its key's list, read once per thought (again only if the
+	// key itself changed under the thought); the rehearsal list for an agent with no key, outside
+	// production; and none otherwise, so the ledger refuses "no key" and records it.
+	const lists = new Map<string, Promise<readonly ModelProfile[] | null>>();
+	const modelsFor = (settings: StoredSettings): Promise<readonly ModelProfile[] | null> => {
+		const key = settings.key;
+		if (!key) return Promise.resolve(deps.rehearsal ? deps.rehearsalModels : []);
+		let list = lists.get(key.connectionId);
+		if (!list) {
+			list = listOf(deps, scope, key, { signal: input.signal }).then(
+				(read) => read?.models ?? null
+			);
+			lists.set(key.connectionId, list);
+		}
+		return list;
+	};
+
 	// The settings and the chain routed from them. Read again when the ledger says they changed
-	// since: a budget lowered or a key changed between reading and reserving must apply.
-	const readSettings = async () => {
+	// since: a budget lowered or a key changed between reading and reserving must apply. The chain is
+	// null when the key's list cannot be read and none was kept: nothing can be routed, so nothing is
+	// called.
+	const readRoute = async () => {
 		const settings = await deps.settings.read(scope);
-		const chain = chainFor(deps.catalogue.recommended(), settings, input.task)
-			.map((id) => deps.catalogue.find(id))
-			.filter((model): model is ModelProfile => model?.host === deps.gateway.host);
-		return { settings, chain };
+		const models = await modelsFor(settings);
+		return { settings, chain: models && chainFor(settings, input.task, models, deps.now()) };
 	};
 	let routed;
 	try {
-		routed = await readSettings();
+		routed = await readRoute();
 	} catch {
 		return refuse('ledger_unavailable');
 	}
+	if (!routed.chain) return refuse('models_unlisted');
 
 	screening = await screenParts(deps, input);
 	const messages = spotlight(
@@ -209,10 +229,11 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			// loop; refusing then is safer than chasing them.
 			if (++rereads > thinkRules.settingsRereads) return refuse('ledger_unavailable', attempts);
 			try {
-				routed = await readSettings();
+				routed = await readRoute();
 			} catch {
 				return refuse('ledger_unavailable', attempts);
 			}
+			if (!routed.chain) return refuse('models_unlisted', attempts);
 			candidates = routed.chain;
 			continue;
 		}
@@ -238,6 +259,8 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 					// A preview is not worth a paid call: the listener's fault never fails the thought.
 				}
 			});
+		// The effort the task asks for, as this model accepts it.
+		const effort = fitReasoning(reasoning, model);
 		const answer = await deps.gateway.complete({
 			organizationId: input.organizationId,
 			trace: { agent: input.agent.id, task: input.task, causeId },
@@ -245,7 +268,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			key: reservation.key,
 			messages,
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),
-			...(reasoning ? { reasoning } : {}),
+			...(effort ? { reasoning: effort } : {}),
 			requestId: reservation.id,
 			signal: input.signal,
 			onText

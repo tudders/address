@@ -98,3 +98,17 @@ export async function executeSealed(
 		{ ...request, connectionId: snapshot.id }
 	);
 }
+
+/**
+ * The provider id inside a sealed connection, read without opening the credential: which provider a
+ * call on this seal will reach (models stage 1: whose model list it is). Null when it is not a seal.
+ */
+export function providerOfSealed(sealed: string): string | null {
+	try {
+		const parsed = JSON.parse(sealed) as Partial<Sealed> | null;
+		const providerId = parsed?.v === 1 ? parsed.connection?.providerId : undefined;
+		return typeof providerId === 'string' && providerId ? providerId : null;
+	} catch {
+		return null;
+	}
+}
