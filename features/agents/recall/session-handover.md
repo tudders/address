@@ -67,22 +67,26 @@ it). `--dump <dir>` writes each raw answer.
 3. **After the fix:** 0 unreadable for both. Haiku 5.5: precision 8.3%, recall 6.4%, 57.8 µUSD per
    item. Muse Ember: 29.9%, 24.5%, 70.4 µUSD. Results: `eval-claude-haiku-5.5.json`,
    `eval-muse-ember.json`.
-4. **Why the scores are low: mostly the scorer.** `sameClaim` in `tests/fixtures/recall/scorer.ts`
-   matches only when node keys equal the gold keys exactly (`assessment:comp2041-a2`), and the
-   extraction prompt never states that convention. Keys every model writes the same way score well
-   (Haiku's `enrolled-in`, keyed by course code: 5 of 7); invented ones almost never match (Haiku's
-   `has-assessment`: 0 of 31). Until this is fixed the figures say little about quality.
+4. **Why the scores were low: the prompt, not the scorer.** The raw answers (`--dump`) showed one
+   model naming COMP2041 Assignment 2 four ways in one run (`comp2041assignment2`,
+   `comp2041-assignment2`, `comp2041-assignment-2`, `assignment2`). The home stores each as its own
+   node, so that is a product defect, and a scorer that matched by label would have hidden it. The
+   prompt now gives one key form per kind and defines each predicate's direction and `from`; its
+   examples use courses the evaluation set never names, so the score is not inflated by copying
+   them. The scorer stays strict. After the change: off-convention keys fell to about one per run,
+   and Muse Ember reached 83–90% precision, 71–76% recall (figures in `docs/plan.md`).
 
 ## Open, for Sam
 
 1. **A real OpenRouter key is in `.dev.vars.example`**, a tracked file (its last line). It is not
    committed, but `git add -A` or a commit-all would publish it. Remove the line; `.env` is
    enough. Disposable and capped, but rotate it if it was ever pushed.
-2. **The quality gate.** Recommendation, before choosing an extraction model: match nodes by their
-   labels and aliases in the scorer (or resolve both sides through the home's `alias` table), state
-   the key convention in `extractionPrompt` (`composition/extract.ts`), re-run both models, and
-   record the figures in `docs/plan.md` "Measurements". Muse Ember is the better of the two so far,
-   but the comparison is not yet fair.
+2. **The quality gate is still not met** (≥ 95% / ≥ 85%; Muse Ember 83–90% / 71–76%, Haiku 5.5
+   74–80% / 43%). Muse Ember is the better extractor. What is left, largest first: supersession
+   (0–2 of 6, even with worked examples in the prompt), citations (53 of 71 matched claims cite
+   the gold words or part of them), and Haiku's validation drops (38–56 a run; the reasons are not
+   yet in the report). Cost is over too: 67–70 µUSD per item against a budget of 25, for both models.
+   Runs vary by up to 7 points, so score every change at least twice.
 3. **Other tasks still reason at the model's default.** `reply` (1,024 tokens) and `plan` (4,096)
    can hit the same limit on a long turn. They now fail as `truncated` instead of replying with
    nothing, but a turn that fails is still a failed turn. Decide per task whether to set
@@ -103,7 +107,7 @@ it). `--dump <dir>` writes each raw answer.
 1. `git log --oneline -4` and `git status`: confirm the tip matches `origin/main`, and that only
    `.dev.vars.example` is dirty. Ask Sam whether the key line is gone.
 2. Read [`r1-handover.md`](r1-handover.md), then this file's "Open" list. Ask Sam which comes
-   next: the scorer fix (item 2, small) or R2.
+   next: closing the quality and cost gates (item 2) or R2.
 3. R2 is next in the plan (then stage 10). Start from [`docs/plan.md`](docs/plan.md): R2 adds the
    recall tools and the bounded tool loop in the turn, and takes over what R1 moved to it:
    `read_thread`, writing read pointers (`read_ptr` and `mention` exist since migration 11), `cites`

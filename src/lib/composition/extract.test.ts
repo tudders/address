@@ -18,6 +18,8 @@ import {
 import {
 	consumeExtraction,
 	extractInstruction,
+	extractKinds,
+	extractPredicates,
 	extractionPrompt,
 	type ExtractPorts
 } from './extract';
@@ -535,6 +537,15 @@ describe('the prompt', () => {
 		expect(context.content).toContain(
 			'- "software construction": course:comp2041 (COMP2041 Software Construction)'
 		);
+	});
+
+	it('defines every predicate and every kind of key, so models agree on one name for a thing', () => {
+		for (const predicate of extractPredicates) {
+			expect(extractInstruction).toMatch(new RegExp(`^- ${predicate}: \\S+ → `, 'm'));
+		}
+		for (const kind of extractKinds) {
+			expect(extractInstruction).toMatch(new RegExp(`^- ${kind}:\\S+ `, 'm'));
+		}
 	});
 
 	it('spotlights each item by its trust, as a turn does, and ends asking for the answer', () => {
