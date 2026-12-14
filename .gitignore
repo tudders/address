@@ -41,3 +41,6 @@ playwright-report
 
 # Windows Git Bash crash dumps
 *.stackdump
+
+# Agent worktrees made by Claude Code; never part of the repo
+.claude/worktrees/

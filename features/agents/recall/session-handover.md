@@ -7,8 +7,9 @@ says where the work stopped and what to do first. What R1 built and measured, ga
 
 ## Where it stopped
 
-Everything is committed locally on `feature/agents-and-places`; **nothing is pushed or deployed**.
-The branch is 18 commits ahead of `origin`. This session's three commits:
+Everything is committed and **pushed to both `main` and `feature/agents-and-places`** (Sam,
+2026-12-14: the app is still in testing, so it went straight to `main`, without a pull request).
+**Nothing is deployed.** This session's three code commits:
 
 | Commit    | What                                                                                                                                    |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +18,8 @@ The branch is 18 commits ahead of `origin`. This session's three commits:
 | `aed0eee` | The gateway asks extraction for no reasoning, and fails an answer cut off at the token limit; the eval runs the app's own provider      |
 
 The working tree has one change that must **not** be committed: `.dev.vars.example` (see "Open, for
-Sam", item 1). `.claude/worktrees/` is untracked, as before.
+Sam", item 1). The four stale agent worktrees are deleted and `.claude/worktrees/` is ignored (see
+"Working in this repo").
 
 ## What R1 is, in one paragraph
 
@@ -33,17 +35,17 @@ in the turn) uses none of this yet.
 
 ## Proof at the last commit
 
-| Gate                                  | Result                                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Unit                                  | 1,563 tests in 118 files (R1's proof also ran `SCAN_GUARD=full` green)                     |
-| `bun run check`, `bun run lint`       | 0 errors; lint clean, `architecture:check` included                                        |
-| E2E (before `aed0eee`)                | 77 tests; two full runs green after the batching fix (seven in all, two flakes outside R1) |
-| Browser on preview (before `aed0eee`) | Enrolment extracted with its span; reply live; no console errors; the Queue consumer ran   |
-| Acceptance question 1                 | 47 rows read (budget 100)                                                                  |
-| Quality gate (≥ 95% / ≥ 85%)          | **Not met; not yet a fair measure** (below)                                                |
+| Gate                                  | Result                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Unit                                  | 1,563 tests in 118 files (R1's proof also ran `SCAN_GUARD=full` green)                   |
+| `bun run check`, `bun run lint`       | 0 errors; lint clean, `architecture:check` included                                      |
+| E2E (after `aed0eee`)                 | 77 of 77 green, re-run before the push                                                   |
+| Browser on preview (before `aed0eee`) | Enrolment extracted with its span; reply live; no console errors; the Queue consumer ran |
+| Acceptance question 1                 | 47 rows read (budget 100)                                                                |
+| Quality gate (≥ 95% / ≥ 85%)          | **Not met; not yet a fair measure** (below)                                              |
 
 `aed0eee` changed only the thinking and integrations model path and the eval harness; its unit
-tests and lint ran, E2E and the browser were not re-run after it. Re-run E2E before the push.
+tests, lint, and E2E ran after it; the browser check was not re-run.
 
 ## The evaluation, and the gateway bug it found
 
@@ -85,8 +87,9 @@ it). `--dump <dir>` writes each raw answer.
    can hit the same limit on a long turn. They now fail as `truncated` instead of replying with
    nothing, but a turn that fails is still a failed turn. Decide per task whether to set
    `reasoning`; `plan` may want some.
-4. **Push and open the pull request** to `main` (needs OK). Pushing re-runs the automated security
-   review that failed on `56bccaf` (HTTP 429). Re-run E2E first.
+4. **Check CI on `main`.** The push to `main` started CI; nobody has looked at the result (this
+   session had no `gh` and no GitHub connection). The automated security review that failed on
+   `56bccaf` (HTTP 429) re-ran only if it runs on pushes to `main`, not just on pull requests.
 5. **Deploy** (each with Sam's OK): D1 `0013` and `0014` remotely; the Queues `address-turns` and
    `address-extract`; the Analytics Engine dataset `address_meters`. Home migrations 9, 10, and 11
    run on each home's next wake. Migration 11 sets the watermarks to the newest item, so the first
@@ -97,10 +100,10 @@ it). `--dump <dir>` writes each raw answer.
 
 ## What to do first in a fresh session
 
-1. `git log --oneline -4` and `git status`: confirm `aed0eee` is the tip and only
-   `.dev.vars.example` (and `.claude/worktrees/`) is dirty. Ask Sam whether the key line is gone.
+1. `git log --oneline -4` and `git status`: confirm the tip matches `origin/main`, and that only
+   `.dev.vars.example` is dirty. Ask Sam whether the key line is gone.
 2. Read [`r1-handover.md`](r1-handover.md), then this file's "Open" list. Ask Sam which comes
-   next: the scorer fix (item 2, small), the push (item 4), or R2.
+   next: the scorer fix (item 2, small) or R2.
 3. R2 is next in the plan (then stage 10). Start from [`docs/plan.md`](docs/plan.md): R2 adds the
    recall tools and the bounded tool loop in the turn, and takes over what R1 moved to it:
    `read_thread`, writing read pointers (`read_ptr` and `mention` exist since migration 11), `cites`
@@ -114,6 +117,14 @@ it). `--dump <dir>` writes each raw answer.
   builders with disjoint file ownership in one working tree, proof last. Only the proof workstream
   starts a server; no builder commits, deletes, or installs. R1 ran as contracts → A (home) and B
   (extraction) in parallel → C (proof); the coordinator relayed contract changes between them.
+- **No agent worktrees.** Builders never commit, so never launch them with `isolation: "worktree"`.
+  Claude Code removes a worktree only when the agent left it unchanged, so every builder that edits
+  files leaves a full copy of the repo behind. Four such copies from 9 December sat in
+  `.claude/worktrees/` for a week (1,884 untracked files, flagged in three handovers) until Sam
+  had them deleted on 2026-12-14; their work had gone into `3852680` and `e91292e`. If a worktree
+  is ever unavoidable, end the stage with `git worktree list`, and land or remove every one before
+  the handover. `.claude/worktrees/` is in `.gitignore`, which hides leftovers but does not remove
+  them.
 - **Confirm first** (Sam's standing rules): commits, pushes, deletions, dependency changes, deploy
   and environment files. Never push to `main`. Never edit `.env`.
 - **The `extract` hand-on waits** up to 10 minutes outside tests. `preview:e2e` sets
