@@ -1,7 +1,7 @@
 import type { ModelId, ModelProfile, ThinkingMessage, TokenUsage } from '../domain/model';
 import type { MicroUsd } from '../domain/money';
 import type { AgentKey } from '../domain/routing';
-import type { TaskKind } from '../domain/task';
+import type { ReasoningEffort, TaskKind } from '../domain/task';
 
 // "Something must be able to run a model on the agent's key." The gateway knows how to reach a host
 // and how to open the sealed key the ledger handed over; it knows nothing about budgets or routing,
@@ -20,6 +20,8 @@ export interface ModelRequest {
 	readonly key: AgentKey | null;
 	readonly messages: readonly ThinkingMessage[];
 	readonly maxOutputTokens: number;
+	/** The task's reasoning effort; absent leaves the model its default. */
+	readonly reasoning?: ReasoningEffort;
 	/** Correlates the host call with the usage record, e.g. in the host's own logs. */
 	readonly requestId: string;
 	readonly signal?: AbortSignal;
@@ -43,11 +45,21 @@ export interface ModelAnswer {
 }
 
 /**
+ * `truncated`: the model stopped at `maxOutputTokens`, so its answer is incomplete or empty (a
+ * reasoning model can spend the whole allowance thinking). It was paid for; another model may fit.
+ *
  * `screened`: a guardrail in front of the host (Cloudflare AI Gateway's) blocked the prompt or the
  * answer. Another model behind the same guardrail would be blocked the same way.
  */
 export type GatewayFailureKind =
-	'no_key' | 'key_rejected' | 'rate_limited' | 'unavailable' | 'rejected' | 'screened' | 'error';
+	| 'no_key'
+	| 'key_rejected'
+	| 'rate_limited'
+	| 'unavailable'
+	| 'rejected'
+	| 'screened'
+	| 'truncated'
+	| 'error';
 
 export interface ModelFailure {
 	readonly ok: false;

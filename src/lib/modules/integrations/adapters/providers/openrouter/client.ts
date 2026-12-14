@@ -15,6 +15,11 @@ export type OpenRouterChatRequest = {
 	messages: readonly { role: OpenRouterRole; content: string }[];
 	max_tokens?: number;
 	/**
+	 * How much a reasoning model thinks before it answers. `none` turns reasoning off where the model
+	 * allows it; a model whose reasoning is mandatory refuses `none` with a 400.
+	 */
+	reasoning?: { effort: 'none' | 'minimal' | 'low' | 'medium' | 'high' };
+	/**
 	 * Usage accounting: asks OpenRouter to report token counts (including cached prompt tokens) and
 	 * the cost it charged, in credits (USD), on the response.
 	 */
@@ -34,7 +39,11 @@ export type OpenRouterUsage = {
 
 export type OpenRouterChatResponse = {
 	model: string;
-	choices: readonly { message: { content: string | null } }[];
+	choices: readonly {
+		message: { content: string | null };
+		/** `length`: the answer stopped at `max_tokens`, so it is cut off (or empty: reasoning used it all). */
+		finish_reason?: string | null;
+	}[];
 	usage?: OpenRouterUsage;
 };
 
@@ -202,6 +211,7 @@ export class OpenRouterClient {
 		let model = '';
 		let usage: OpenRouterUsage | undefined;
 		let finished = false;
+		let finishReason: string | null = null;
 
 		/** Reads one line of the event stream. True at `[DONE]`. */
 		const readLine = (raw: string): boolean => {
@@ -224,7 +234,10 @@ export class OpenRouterClient {
 			}
 			if (!model && typeof chunk.model === 'string') model = chunk.model;
 			if (chunk.usage) usage = chunk.usage;
-			if (choice?.finish_reason) finished = true;
+			if (choice?.finish_reason) {
+				finished = true;
+				finishReason = choice.finish_reason;
+			}
 			const content = choice?.delta?.content;
 			if (typeof content === 'string' && content.length > 0) {
 				text += content;
@@ -259,7 +272,7 @@ export class OpenRouterClient {
 
 		// A body that just stops, with no finish reason and no `[DONE]`, was cut off.
 		if (!done && !finished) throw new OpenRouterHttpError(502, '');
-		return { model, choices: [{ message: { content: text } }], usage };
+		return { model, choices: [{ message: { content: text }, finish_reason: finishReason }], usage };
 	}
 }
 

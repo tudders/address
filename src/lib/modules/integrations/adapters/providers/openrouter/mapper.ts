@@ -14,6 +14,8 @@ export function toGenerationResult(dto: OpenRouterChatResponse): GenerationResul
 
 /** The `chat.converse` output: the reply plus usage accounting, in the operation's own words. */
 export type ConversationResult = GenerationResult & {
+	/** Present, and true, when the answer stopped at the token limit: it is incomplete or empty. */
+	truncated?: true;
 	usage: {
 		inputTokens: number;
 		outputTokens: number;
@@ -31,6 +33,7 @@ export function toConversationResult(dto: OpenRouterChatResponse): ConversationR
 	const cost = usage.cost;
 	return {
 		...toGenerationResult(dto),
+		...(dto.choices[0]?.finish_reason === 'length' ? { truncated: true as const } : {}),
 		usage: {
 			inputTokens: whole(usage.prompt_tokens),
 			outputTokens: whole(usage.completion_tokens),

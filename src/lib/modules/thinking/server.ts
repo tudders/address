@@ -26,6 +26,7 @@ import {
 	type UsageView
 } from './application/usage-report';
 import type { LedgerScope } from './domain/agent';
+import type { ModelProfile } from './domain/model';
 import type { AgentKey } from './domain/routing';
 import type { KeyCatalogue } from './ports/key-catalogue';
 import type { ModelGateway, ModelRequest } from './ports/model-gateway';
@@ -40,6 +41,7 @@ export {
 	statusOf
 } from './domain/errors';
 export type { AgentRef, LedgerScope } from './domain/agent';
+export type { ModelProfile } from './domain/model';
 export type { ChangeSettingsInput, RouteView, SettingsView } from './application/settings';
 export type { ThinkInput, Thought, ThoughtMeter } from './application/think';
 export type {
@@ -122,6 +124,8 @@ export interface InMemoryThinkingOptions {
 	 * a change "while the thought is under way".
 	 */
 	readonly afterSettingsRead?: (scope: LedgerScope, ledger: InMemoryLedger) => Promise<void>;
+	/** Models outside the catalogue, for a by-hand evaluation of one (`scripts/recall-eval.ts`). */
+	readonly extraModels?: readonly ModelProfile[];
 }
 
 /**
@@ -146,7 +150,7 @@ export function createInMemoryThinking(options: InMemoryThinkingOptions) {
 		}
 	};
 	const thinking = thinkingFrom({
-		catalogue: createOpenRouterCatalogue(),
+		catalogue: createOpenRouterCatalogue(options.extraModels),
 		gateway,
 		keys: options.keys ?? { list: async () => [], seal: async () => null },
 		rehearsal: options.rehearsal,

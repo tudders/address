@@ -9,11 +9,19 @@ export type KnownTask = (typeof taskKinds)[number];
 /** A known kind or any other well-formed one. */
 export type TaskKind = KnownTask | (string & {});
 
+/**
+ * How much a reasoning model may think before it answers. `none` asks for no reasoning, and a model
+ * that must reason does the least it can. A task that sets nothing leaves the model its default.
+ */
+export const reasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high'] as const;
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
+
 export interface TaskProfile {
 	readonly label: string;
 	readonly description: string;
 	/** The answer length cap. It bounds the cost estimate, so it bounds overshoot of a budget. */
 	readonly maxOutputTokens: number;
+	readonly reasoning?: ReasoningEffort;
 }
 
 export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
@@ -47,7 +55,11 @@ export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
 		description: 'Turning what the agent is told into dated facts it can recall later.',
 		// A batch is 20 items; mail answers about 400 bytes each (recall plan, model cost), so 2,048
 		// would leave a full batch no headroom, and a cut answer is unreadable.
-		maxOutputTokens: 4_096
+		maxOutputTokens: 4_096,
+		// Extraction copies facts and their spans out of text it is given; it needs no reasoning. Left to
+		// their default, Haiku 5.5 and Muse Ember spent the whole 4,096 reasoning on a batch of 20 and
+		// answered nothing (recall R1's evaluation, 2026-12-14).
+		reasoning: 'none'
 	}
 };
 

@@ -18,10 +18,15 @@
 //
 // The key is read from the environment and never printed or written.
 
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 
 import { questions, sources } from '../tests/fixtures/recall/evaluation-set';
-import { keyedThink, rehearsalThink, runExtractor } from '../tests/fixtures/recall/run';
+import {
+	keyedThink,
+	listedModel,
+	rehearsalThink,
+	runExtractor
+} from '../tests/fixtures/recall/run';
 import { formatReport, score, type Scope } from '../tests/fixtures/recall/scorer';
 
 function option(name: string): string | undefined {
@@ -36,6 +41,9 @@ const scopes: Scope[] = option('scope')
 		? ['all']
 		: ['instruction', 'all'];
 const out = option('out');
+/** `--dump <dir>` writes each batch's raw answer there, to see why one was unreadable. */
+const dumpDir = option('dump');
+if (dumpDir) mkdirSync(dumpDir, { recursive: true });
 
 let think;
 if (model) {
@@ -44,14 +52,31 @@ if (model) {
 		console.error('Set OPENROUTER_API_KEY to score a real model.');
 		process.exit(2);
 	}
-	think = await keyedThink({ apiKey, model, budgetUsd: Number(option('budget') ?? 5) });
+	// A model outside the catalogue is priced from OpenRouter's public list, for this run only.
+	const listed = await listedModel(model);
+	if (!listed) {
+		console.error(`OpenRouter does not list ${model}.`);
+		process.exit(2);
+	}
+	think = await keyedThink({
+		apiKey,
+		model,
+		budgetUsd: Number(option('budget') ?? 5),
+		extraModels: [listed]
+	});
 } else {
 	think = rehearsalThink();
 }
 
 const results = [];
 for (const scope of scopes) {
-	const run = await runExtractor(think, scope);
+	const run = await runExtractor(
+		think,
+		scope,
+		dumpDir
+			? (from, to, text) => writeFileSync(`${dumpDir}/${scope}-${from}-${to}.txt`, text)
+			: undefined
+	);
 	const report = score({ sources, questions }, run.claims, scope);
 	const title = `${model ?? 'rehearsal extractor'}: ${run.calls} calls, ${run.items} items`;
 	console.info(formatReport(report, title));

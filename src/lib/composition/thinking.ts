@@ -123,6 +123,7 @@ export function openRouterKeysFrom(parts: {
 				model,
 				messages,
 				maxTokens,
+				reasoning,
 				requestId,
 				trace,
 				price,
@@ -132,7 +133,7 @@ export function openRouterKeysFrom(parts: {
 				executeSealed({ open: (material) => vaultOf().open(material), loadProvider }, sealed, {
 					organizationId,
 					operationId: 'chat.converse',
-					input: { model, messages, maxTokens, trace, price },
+					input: { model, messages, maxTokens, ...(reasoning ? { reasoning } : {}), trace, price },
 					idempotencyKey: requestId,
 					signal,
 					// `chat.converse` declares `streams: 'text'`: with a listener, the executor streams the

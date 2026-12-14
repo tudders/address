@@ -9,10 +9,12 @@ import {
 } from '$lib/modules/agents/server';
 import {
 	createInMemoryThinking,
+	type ModelProfile,
 	type OpenRouterConnections,
 	type ThinkInput,
 	type Thought
 } from '$lib/modules/thinking/server';
+import { createProviderLoader } from '$lib/modules/integrations/server';
 import { owner, sources as allSources, type EvalSource } from './evaluation-set';
 import type { PredictedClaim, Scope } from './scorer';
 
@@ -55,7 +57,12 @@ export function rehearsalThink(): Think {
 const courseCode = /\b[A-Z]{4}\d{4}\b/g;
 
 /** Runs the extractor over every source in scope and returns what validation kept. */
-export async function runExtractor(think: Think, scopeOf: Scope): Promise<Run> {
+export async function runExtractor(
+	think: Think,
+	scopeOf: Scope,
+	/** Called with each batch's raw answer, to see what a model actually said. */
+	dump?: (from: number, to: number, text: string) => void
+): Promise<Run> {
 	const sources = allSources.filter(
 		(source) => scopeOf === 'all' || source.trust === 'instruction'
 	);
@@ -86,6 +93,7 @@ export async function runExtractor(think: Think, scopeOf: Scope): Promise<Run> {
 		}
 		models.add(thought.model);
 		if (!thought.rehearsed) microUsd += thought.usage?.costMicroUsd ?? 0;
+		dump?.(batch.from, batch.to, thought.text);
 		const validated = validateExtraction(batch, thought.text);
 		if (!validated.ok) {
 			unreadable++;
@@ -177,78 +185,26 @@ function batchOf(
 // --- a real model, by hand ---------------------------------------------------------------------------
 
 /**
- * `chat.converse` straight to OpenRouter with the key in hand: the one piece the integrations
- * module does in the app (sealed keys, the AI Gateway). Never throws; failures come back as results
- * the gateway maps to refusals, as in the app.
+ * `chat.converse` on the app's own OpenRouter provider with the key in hand: the same request,
+ * reasoning effort, and cut-off check as the app, without sealed keys or the AI Gateway. Never
+ * throws; failures come back as results the gateway maps to refusals, as in the app. It calls the
+ * global `fetch`, which a test stubs.
  */
-export function openRouterConnections(
-	apiKey: string,
-	fetcher: typeof fetch = fetch
-): OpenRouterConnections {
+export function openRouterConnections(apiKey: string): OpenRouterConnections {
+	const provider = createProviderLoader(() => undefined)('openrouter');
 	return {
-		async converse(input) {
-			let response: Response;
-			try {
-				response = await fetcher('https://openrouter.ai/api/v1/chat/completions', {
-					method: 'POST',
-					headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
-					body: JSON.stringify({
-						model: input.model,
-						messages: input.messages.map(({ role, content }) => ({ role, content })),
-						max_tokens: input.maxTokens,
-						usage: { include: true }
-					}),
-					signal: input.signal
-				});
-			} catch (error) {
-				return {
-					ok: false,
-					error: { code: 'unavailable', message: String(error), retryable: true }
-				};
-			}
-			if (!response.ok) {
-				const code =
-					response.status === 401 || response.status === 403
-						? 'authentication'
-						: response.status === 429
-							? 'rate-limited'
-							: response.status >= 500
-								? 'unavailable'
-								: 'invalid-request';
-				return {
-					ok: false,
-					error: {
-						code,
-						message: `OpenRouter answered ${response.status}`,
-						retryable: code === 'rate-limited' || code === 'unavailable'
-					}
-				};
-			}
-			const json = (await response.json()) as {
-				model?: string;
-				choices?: { message?: { content?: string } }[];
-				usage?: {
-					prompt_tokens?: number;
-					completion_tokens?: number;
-					prompt_tokens_details?: { cached_tokens?: number };
-					cost?: number;
-				};
-			};
-			const usage = json.usage ?? {};
-			return {
-				ok: true,
-				value: {
-					text: json.choices?.[0]?.message?.content ?? '',
-					model: json.model ?? input.model,
-					usage: {
-						inputTokens: usage.prompt_tokens ?? 0,
-						outputTokens: usage.completion_tokens ?? 0,
-						cachedInputTokens: usage.prompt_tokens_details?.cached_tokens ?? 0,
-						cacheWriteTokens: 0,
-						...(usage.cost === undefined ? {} : { costUsd: usage.cost })
-					}
-				}
-			};
+		async converse({ model, messages, maxTokens, reasoning, trace, price, signal, onPartial }) {
+			const converse = (await provider).operations['chat.converse'];
+			return converse(
+				{
+					organizationId,
+					connectionId: 'evaluation-key',
+					credentials: { apiKey },
+					signal,
+					onPartial
+				},
+				{ model, messages, maxTokens, ...(reasoning ? { reasoning } : {}), trace, price }
+			);
 		}
 	};
 }
@@ -261,12 +217,14 @@ export async function keyedThink(options: {
 	readonly apiKey: string;
 	readonly model: string;
 	readonly budgetUsd?: number;
-	readonly fetch?: typeof fetch;
+	/** A model outside the catalogue, priced from OpenRouter's list (`listedModel`). */
+	readonly extraModels?: readonly ModelProfile[];
 }): Promise<Think> {
 	const connection = { connectionId: 'evaluation-key', label: 'Evaluation key' };
 	const thinking = createInMemoryThinking({
 		rehearsal: false,
-		connections: openRouterConnections(options.apiKey, options.fetch),
+		extraModels: options.extraModels,
+		connections: openRouterConnections(options.apiKey),
 		keys: {
 			list: async () => [connection],
 			seal: async () => ({ ...connection, sealed: 'in-memory' })
@@ -282,6 +240,50 @@ export async function keyedThink(options: {
 		connectionId: connection.connectionId
 	});
 	return (input) => thinking.think(input);
+}
+
+/**
+ * A model from OpenRouter's public list (no key needed), as a catalogue profile, so a model outside
+ * the catalogue can be scored by hand. Null when OpenRouter does not list it. Prices are USD per
+ * token there, micro-USD per million here.
+ */
+export async function listedModel(
+	id: string,
+	fetcher: typeof fetch = fetch
+): Promise<ModelProfile | null> {
+	const response = await fetcher('https://openrouter.ai/api/v1/models');
+	if (!response.ok) throw new Error(`OpenRouter's model list answered ${response.status}.`);
+	const { data } = (await response.json()) as {
+		data: {
+			id: string;
+			name: string;
+			context_length: number;
+			pricing: { prompt: string; completion: string; input_cache_read?: string };
+			top_provider?: { max_completion_tokens?: number | null };
+		}[];
+	};
+	const listed = data.find((model) => model.id === id);
+	if (!listed) return null;
+	const perMillion = (usdPerToken: string | undefined) =>
+		Math.round(Number(usdPerToken ?? 0) * 1_000_000 * 1_000_000);
+	const input = perMillion(listed.pricing.prompt);
+	return {
+		id: listed.id,
+		name: listed.name,
+		host: 'openrouter',
+		maker: listed.id.split('/')[0],
+		contextWindow: listed.context_length,
+		maxOutputTokens: listed.top_provider?.max_completion_tokens ?? 16_384,
+		capabilities: ['structured-output'],
+		pricing: {
+			input,
+			output: perMillion(listed.pricing.completion),
+			cachedInput: listed.pricing.input_cache_read
+				? perMillion(listed.pricing.input_cache_read)
+				: input,
+			cacheWrite: input
+		}
+	};
 }
 
 // --- the gold as an extractor's answer -------------------------------------------------------------

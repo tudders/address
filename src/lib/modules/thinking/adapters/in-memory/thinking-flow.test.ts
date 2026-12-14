@@ -156,6 +156,30 @@ describe('think', () => {
 		]);
 	});
 
+	it('asks an extraction for no reasoning, and leaves a reply to the model’s default', async () => {
+		const world = deps(() => ({ text: '{"items":[]}' }));
+
+		await think(world, ask('Extract the facts.', { task: 'extract' }));
+		await think(world, ask('hello'));
+
+		expect(world.gateway.requests[0]).toMatchObject({ reasoning: 'none', maxOutputTokens: 4_096 });
+		expect(world.gateway.requests[1]).not.toHaveProperty('reasoning');
+	});
+
+	it('falls back to the next model when an answer is cut off at the token limit, keeping its cost', async () => {
+		const world = deps((request) =>
+			request.model.id === fast.id
+				? { kind: 'truncated', message: 'Ran out.', retryable: true, reportedCostMicroUsd: 2_367 }
+				: { text: 'Backup here.', reportedCostMicroUsd: 10 }
+		);
+		const thought = await think(world, ask('hello'));
+		expect(thought).toMatchObject({ ok: true, model: backup.id, attempts: 2 });
+		expect(ledger.records.map((r) => [r.model, r.outcome, r.costMicroUsd])).toEqual([
+			[fast.id, 'failed', 2_367],
+			[backup.id, 'answered', 10]
+		]);
+	});
+
 	it('tags every streamed delta with its attempt, and a fallback starts a new one', async () => {
 		const world = deps((request) =>
 			request.model.id === fast.id

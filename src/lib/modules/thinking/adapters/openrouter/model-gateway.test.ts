@@ -66,6 +66,53 @@ describe('the OpenRouter gateway', () => {
 		);
 	});
 
+	it('passes the task’s reasoning effort down, and none when the task sets none', async () => {
+		const value = {
+			text: '{"items":[]}',
+			model: haiku.id,
+			usage: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 }
+		};
+		const wire = connections({ ok: true, value });
+		const gateway = createOpenRouterGateway(wire);
+
+		await gateway.complete({ ...request, reasoning: 'none' });
+		await gateway.complete(request);
+
+		expect(wire.converse.mock.calls[0][0]).toMatchObject({ reasoning: 'none' });
+		expect(wire.converse.mock.calls[1][0]).not.toHaveProperty('reasoning');
+	});
+
+	it('fails an answer cut off at the token limit, as paid for and worth another model', async () => {
+		// Haiku 5.5 on a 20-item extraction, left to reason (recall R1's evaluation): all 4,096 tokens
+		// went to reasoning and the text was empty.
+		const wire = connections({
+			ok: true,
+			value: {
+				text: '',
+				model: haiku.id,
+				truncated: true,
+				usage: {
+					inputTokens: 3_186,
+					outputTokens: 4_096,
+					cachedInputTokens: 0,
+					cacheWriteTokens: 0,
+					costUsd: 0.002_367
+				}
+			}
+		});
+		const gateway = createOpenRouterGateway(wire);
+
+		const answer = await gateway.complete(request);
+
+		expect(answer).toEqual({
+			ok: false,
+			kind: 'truncated',
+			message: expect.any(String),
+			retryable: true,
+			reportedCostMicroUsd: 2_367
+		});
+	});
+
 	it('streams through the executor: `onText` goes down as `onPartial`, and is not called again', async () => {
 		const value = {
 			text: 'Hi there.',

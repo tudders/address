@@ -115,11 +115,19 @@ export const recommended: RoutingPolicy = {
 	extract: ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
 };
 
-export function createOpenRouterCatalogue(): ModelCatalogue {
-	const byId = new Map<ModelId, ModelProfile>(models.map((model) => [model.id, model]));
+/**
+ * `extra` adds models for a by-hand evaluation only (`scripts/recall-eval.ts`); the app never passes
+ * it, so an owner can route only to the models above.
+ */
+export function createOpenRouterCatalogue(extra: readonly ModelProfile[] = []): ModelCatalogue {
+	const listed = [
+		...models,
+		...extra.filter((model) => !models.some((known) => known.id === model.id))
+	];
+	const byId = new Map<ModelId, ModelProfile>(listed.map((model) => [model.id, model]));
 	return {
 		pricedOn,
-		list: () => models,
+		list: () => listed,
 		find: (id) => byId.get(id),
 		recommended: () => recommended
 	};

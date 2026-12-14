@@ -181,10 +181,25 @@ No behaviour of A's or B's code was changed.
    extracted item at the spike's mix; an isolated fact-bearing message costs 12, and the evaluation
    set 4.41 in batches of 20 (see "Rows"). An item may now show `pending` for up to 10 minutes.
    Still possible later: drop a label's alias row when it equals the code.
-2. **The quality gate needs a key.** Run
-   `OPENROUTER_API_KEY=… bun scripts/recall-eval.ts --model anthropic/claude-haiku-5.5 --out <file>`
-   (about 200 items, well under a dollar) and record precision, recall, questions answered, and
-   µUSD per item in plan.md's "Measurements".
+2. **The quality gate was run on 2026-12-14 and is not met; the scorer needs fixing first.**
+   - **First run: every answer empty.** Haiku 5.5 and Muse Ember both reason by default on
+     OpenRouter, and a batch of 20 spent the whole 4,096-token allowance reasoning (finish
+     `length`, 0 characters). The gateway passed that on as an empty answer. **Fixed:** the
+     `extract` task asks for `reasoning: none` (a model whose reasoning is mandatory, such as Muse
+     Ember, is asked again with `minimal`), and an answer cut off at the token limit is now a paid,
+     retryable `truncated` failure that falls to the next model, never an empty answer.
+   - **After the fix** (all 200 sources, `bun scripts/recall-eval.ts --model <id> --out …`; results
+     in `eval-claude-haiku-5.5.json` and `eval-muse-ember.json`): Haiku 5.5 precision 8.3%, recall
+     6.4%, 0 unreadable, 57.8 µUSD per item; Muse Ember 29.9% and 24.5%, 0 unreadable, 70.4 µUSD.
+   - **Why so low: mostly the scorer.** It matches a claim only when its node keys equal the gold
+     keys exactly (`assessment:comp2041-a2`), and the extraction prompt never tells the model that
+     convention. Keys any model writes the same way score well (Haiku's `enrolled-in`, keyed by
+     course code: 5 of 7); invented ones almost never match (Haiku's `has-assessment`: 0 of 31).
+     **Recommendation:** match nodes by their aliases and labels (or resolve both sides through the
+     home's `alias` table), state the key convention in the prompt, then re-run. Until then the
+     figures say little about extraction quality.
+   - Other tasks (`reply`, `plan`) still run at the model's default reasoning, so a long turn can hit
+     the same limit; it now fails as `truncated` instead of replying with nothing.
 3. **Deploy prerequisites** now include the Queue `address-extract` (consumer `max_batch_size` 1,
    `max_concurrency` 1, `max_retries` 3, in every wrangler config) and home migration 11, which runs
    on each home's next wake. Plus what stage 8 listed: the Queue `address-turns`, the Analytics

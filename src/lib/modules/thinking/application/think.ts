@@ -179,7 +179,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	);
 
 	const inputTokens = estimateInputTokens(messages);
-	const maxOutputTokens = profileOf(input.task).maxOutputTokens;
+	const { maxOutputTokens, reasoning } = profileOf(input.task);
 	const causeId = input.causeId ?? null;
 
 	let candidates: readonly ModelProfile[] = routed.chain;
@@ -245,6 +245,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			key: reservation.key,
 			messages,
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),
+			...(reasoning ? { reasoning } : {}),
 			requestId: reservation.id,
 			signal: input.signal,
 			onText

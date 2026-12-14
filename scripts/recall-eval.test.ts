@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	lagCutoff,
@@ -42,6 +42,10 @@ function goldClaims(only: (source: EvalSource) => boolean = () => true): Predict
 		}))
 	);
 }
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 describe('the recall evaluation set', () => {
 	it('holds about 200 sources and 50 questions, of every kind and case', () => {
@@ -242,14 +246,15 @@ describe('extractors through the consumer', () => {
 	});
 
 	it('runs the keyed path end to end on a stubbed OpenRouter that answers the gold', async () => {
-		const requests: { model: string; max_tokens: number }[] = [];
+		const requests: { model: string; max_tokens: number; reasoning?: unknown }[] = [];
 		const stub: typeof fetch = async (_url, init) => {
 			const body = JSON.parse(String(init!.body)) as {
 				model: string;
 				max_tokens: number;
+				reasoning?: unknown;
 				messages: { role: string; content: string }[];
 			};
-			requests.push({ model: body.model, max_tokens: body.max_tokens });
+			requests.push({ model: body.model, max_tokens: body.max_tokens, reasoning: body.reasoning });
 			const asked = new Set(itemsAsked(body.messages));
 			const answer = goldAnswer(sources.filter((source) => asked.has(source.n)));
 			return Response.json({
@@ -258,18 +263,21 @@ describe('extractors through the consumer', () => {
 				usage: { prompt_tokens: 2_000, completion_tokens: 400, cost: 0.0004 }
 			});
 		};
-		const think = await keyedThink({
-			apiKey: 'sk-or-test',
-			model: 'anthropic/claude-haiku-5.5',
-			fetch: stub
-		});
+		vi.stubGlobal('fetch', stub);
+		const think = await keyedThink({ apiKey: 'sk-or-test', model: 'anthropic/claude-haiku-5.5' });
 
 		const run = await runExtractor(think, 'all');
 		const report = score(set, run.claims, 'all');
 
 		expect(run.refused).toEqual([]);
 		expect(requests.length).toBe(run.calls);
-		expect(requests[0]).toEqual({ model: 'anthropic/claude-haiku-5.5', max_tokens: 4_096 });
+		// The app's own request: extraction asks for no reasoning (a reasoning model left to its
+		// default spent the whole allowance thinking and answered nothing).
+		expect(requests[0]).toEqual({
+			model: 'anthropic/claude-haiku-5.5',
+			max_tokens: 4_096,
+			reasoning: { effort: 'none' }
+		});
 		expect(run.microUsd).toBe(run.calls * 400);
 		expect(report.overall).toMatchObject({ precision: 1, recall: 1 });
 		expect(report.questions.unanswered).toEqual([]);

@@ -1,0 +1,205 @@
+[
+	{
+		"scope": "all",
+		"model": "anthropic/claude-haiku-5.5",
+		"models": ["anthropic/claude-haiku-5.5"],
+		"run": {
+			"calls": 10,
+			"unreadable": 0,
+			"refused": [],
+			"dropped": 28,
+			"microUsd": 11555,
+			"items": 200,
+			"models": ["anthropic/claude-haiku-5.5"]
+		},
+		"report": {
+			"scope": "all",
+			"sources": 200,
+			"overall": {
+				"gold": 94,
+				"predicted": 72,
+				"matched": 6,
+				"precision": 0.08333333333333333,
+				"recall": 0.06382978723404255
+			},
+			"byPredicate": {
+				"announced": {
+					"gold": 0,
+					"predicted": 3,
+					"matched": 0,
+					"precision": 0,
+					"recall": 1
+				},
+				"asked-about": {
+					"gold": 3,
+					"predicted": 0,
+					"matched": 0,
+					"precision": 1,
+					"recall": 0
+				},
+				"based-on": {
+					"gold": 1,
+					"predicted": 0,
+					"matched": 0,
+					"precision": 1,
+					"recall": 0
+				},
+				"challenges": {
+					"gold": 2,
+					"predicted": 2,
+					"matched": 0,
+					"precision": 0,
+					"recall": 0
+				},
+				"enrolled-in": {
+					"gold": 7,
+					"predicted": 7,
+					"matched": 5,
+					"precision": 0.7142857142857143,
+					"recall": 0.7142857142857143
+				},
+				"has-assessment": {
+					"gold": 47,
+					"predicted": 31,
+					"matched": 0,
+					"precision": 0,
+					"recall": 0
+				},
+				"has-forum": {
+					"gold": 6,
+					"predicted": 8,
+					"matched": 0,
+					"precision": 0,
+					"recall": 0
+				},
+				"penalised": {
+					"gold": 4,
+					"predicted": 3,
+					"matched": 0,
+					"precision": 0,
+					"recall": 0
+				},
+				"same-as": {
+					"gold": 1,
+					"predicted": 1,
+					"matched": 1,
+					"precision": 1,
+					"recall": 1
+				},
+				"submitted": {
+					"gold": 22,
+					"predicted": 17,
+					"matched": 0,
+					"precision": 0,
+					"recall": 0
+				},
+				"tutors": {
+					"gold": 1,
+					"predicted": 0,
+					"matched": 0,
+					"precision": 1,
+					"recall": 0
+				}
+			},
+			"citations": {
+				"matched": 6,
+				"correct": 2,
+				"rate": 0.3333333333333333
+			},
+			"supersession": {
+				"gold": 6,
+				"matched": 0
+			},
+			"ambiguity": {
+				"gold": 1,
+				"matched": 0,
+				"lowConfidence": 0
+			},
+			"questions": {
+				"total": 52,
+				"answered": 3,
+				"byCase": {
+					"acceptance": {
+						"total": 2,
+						"answered": 0
+					},
+					"supersession": {
+						"total": 3,
+						"answered": 0
+					},
+					"ambiguity": {
+						"total": 2,
+						"answered": 1
+					},
+					"lookup": {
+						"total": 41,
+						"answered": 1
+					},
+					"injection": {
+						"total": 2,
+						"answered": 0
+					},
+					"lag": {
+						"total": 1,
+						"answered": 0
+					},
+					"nothing": {
+						"total": 1,
+						"answered": 1
+					}
+				},
+				"unanswered": [
+					"q-acceptance-1",
+					"q-acceptance-2",
+					"q-supersession-comp2041-a2",
+					"q-supersession-math1081-a1",
+					"q-ambiguity-quiz",
+					"q-tutor",
+					"q-exams",
+					"q-penalty-comp2521",
+					"q-forums",
+					"q-asked-outage",
+					"q-injection-waiver",
+					"q-injection-classmate",
+					"q-lag-appeal",
+					"q-nothing-old",
+					"q-due-chat-due-comp2041-a1",
+					"q-due-chat-due-comp2041-a2",
+					"q-due-chat-due-comp2521-a1",
+					"q-due-chat-due-comp2521-a2",
+					"q-due-chat-due-math1081-q1",
+					"q-due-mail-due-math1081-a1",
+					"q-due-chat-due-comp2041-lab5",
+					"q-due-chat-due-comp3311-a1",
+					"q-due-mail-due-comp9024-a1",
+					"q-due-chat-due-comp2041-lab-1",
+					"q-due-chat-due-comp2041-lab-2",
+					"q-due-chat-due-comp2041-lab-3",
+					"q-due-chat-due-comp2041-lab-4",
+					"q-due-chat-due-comp2041-lab-6",
+					"q-due-chat-due-comp2041-lab-7",
+					"q-due-chat-due-comp2041-lab-8",
+					"q-due-chat-due-comp2041-lab-9",
+					"q-due-chat-due-comp2521-lab-1",
+					"q-due-chat-due-comp2521-lab-2",
+					"q-due-chat-due-comp2521-lab-3",
+					"q-due-chat-due-comp2521-lab-4",
+					"q-due-chat-due-comp2521-lab-5",
+					"q-due-chat-due-comp2521-lab-6",
+					"q-due-chat-due-comp2521-lab-7",
+					"q-due-chat-due-comp2521-lab-8",
+					"q-submitted-chat-sub-comp2041-a1",
+					"q-submitted-chat-sub-comp2041-a2",
+					"q-submitted-chat-sub-comp2521-a1",
+					"q-submitted-chat-sub-comp2521-a2",
+					"q-submitted-chat-sub-math1081-q1",
+					"q-submitted-mail-sub-math1081-a1",
+					"q-enrolled-chat-enrol-comp2041",
+					"q-enrolled-mail-enrol-term",
+					"q-enrolled-chat-old-comp1531",
+					"q-enrolled-chat-drop-comp3311"
+				]
+			}
+		}
+	}
+]

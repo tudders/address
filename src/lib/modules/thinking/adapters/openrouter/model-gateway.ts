@@ -1,5 +1,6 @@
 import { usdToMicro } from '../../domain/money';
 import type { ThinkingMessage } from '../../domain/model';
+import type { ReasoningEffort } from '../../domain/task';
 import type {
 	GatewayFailureKind,
 	ModelAnswer,
@@ -31,6 +32,8 @@ export interface OpenRouterConnections {
 		model: string;
 		messages: readonly ThinkingMessage[];
 		maxTokens: number;
+		/** As `ModelRequest.reasoning`. */
+		reasoning?: ReasoningEffort;
 		requestId: string;
 		/** Labels for the AI Gateway's logs (`cf-aig-metadata`). Never used to decide anything. */
 		trace: { agent: string; task: string; cause?: string };
@@ -49,6 +52,7 @@ export interface OpenRouterConnections {
 interface Conversation {
 	text: string;
 	model: string;
+	truncated?: boolean;
 	usage: {
 		inputTokens: number;
 		outputTokens: number;
@@ -91,6 +95,7 @@ export function createOpenRouterGateway(connections: OpenRouterConnections): Mod
 				model: request.model.id,
 				messages: request.messages,
 				maxTokens: request.maxOutputTokens,
+				...(request.reasoning ? { reasoning: request.reasoning } : {}),
 				requestId: request.requestId,
 				trace: {
 					agent: request.trace.agent,
@@ -117,6 +122,17 @@ export function createOpenRouterGateway(connections: OpenRouterConnections): Mod
 			// The whole output, validated by the executor and equal to anything it streamed.
 			const conversation = result.value as Conversation;
 			const { costUsd, ...tokens } = conversation.usage;
+			// Cut off at the token limit: incomplete, or empty when reasoning used it all. Never an answer;
+			// it was paid for, and the next model in the route may fit.
+			if (conversation.truncated) {
+				return {
+					ok: false,
+					kind: 'truncated',
+					message: 'The model reached its answer length before it finished.',
+					retryable: true,
+					...(costUsd === undefined ? {} : { reportedCostMicroUsd: usdToMicro(costUsd) })
+				};
+			}
 			return {
 				ok: true,
 				text: conversation.text,

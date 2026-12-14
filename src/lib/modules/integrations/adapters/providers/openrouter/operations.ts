@@ -60,6 +60,9 @@ export const chatConverse = defineOperation({
 				}
 			},
 			maxTokens: { type: 'integer', minimum: 1 },
+			// How much a reasoning model may think first. `none` asks for no reasoning; a model that must
+			// reason does the least it can. Absent: the model's own default.
+			reasoning: { type: 'string', enum: ['none', 'minimal', 'low', 'medium', 'high'] },
 			// Labels for the AI Gateway's logs, when the app routes through one. Never secrets.
 			trace: {
 				type: 'object',
@@ -90,6 +93,8 @@ export const chatConverse = defineOperation({
 		properties: {
 			text: { type: 'string' },
 			model: { type: 'string' },
+			// True when the answer stopped at `maxTokens`: incomplete, or empty when reasoning used it all.
+			truncated: { type: 'boolean' },
 			usage: {
 				type: 'object',
 				required: ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens'],
