@@ -11,6 +11,11 @@
 // by the upgrade route. It carries the close code that ended the client's previous socket and how
 // long it was without one, which is how a deploy that drops sockets shows up (stage 10's trigger).
 //
+// A fifth, `recall` (agents recall R1): one point per extraction batch the `address-extract`
+// consumer finishes with, written, refused, or given up. Recall's rows are counted here and never on
+// the turn's `interaction` point, so the turn's 31 and 40 do not move. R2 adds the kinds `read` and
+// `tool`.
+//
 // Telemetry is fire-and-forget. Nothing is written to D1 or SQLite for it, and a meter that cannot
 // write never fails the turn it measures. Without the binding (`bun run dev`, unit tests) the writer
 // does nothing. Outside production every point is also printed as one `meter` log line, which is
@@ -175,16 +180,58 @@ export interface LivePoint {
 	readonly catchUp: number;
 }
 
+/** What recall did: extract a batch (R1); write a read pointer, answer a tool call (R2). */
+export type RecallKind = 'extract';
+
+/**
+ * How an extraction batch ended. `extracted`: written back. `duplicate`: a redelivery the home had
+ * already written. `empty`: nothing in the range to extract, or no home. `refused`: thinking said no
+ * (no key, the day's budget spent, …), so nothing was written. `failed`: the last attempt's model
+ * call failed or answered something unreadable, so nothing was written.
+ */
+export type RecallOutcome = 'extracted' | 'duplicate' | 'empty' | 'refused' | 'failed';
+
+/**
+ * One per extraction batch (models.md, "Meter points"). No item text, no claim, no node key, no
+ * predicate: the agent, three enums, the catalogue's model id, and eight numbers.
+ */
+export interface RecallPoint {
+	readonly agentId: string;
+	readonly kind: RecallKind;
+	readonly outcome: RecallOutcome;
+	/** A refusal code (`no_key`, `budget_used`, `models_failed`, `unreadable`), else null. */
+	readonly reason: string | null;
+	/** The catalogue's model id, never anything the model wrote; null when no model answered. */
+	readonly model: string | null;
+	/** Items in the batch the policy extracts. */
+	readonly items: number;
+	readonly claims: number;
+	/** Nodes seen for the first time. */
+	readonly nodes: number;
+	/** The write-back's rows, watermark included: recall's own rows, apart from the turn's. */
+	readonly rowsWritten: number;
+	readonly rowsRead: number;
+	/** What the owner paid for the model call; 0 for a rehearsal or a call never made. */
+	readonly microUsd: number;
+	/** From the oldest item's arrival to the end of the batch. */
+	readonly lagMs: number;
+	/** Claims and nodes validation dropped. */
+	readonly dropped: number;
+}
+
 export type MeterPoint =
 	| ({ readonly stream: 'interaction' } & InteractionPoint)
 	| ({ readonly stream: 'security' } & SecurityPoint)
-	| ({ readonly stream: 'live' } & LivePoint);
+	| ({ readonly stream: 'live' } & LivePoint)
+	| ({ readonly stream: 'recall' } & RecallPoint);
 
 export interface Meters {
 	interaction(point: InteractionPoint): void;
 	security(point: SecurityPoint): void;
 	/** One per live-socket upgrade (agents stage 8). */
 	live(point: LivePoint): void;
+	/** One per extraction batch (agents recall R1). */
+	recall(point: RecallPoint): void;
 }
 
 /**
@@ -230,6 +277,29 @@ const liveOutcomes: readonly string[] = [
 	'refused_too_many'
 ] satisfies readonly LiveOutcome[];
 
+const recallKinds: readonly string[] = ['extract'] satisfies readonly RecallKind[];
+
+const recallOutcomes: readonly string[] = [
+	'extracted',
+	'duplicate',
+	'empty',
+	'refused',
+	'failed'
+] satisfies readonly RecallOutcome[];
+
+/** Only the reasons the consumer gives: anything else is `unknown`, so no text reaches a blob. */
+const recallReasons: readonly string[] = [
+	'no_model',
+	'no_key',
+	'key_rejected',
+	'budget_used',
+	'too_long',
+	'screened',
+	'models_failed',
+	'ledger_unavailable',
+	'unreadable'
+];
+
 /** A tool name from anywhere but the catalogue becomes `unknown`: blobs never carry model text. */
 function toolBlob(tool: string | null): string {
 	if (tool === null) return '';
@@ -272,6 +342,30 @@ export function dataPointOf(point: MeterPoint): AnalyticsEngineDataPoint {
 			]
 		};
 	}
+	if (point.stream === 'recall') {
+		const known = (value: string, list: readonly string[]) =>
+			list.includes(value) ? value : 'unknown';
+		return {
+			indexes: [point.agentId],
+			blobs: [
+				'recall',
+				known(point.kind, recallKinds),
+				known(point.outcome, recallOutcomes),
+				point.reason === null ? '' : known(point.reason, recallReasons),
+				point.model ?? ''
+			],
+			doubles: [
+				point.items,
+				point.claims,
+				point.nodes,
+				point.rowsWritten,
+				point.rowsRead,
+				point.microUsd,
+				point.lagMs,
+				point.dropped
+			]
+		};
+	}
 	if (point.stream === 'live') {
 		return {
 			indexes: [point.agentId],
@@ -311,6 +405,7 @@ export function metersFor(env: MeterEnv): Meters {
 	return {
 		interaction: (point) => write({ stream: 'interaction', ...point }),
 		security: (point) => write({ stream: 'security', ...point }),
-		live: (point) => write({ stream: 'live', ...point })
+		live: (point) => write({ stream: 'live', ...point }),
+		recall: (point) => write({ stream: 'recall', ...point })
 	};
 }

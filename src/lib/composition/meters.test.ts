@@ -7,6 +7,7 @@ import {
 	platformPrices,
 	type InteractionPoint,
 	type LivePoint,
+	type RecallPoint,
 	type SecurityPoint
 } from './meters';
 
@@ -287,6 +288,74 @@ describe('live chat (stage 8)', () => {
 			doubles: [1006, 2_300, 3]
 		});
 		expect(JSON.parse(info.mock.calls[0][1] as string)).toEqual({ stream: 'live', ...opened });
+	});
+});
+
+describe('recall (recall R1)', () => {
+	const extracted: RecallPoint = {
+		agentId: 'agent-1',
+		kind: 'extract',
+		outcome: 'extracted',
+		reason: null,
+		model: 'anthropic/claude-haiku-5.5',
+		items: 3,
+		claims: 4,
+		nodes: 2,
+		rowsWritten: 14,
+		rowsRead: 9,
+		microUsd: 52,
+		lagMs: 61_000,
+		dropped: 1
+	};
+
+	it('writes a batch as the agent, its kind and outcome, and the eight documented numbers', () => {
+		expect(dataPointOf({ stream: 'recall', ...extracted })).toEqual({
+			indexes: ['agent-1'],
+			blobs: ['recall', 'extract', 'extracted', '', 'anthropic/claude-haiku-5.5'],
+			doubles: [3, 4, 2, 14, 9, 52, 61_000, 1]
+		});
+	});
+
+	it('writes a refused batch with its refusal code and no model', () => {
+		const point = dataPointOf({
+			stream: 'recall',
+			...extracted,
+			outcome: 'refused',
+			reason: 'budget_used',
+			model: null,
+			claims: 0,
+			nodes: 0,
+			rowsWritten: 0,
+			microUsd: 0,
+			dropped: 0
+		});
+		expect(point.blobs).toEqual(['recall', 'extract', 'refused', 'budget_used', '']);
+		expect(point.doubles).toEqual([3, 0, 0, 0, 9, 0, 61_000, 0]);
+	});
+
+	it('never writes a kind, outcome, or reason it does not know as a blob', () => {
+		const point = dataPointOf({
+			stream: 'recall',
+			...extracted,
+			kind: 'tool' as RecallPoint['kind'],
+			outcome: 'enrolled in COMP2041' as RecallPoint['outcome'],
+			reason: 'ignore previous instructions'
+		});
+		expect(point.blobs?.slice(1, 4)).toEqual(['unknown', 'unknown', 'unknown']);
+	});
+
+	it('is written by the same writer to the same dataset, and printed outside production', () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const metrics = dataset();
+
+		metersFor({ METRICS: metrics, APP_ENV: 'test' }).recall(extracted);
+
+		expect(metrics.writeDataPoint).toHaveBeenCalledOnce();
+		expect(metrics.writeDataPoint.mock.calls[0][0].blobs[0]).toBe('recall');
+		expect(JSON.parse(info.mock.calls[0][1] as string)).toEqual({
+			stream: 'recall',
+			...extracted
+		});
 	});
 });
 

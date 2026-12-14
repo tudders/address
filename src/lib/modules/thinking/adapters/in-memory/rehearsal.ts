@@ -1,4 +1,5 @@
 import type { ModelGateway } from '../../ports/model-gateway';
+import { rehearsalExtractor } from './extractor';
 import { createFakeGateway, rehearse } from './model-gateway';
 import { scriptedPlanner } from './planner';
 
@@ -12,13 +13,19 @@ import { scriptedPlanner } from './planner';
  * `paceMs` spaces the fake model's words (agents stage 8), so a live preview can be seen arriving
  * in a browser test. The scripted planner still reads the instruction under a mail's or a webhook's
  * header: pacing changes when the words are said, never which words.
+ *
+ * An `extract` thought (agents recall R1) is answered by the rule-based rehearsal extractor, in the
+ * JSON shape a real model is asked for. Nothing listens to an extraction, so it is never paced.
  */
 export function withRehearsal(real: ModelGateway, options: { paceMs?: number } = {}): ModelGateway {
 	const fake = createFakeGateway({
 		host: real.host,
 		paceMs: options.paceMs,
-		script: (request) =>
-			request.trace.task === 'plan' ? scriptedPlanner(request) : rehearse(request)
+		script: (request) => {
+			if (request.trace.task === 'plan') return scriptedPlanner(request);
+			if (request.trace.task === 'extract') return rehearsalExtractor(request);
+			return rehearse(request);
+		}
 	});
 	return {
 		host: real.host,

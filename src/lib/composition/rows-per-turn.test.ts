@@ -16,6 +16,18 @@ import {
 	memoryStorage as homeMemory
 } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
+import { queueExtract } from '$lib/modules/agents/adapters/cloudflare/queue-extract';
+import type { ExtractPointer } from '$lib/modules/agents/ports/extract-homes';
+import { createInMemoryThinking } from '$lib/modules/thinking/server';
+import { consumeExtraction, type ExtractPorts } from './extract';
+import type { RecallPoint } from './meters';
+import {
+	recallRules,
+	validateExtraction,
+	type ExtractionAnswer
+} from '$lib/modules/agents/domain/recall';
+import { sources as evaluationSources } from '../../../tests/fixtures/recall/evaluation-set';
+import { goldAnswer } from '../../../tests/fixtures/recall/run';
 import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/hook-signature';
 import { placeIdOf } from '$lib/modules/agents/domain/action';
 import type { ItemDraft } from '$lib/modules/agents/domain/item';
@@ -132,7 +144,12 @@ interface Counted {
 	readonly total: number;
 	/** How many SQL statements the phase ran, reads included. */
 	readonly ran: number;
-	readonly statements: { readonly rows: number; readonly sql: string }[];
+	readonly statements: {
+		readonly rows: number;
+		readonly sql: string;
+		/** The statement's first binding: which `meta` key a meta write is (recall R1). */
+		readonly first: SqlValue;
+	}[];
 }
 
 /**
@@ -180,7 +197,11 @@ class Meter {
 		this.sizes.set(object, size);
 		const sqls = entries.filter((entry) => entry.t === 'sql');
 		const statements = sqls
-			.map((entry, index) => ({ rows: written[index], sql: summary(entry.q) }))
+			.map((entry, index) => ({
+				rows: written[index],
+				sql: summary(entry.q),
+				first: entry.b[0] ?? null
+			}))
 			.filter((statement) => statement.rows > 0);
 		this.counted.push({
 			phase: `${object}:${phase}`,
@@ -297,25 +318,33 @@ async function ownerSays({ meter, home }: Agent, body: string, second: number) {
 	return posted.message.id;
 }
 
-/** One model call: reserve, then settle as answered (stage 6 step 4). */
-async function think({ meter, ledger }: Agent, second: number) {
-	const version = await meter.phase('ledger', 'settings', () => ledger.settings(scope).version);
-	const reservation = await meter.phase('ledger', 'reserve', () =>
+/**
+ * One model call: reserve, then settle as answered (stage 6 step 4). A turn's is task `plan`; an
+ * extraction batch's (recall R1) is task `extract`, counted under its own phase names.
+ */
+async function think({ meter, ledger }: Agent, second: number, task: 'plan' | 'extract' = 'plan') {
+	const name = (phase: string) => (task === 'plan' ? phase : `extract-${phase}`);
+	const version = await meter.phase(
+		'ledger',
+		name('settings'),
+		() => ledger.settings(scope).version
+	);
+	const reservation = await meter.phase('ledger', name('reserve'), () =>
 		ledger.reserve({
 			...scope,
-			task: 'plan',
-			causeId: 'message',
+			task,
+			causeId: task === 'plan' ? 'message' : 'extract:1-1',
 			chain: [haiku],
 			settingsVersion: version,
 			rehearsal: true,
 			cap: 1_000_000,
 			inputTokens: 1_500,
-			maxOutputTokens: 1_000,
+			maxOutputTokens: task === 'plan' ? 1_000 : 4_096,
 			at: at(second)
 		})
 	);
 	if (!reservation.ok) throw new Error('expected a reservation');
-	await meter.phase('ledger', 'settle', () =>
+	await meter.phase('ledger', name('settle'), () =>
 		ledger.settle(scope, {
 			reservationId: reservation.id,
 			outcome: 'answered',
@@ -1210,5 +1239,441 @@ describe('rows written per turn (stage 8: watched and streamed)', () => {
 		expect(subject.meter.ran('home:opening')).toBeGreaterThan(0);
 		expect(subject.meter.ran('home:stream', 'home:dropViewer')).toBe(0);
 		expect(subject.meter.publishRan).toBe(0);
+	});
+});
+
+// --- recall R1: extraction beside the turn -------------------------------------------------------
+//
+// The same turns with the home's `Interpreter` plugged in as preview has it: the `EXTRACT` Queue's
+// producer (`queueExtract`), whose messages are held here and run through the real consumer
+// (`consumeExtraction`) with the rehearsal extractor answering. The alarm's hand-on is its own phase
+// (`home:handOn`, a second `deliverOutbox` pass with the interpreter, which finds the turn already
+// handed on), so the turn's own phases are exactly the ones counted above. Recall's rows are
+// reported per unit (features/agents/recall/docs/plan.md, "R1, locked": "Rows") and never folded
+// into the turn's 31 and 40. A socket watches throughout, so `publish` runs after every home phase,
+// extraction's included.
+
+/** The `EXTRACT` producer, as `AgentHome` builds it from the binding: the Queue is held here. */
+function extractQueue() {
+	const sent: ExtractPointer[] = [];
+	const interpreter = queueExtract({
+		send: async (pointer) => {
+			sent.push(pointer);
+		}
+	});
+	return { sent, interpreter };
+}
+
+type ExtractQueueHeld = ReturnType<typeof extractQueue>;
+
+/**
+ * The alarm hands new items to the Queue: its own phase, after the turn's `home:deliver`. With no
+ * delay given it hands on at once (`EXTRACT_HANDON_MS=0`): an isolated message, handed on alone,
+ * costs the same rows as one whose short batch waited out `recallRules.handOnDelayMs`.
+ */
+async function handOn(subject: Agent, queue: ExtractQueueHeld, second: number, delayMs = 0) {
+	return subject.meter.phase('home', 'handOn', () =>
+		deliverOutbox(subject.home, {
+			directory: { project: async () => {} },
+			turns: { begin: async () => null, act: async () => {} },
+			interpreter: queue.interpreter,
+			handOnDelayMs: delayMs,
+			now: () => at(second)
+		})
+	);
+}
+
+/**
+ * The consumer for every pointer the Queue holds: the home's one read, the model call (the rehearsal
+ * extractor answers; the ledger's reservation and settle are counted on the measured ledger, under
+ * `ledger:extract-*`), and the home's one write.
+ */
+async function extractHeld(subject: Agent, queue: ExtractQueueHeld, second: number) {
+	const thinking = createInMemoryThinking({ rehearsal: true, now: () => at(second) });
+	const points: RecallPoint[] = [];
+	const ports: ExtractPorts = {
+		homes: {
+			extractionBatch: (pointer) =>
+				subject.meter.phase('home', 'extractionBatch', () => subject.home.extractionBatch(pointer)),
+			recordExtraction: (_agentId, write) =>
+				subject.meter.phase('home', 'recordExtraction', () => subject.home.recordExtraction(write))
+		},
+		think: async (input) => {
+			await think(subject, second, 'extract');
+			return thinking.think(input);
+		},
+		meters: { recall: (point) => points.push(point) },
+		now: () => at(second)
+	};
+	for (const pointer of queue.sent.splice(0)) {
+		await consumeExtraction(ports, pointer, { attempt: 1, final: false });
+	}
+	return points;
+}
+
+const recallPhases = ['home:handOn', 'home:extractionBatch', 'home:recordExtraction'];
+
+/** Recall's rows by unit, from the statements its phases wrote (plan, "R1, locked": "Rows"). */
+function recallUnits(meter: Meter) {
+	const units = {
+		handOn: 0,
+		record: 0,
+		claims: 0,
+		supersessions: 0,
+		nodes: 0,
+		idGiven: 0,
+		dayMark: 0,
+		/** `extracted_through`, which also holds the last claim id given (one row). */
+		watermark: 0,
+		other: 0
+	};
+	for (const counted of meter.counted) {
+		if (!recallPhases.includes(counted.phase)) continue;
+		for (const { rows, sql, first } of counted.statements) {
+			if (sql.startsWith('INSERT INTO meta')) {
+				if (first === 'interpreted_through') units.handOn += rows;
+				else if (first === 'extracted_through') units.watermark += rows;
+				else units.other += rows;
+			} else if (sql.startsWith('INSERT INTO extraction')) units.record += rows;
+			else if (sql.startsWith('INSERT INTO claim')) units.claims += rows;
+			else if (sql.startsWith('UPDATE claim')) units.supersessions += rows;
+			else if (sql.startsWith('UPDATE entity SET id')) units.idGiven += rows;
+			else if (/^(INSERT INTO entity|UPDATE entity|INSERT OR IGNORE INTO alias)/.test(sql)) {
+				units.nodes += rows;
+			} else if (sql.startsWith('INSERT INTO day_n')) units.dayMark += rows;
+			else units.other += rows;
+		}
+	}
+	const total = Object.values(units).reduce((sum, rows) => sum + rows, 0);
+	return { ...units, total };
+}
+
+const enrolment = "I'm enrolled in COMP2041 Software Construction from 3 June 2026";
+
+describe('rows written per turn (recall R1: extraction beside the turn)', () => {
+	it('a plain chat turn whose message is extracted: the turn writes 31, recall its own', async () => {
+		const subject = await agent();
+		const queue = extractQueue();
+		// A first turn, extracted, so the day's mark and the owner's first sight are behind us.
+		await plainTurn(subject, 'Hello', 10);
+		await handOn(subject, queue, 15);
+		await extractHeld(subject, queue, 16);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+
+		const id = await ownerSays(subject, enrolment, 60);
+		await handOn(subject, queue, 60);
+		expect(queue.sent).toEqual([
+			{ agentId: 'agent-1', from: expect.any(Number), to: expect.any(Number), version: 1 }
+		]);
+		await think(subject, 61);
+		// The extraction runs while the turn is under way: the consumer is another Worker.
+		const points = await extractHeld(subject, queue, 62);
+		await relay(subject, live, id, null);
+		await subject.meter.phase('home', 'settle', () =>
+			subject.home.settle(id, { kind: 'answered', body: 'Happy to help.' }, at(63))
+		);
+		const view = await subject.meter.phase('home', 'item', () => subject.home.item(id));
+		subject.meter.print('Recall R1: a plain chat turn whose message is extracted');
+
+		// The turn: exactly stage 8's, frames included.
+		expect({
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...ledgerTurn),
+			publishRan: subject.meter.publishRan
+		}).toEqual({ home: 24, ledger: 7, publishRan: 0 });
+		expect(sent(live)).toEqual([
+			'ready',
+			'message:delivered',
+			'message:thinking',
+			...tokens,
+			'message:answered',
+			'message:reply'
+		]);
+
+		// Recall's own rows, by unit: an isolated fact-bearing message, handed on alone (in production
+		// once its short batch has waited `handOnDelayMs`). The enrolment is one claim on a node (2), a
+		// new node with its id (2) and three aliases (3), its record, and the two marks (the hand-on
+		// mark, and the watermark row that also holds the claim counter); the day's mark was the first
+		// turn's. The owner, the claim's subject, is a node the structural graph saw first, so it is
+		// given its id now (2): once per home, at its first claim about the owner.
+		const units = recallUnits(subject.meter);
+		console.info('Recall rows, plain turn (one extracted message):', JSON.stringify(units));
+		expect(subject.meter.total('home:extractionBatch')).toBe(0);
+		expect(units).toEqual({
+			handOn: 1,
+			record: 1,
+			claims: 2,
+			supersessions: 0,
+			nodes: 5,
+			idGiven: 2,
+			dayMark: 0,
+			watermark: 1,
+			other: 0,
+			total: 12
+		});
+		expect(units.total).toBe(subject.meter.total(...recallPhases));
+		// The model call's ledger rows, per batch: not the home's, and not the turn's.
+		expect(
+			subject.meter.total(
+				'ledger:extract-settings',
+				'ledger:extract-reserve',
+				'ledger:extract-settle'
+			)
+		).toBe(7);
+		expect(points).toMatchObject([{ kind: 'extract', outcome: 'extracted', claims: 1, nodes: 1 }]);
+
+		// The item view's extraction: reads only.
+		expect(view?.extraction).toMatchObject({
+			state: 'extracted',
+			claims: [
+				{
+					predicate: 'enrolled-in',
+					object: { key: 'course:comp2041' },
+					span: { text: 'enrolled in COMP2041 Software Construction from 3 June 2026' }
+				}
+			]
+		});
+		expect(subject.meter.total('home:item')).toBe(0);
+		expect(subject.meter.ran('home:item')).toBeGreaterThan(0);
+	});
+
+	it("an action turn with its action's item extracted: the turn writes 40, recall its own", async () => {
+		const subject = await agent();
+		const queue = extractQueue();
+		await plainTurn(subject, 'Hello', 10);
+		await handOn(subject, queue, 15);
+		await extractHeld(subject, queue, 16);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+
+		const title = 'COMP2041 Study Group';
+		const forum = await ownerSays(subject, `Create a forum called ${title}`, 60);
+		await handOn(subject, queue, 60);
+		await think(subject, 61);
+		const points = await extractHeld(subject, queue, 62);
+		await relay(subject, live, forum, null);
+		const proposed = await subject.meter.phase('home', 'propose', () =>
+			subject.home.propose(forum, [{ tool: 'create_forum', title }], false, at(63))
+		);
+		await complete(subject, proposed!.action.id, title, 70);
+		// `complete` arms the alarm: it hands the action's item on.
+		await handOn(subject, queue, 70);
+		expect(queue.sent).toHaveLength(1);
+		points.push(...(await extractHeld(subject, queue, 71)));
+		const replies = subject.home.messages(null, 50);
+		if (!replies) throw new Error('expected messages');
+		const actionItem = replies.items.at(-1)!;
+		expect(actionItem.body).toContain(`Created the forum ${title}`);
+		const view = await subject.meter.phase('home', 'item', () => subject.home.item(actionItem.id));
+		subject.meter.print("Recall R1: an action turn, its message and its action's item extracted");
+
+		expect({
+			home: subject.meter.total(...homeTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...ledgerTurn),
+			publishRan: subject.meter.publishRan
+		}).toEqual({ home: 33, ledger: 7, publishRan: 0 });
+		expect(sent(live)).toEqual([
+			'ready',
+			'message:delivered',
+			'message:thinking',
+			...tokens,
+			'message:answered',
+			'message:reply'
+		]);
+
+		// Two batches: the message (it names COMP2041: a new node with three aliases, no claim; the
+		// rehearsal takes "Study Group" for the course's name) and the action's item (it names the
+		// same course: a record, no new node). Each batch moves both marks.
+		const units = recallUnits(subject.meter);
+		console.info('Recall rows, action turn (message and action item):', JSON.stringify(units));
+		expect(subject.meter.total('home:extractionBatch')).toBe(0);
+		expect(units).toEqual({
+			handOn: 2,
+			record: 2,
+			claims: 0,
+			supersessions: 0,
+			nodes: 5,
+			idGiven: 0,
+			dayMark: 0,
+			watermark: 2,
+			other: 0,
+			total: 11
+		});
+		expect(points.map((point) => point.outcome)).toEqual(['extracted', 'extracted']);
+		expect(view?.extraction).toMatchObject({
+			state: 'extracted',
+			claims: [],
+			nodes: [{ key: 'course:comp2041' }]
+		});
+		expect(subject.meter.total('home:item')).toBe(0);
+		expect(subject.meter.ran('home:item')).toBeGreaterThan(0);
+	});
+	it('hands a conversation on twenty items at a time: one batch, two fixed rows', async () => {
+		// Ten turns (ten owner messages, ten replies) inside the hand-on delay: the alarm after each
+		// turn hands nothing on; the twentieth item fills the batch, and one batch goes.
+		const subject = await agent();
+		const queue = extractQueue();
+		await plainTurn(subject, 'Hello', 10);
+		await handOn(subject, queue, 15);
+		await extractHeld(subject, queue, 16);
+		subject.meter.counted.length = 0;
+		const due: (number | null)[] = [];
+		for (let turn = 0; turn < 10; turn++) {
+			const second = 60 + turn * 20;
+			const said =
+				turn % 3 === 0
+					? `I'm enrolled in COMP${2041 + turn} Topic ${turn} from 3 June 2026`
+					: `COMP2041 lab ${turn} went fine`;
+			await plainTurn(subject, said, second);
+			due.push(await handOn(subject, queue, second + 6, recallRules.handOnDelayMs));
+		}
+		expect(due.slice(0, 9).every((at) => at !== null && at > 0)).toBe(true);
+		expect(due[9]).toBeNull();
+		expect(queue.sent).toHaveLength(1);
+		expect(queue.sent[0].to - queue.sent[0].from + 1).toBe(20);
+		await extractHeld(subject, queue, 400);
+
+		const units = recallUnits(subject.meter);
+		console.info('Recall rows, a 20-item conversation batch (10 messages):', JSON.stringify(units));
+		// The batch's fixed rows: its hand-on mark and its watermark row, once for twenty items.
+		expect({ handOn: units.handOn, watermark: units.watermark, other: units.other }).toEqual({
+			handOn: 1,
+			watermark: 1,
+			other: 0
+		});
+		// The nine passes that found a short batch wrote nothing; the tenth wrote the one mark.
+		expect(subject.meter.total('home:handOn')).toBe(1);
+		// Four enrolments name four new courses (a node, its id, three aliases each), and the lab
+		// messages name COMP2041, already known: 42 rows for ten messages, 4.2 each.
+		expect(units.total).toBe(42);
+	});
+
+	it('reports the rows per extracted item at the spike mix, and at the evaluation set', async () => {
+		/**
+		 * Owner messages posted in order, the alarm handing on `batchSize` at a time, each batch read,
+		 * answered, validated, and written back. Recall's rows, per message.
+		 */
+		const measure = async (
+			messages: readonly { body: string; second: number }[],
+			batchSize: number,
+			// Checked by `validateExtraction`, as a model's answer is: any object shaped like an item.
+			answerOf: (index: number) => object | null
+		) => {
+			const subject = await agent();
+			const queue = extractQueue();
+			const setup = <T>(work: () => T | Promise<T>) => subject.meter.phase('home', 'setup', work);
+			const byId = new Map<string, number>();
+			let pending = 0;
+			for (const [index, message] of messages.entries()) {
+				const posted = await setup(() =>
+					subject.home.post({
+						draft: { body: message.body, clientId: `mix-${index}` },
+						author: 'user:sam',
+						trust: 'instruction',
+						at: at(message.second)
+					})
+				);
+				if (!posted || posted === 'conflict') throw new Error('expected a stored message');
+				byId.set(posted.message.id, index);
+				pending++;
+				if (pending < batchSize && index < messages.length - 1) continue;
+				pending = 0;
+				await setup(() =>
+					deliverOutbox(subject.home, {
+						directory: { project: async () => {} },
+						turns: { begin: async () => null, act: async () => {} },
+						now: () => at(message.second)
+					})
+				);
+				await handOn(subject, queue, message.second);
+				for (const pointer of queue.sent.splice(0)) {
+					const batch = await subject.meter.phase('home', 'extractionBatch', () =>
+						subject.home.extractionBatch(pointer)
+					);
+					if (!batch) throw new Error('expected a batch');
+					const validated = validateExtraction(batch, {
+						items: batch.items.flatMap((item) => {
+							const answer = answerOf(byId.get(item.id)!);
+							return answer ? [{ ...answer, n: item.n }] : [];
+						})
+					});
+					if (!validated.ok) throw new Error('expected the answer to validate');
+					await subject.meter.phase('home', 'recordExtraction', () =>
+						subject.home.recordExtraction(validated.write)
+					);
+				}
+			}
+			const units = recallUnits(subject.meter);
+			return { units, perItem: Number((units.total / messages.length).toFixed(2)) };
+		};
+
+		// The spike's mix: 0.38 claims per item, items mostly naming nodes the home already knows.
+		// Two hundred owner messages over a week, each naming one of six courses; 38 in 100 carry one
+		// claim between two known nodes. The courses are learnt in the first batch.
+		const courses = ['COMP2041', 'COMP2521', 'COMP3311', 'COMP1511', 'COMP6080', 'COMP9020'];
+		const spike = Array.from({ length: 200 }, (_, i) => {
+			const code = courses[i % courses.length];
+			const claim = (i * 38) % 100 < 38;
+			return {
+				body: claim
+					? `${code} is the prerequisite for ${courses[(i + 1) % courses.length]}.`
+					: `Reading for ${code} tonight.`,
+				second: 3600 + i * 3000,
+				code,
+				claim
+			};
+		});
+		const spikeAnswer = (index: number): ExtractionAnswer['items'][number] => {
+			const { code, claim, body } = spike[index];
+			const next = courses[(index + 1) % courses.length];
+			const course = (c: string) => ({ key: `course:${c.toLowerCase()}`, label: c, aliases: [c] });
+			return {
+				n: 0,
+				nodes: claim ? [course(code), course(next)] : [course(code)],
+				claims: claim
+					? [
+							{
+								s: `course:${code.toLowerCase()}`,
+								p: 'prerequisite-for',
+								o: `course:${next.toLowerCase()}`,
+								from: at(spike[index].second).toISOString(),
+								span: [0, body.length] as const,
+								conf: 90
+							}
+						]
+					: []
+			};
+		};
+		const atSpike = await measure(spike, 20, spikeAnswer);
+		const spikeClaims = spike.filter((message) => message.claim).length / spike.length;
+
+		// The evaluation set (tests/fixtures/recall): the owner's 103 sources, at their own times,
+		// extracted by their gold. Many new nodes (each lab is an assessment and a submission), and
+		// 103 messages over 61 days (a day mark each).
+		const owned = evaluationSources.filter((source) => source.trust === 'instruction');
+		const evaluation = owned.map((source) => ({
+			body: source.body,
+			second: (Date.parse(source.receivedAt) - t0.getTime()) / 1000
+		}));
+		const gold = (index: number) => goldAnswer([owned[index]], 'user:sam').items[0];
+		const evalTwenty = await measure(evaluation, 20, gold);
+		const evalOne = await measure(evaluation, 1, gold);
+
+		console.info(
+			`\nRecall rows per extracted item:\n` +
+				`  spike mix (${spikeClaims.toFixed(2)} claims/item, batches of 20): ${JSON.stringify(atSpike)}\n` +
+				`  evaluation set, batches of 20:  ${JSON.stringify(evalTwenty)}\n` +
+				`  evaluation set, one per message: ${JSON.stringify(evalOne)}`
+		);
+		for (const each of [atSpike, evalTwenty, evalOne]) expect(each.units.other).toBe(0);
+		expect(spikeClaims).toBeCloseTo(0.38, 2);
+		// The budget is per extracted item at the spike's mix (plan, "R1, locked": "Rows"): ≤ 4.
+		expect(atSpike.perItem).toBeLessThanOrEqual(4);
+		expect({
+			spike: atSpike.perItem,
+			evalTwenty: evalTwenty.perItem,
+			evalOne: evalOne.perItem
+		}).toEqual({ spike: 1.99, evalTwenty: 4.41, evalOne: 6.29 });
 	});
 });

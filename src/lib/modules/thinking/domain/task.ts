@@ -2,7 +2,7 @@
 // long an answer may be. The list is open: any well-formed kind can be asked for and given its own
 // route in settings. A kind with no route of its own is routed like a chat reply.
 
-export const taskKinds = ['reply', 'plan', 'summarise', 'classify', 'reason'] as const;
+export const taskKinds = ['reply', 'plan', 'summarise', 'classify', 'reason', 'extract'] as const;
 
 export type KnownTask = (typeof taskKinds)[number];
 
@@ -41,6 +41,13 @@ export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
 		label: 'Hard reasoning',
 		description: 'The occasional problem worth the most capable model.',
 		maxOutputTokens: 8_192
+	},
+	extract: {
+		label: 'Extract facts',
+		description: 'Turning what the agent is told into dated facts it can recall later.',
+		// A batch is 20 items; mail answers about 400 bytes each (recall plan, model cost), so 2,048
+		// would leave a full batch no headroom, and a cut answer is unreadable.
+		maxOutputTokens: 4_096
 	}
 };
 

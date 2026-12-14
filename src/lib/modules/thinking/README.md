@@ -171,13 +171,14 @@ From OpenRouter's public model list (`https://openrouter.ai/api/v1/models`), USD
 Haiku 5.5 prompts over 100k tokens bill at five times the rate (0.50 / 2.50); the catalogue models
 that tier.
 
-| Task        | Route                                     | Why                                                                                                                                                 |
-| ----------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reply`     | Haiku 5.5 → DeepSeek V4.1 Flash           | Chat is the most frequent call and latency is felt. Haiku 5.5 is the current fast Claude at $0.10/$0.50: a typical turn costs a fraction of a cent. |
-| `classify`  | Haiku 5.5 → DeepSeek V4.1 Flash           | Short, structured judgements; the cheapest capable model wins.                                                                                      |
-| `summarise` | Haiku 5.5 → Gemini 3.8 Flash              | Long inputs, short outputs; 1M context on both, and Haiku's cache reads are $0.01.                                                                  |
-| `plan`      | Haiku 5.5 → Gemini 3.8 Flash → Sonnet 5.5 | A stage 6 turn proposes one action of two tools, which Haiku does cheaply. Promote Sonnet 5.5 if the meters show Haiku's proposals failing.         |
-| `reason`    | Opus 5.5 → Sonnet 5.5                     | The rare hard problem. Opus 5.5 is the current Opus at $4/$20; Fable 5.2 is twice that and left for owners who choose it.                           |
+| Task        | Route                                     | Why                                                                                                                                                                                                    |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reply`     | Haiku 5.5 → DeepSeek V4.1 Flash           | Chat is the most frequent call and latency is felt. Haiku 5.5 is the current fast Claude at $0.10/$0.50: a typical turn costs a fraction of a cent.                                                    |
+| `classify`  | Haiku 5.5 → DeepSeek V4.1 Flash           | Short, structured judgements; the cheapest capable model wins.                                                                                                                                         |
+| `summarise` | Haiku 5.5 → Gemini 3.8 Flash              | Long inputs, short outputs; 1M context on both, and Haiku's cache reads are $0.01.                                                                                                                     |
+| `plan`      | Haiku 5.5 → Gemini 3.8 Flash → Sonnet 5.5 | A stage 6 turn proposes one action of two tools, which Haiku does cheaply. Promote Sonnet 5.5 if the meters show Haiku's proposals failing.                                                            |
+| `reason`    | Opus 5.5 → Sonnet 5.5                     | The rare hard problem. Opus 5.5 is the current Opus at $4/$20; Fable 5.2 is twice that and left for owners who choose it.                                                                              |
+| `extract`   | Haiku 5.5 → DeepSeek V4.1 Flash           | Recall's extraction (agents recall R1): batches of up to 20 items into dated facts. DeepSeek is 12–37% cheaper, but a wrong fact is recall's main risk, so Haiku leads until the evaluation set picks. |
 
 Each route ends on a model from another maker where it can, so an outage at one lab does not stop an
 agent answering. At the default budget of **$1.00 a day per agent**, Haiku answers about 2,800 chat

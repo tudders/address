@@ -1,13 +1,20 @@
+import { extractionPolicy, recallRules } from '../../domain/recall';
 import type { AgentDirectory } from '../../ports/agent-directory';
 import type { Interpreter } from '../../ports/interpreter';
 import type { Turns } from '../../ports/turns';
 import type { AgentStore } from './agent-store';
+import { actionIdOf, handOnDue } from './recall-store';
 
 export interface OutboxTargets {
 	readonly directory: Pick<AgentDirectory, 'project'>;
 	readonly turns: Turns;
 	/** The interpret seam. Null until extraction exists: new items then simply wait, at no cost. */
 	readonly interpreter?: Interpreter | null;
+	/**
+	 * How long the oldest item past `interpreted_through` waits for a full batch before a short one
+	 * is handed on (recall R1). `recallRules.handOnDelayMs` unless a test sets it; 0 hands on at once.
+	 */
+	readonly handOnDelayMs?: number;
 	readonly now: () => Date;
 }
 
@@ -15,10 +22,17 @@ export interface OutboxTargets {
  * Hands on everything the home still owes the world, oldest first, until nothing is left:
  * profile changes to the directory and granted actions to `Turns` (the outbox), then stored
  * messages to `Turns` (the turn watermark), then arrivals that start turns (the arrival watermark,
- * stage 7), and, once an interpreter is plugged in, new items to be interpreted. Nothing is forgotten until it was handed on, so delivery is at-least-once; every
- * receiver is idempotent. A failure throws, and the Durable Object's alarm retries with backoff.
+ * stage 7), and, once an interpreter is plugged in, new items to be interpreted, a full batch at a
+ * time or once the oldest has waited `handOnDelayMs` (recall R1). Nothing is forgotten until it
+ * was handed on, so delivery is at-least-once; every receiver is idempotent. A failure throws, and
+ * the Durable Object's alarm retries with backoff.
+ *
+ * Answers when the alarm is next due for the interpret seam (epoch ms), or null when nothing waits.
  */
-export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): Promise<void> {
+export async function deliverOutbox(
+	store: AgentStore,
+	targets: OutboxTargets
+): Promise<number | null> {
 	for (;;) {
 		const batch = store.pending();
 		if (batch.length === 0) break;
@@ -37,7 +51,13 @@ export async function deliverOutbox(store: AgentStore, targets: OutboxTargets): 
 	}
 	await handOnTurns(store, targets);
 	await handOnArrivals(store, targets);
-	if (targets.interpreter) await interpretPending(store, targets.interpreter);
+	if (!targets.interpreter) return null;
+	return interpretPending(
+		store,
+		targets.interpreter,
+		targets.now().getTime(),
+		targets.handOnDelayMs ?? recallRules.handOnDelayMs
+	);
 }
 
 /**
@@ -77,15 +97,45 @@ async function handOnArrivals(store: AgentStore, targets: OutboxTargets): Promis
 	}
 }
 
-/** Every item past the watermark, in batches; the watermark moves only once a batch is accepted. */
-async function interpretPending(store: AgentStore, interpreter: Interpreter): Promise<void> {
+/**
+ * Every item past the watermark, in batches of `recallRules.batch`; the watermark moves only once a
+ * batch is accepted (recall R1). A short batch waits until its oldest item has waited `delayMs`, so
+ * a conversation is handed on twenty items at a time rather than one message at a time (each batch
+ * costs its hand-on mark and its write-back, whatever its size); the answer is when that will be.
+ * A batch with nothing the policy extracts (only the agent's plain replies and `content`) is not
+ * sent while every earlier batch is written back: the home passes over it itself, moving
+ * `extracted_through` with no Queue message. While one is still out it is sent like any other, so
+ * the write-backs keep `extracted_through` contiguous.
+ */
+async function interpretPending(
+	store: AgentStore,
+	interpreter: Interpreter,
+	now: number,
+	delayMs: number
+): Promise<number | null> {
 	const profile = store.profile();
-	if (!profile) return;
+	if (!profile) return null;
+	const version = store.extractorVersion();
 	for (;;) {
-		const items = store.uninterpreted();
-		if (items.length === 0) return;
-		await interpreter.interpret({ agentId: profile.agentId, agent: profile.address, items });
-		store.interpreted(items[items.length - 1].n);
+		const items = store.uninterpreted(recallRules.batch);
+		if (items.length === 0) return null;
+		const due = handOnDue(items, delayMs);
+		if (due > now) return due;
+		const range = { from: items[0].n, to: items[items.length - 1].n };
+		const extractable = items.some(
+			(item) => extractionPolicy({ trust: item.trust, actionId: actionIdOf(item.meta) }).extract
+		);
+		if (!extractable && store.extractionCaughtUp()) {
+			store.interpreted(range.to, range);
+			continue;
+		}
+		await interpreter.interpret({
+			agentId: profile.agentId,
+			agent: profile.address,
+			items,
+			version
+		});
+		store.interpreted(range.to);
 	}
 }
 

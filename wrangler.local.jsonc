@@ -29,13 +29,26 @@
 	// consumer is `queue()` in worker.js, which hands each message to the internal `/hooks/turns`
 	// route. One consumer at a time keeps model spend and home contention bounded; a batch of at most
 	// six; three retries, after which the route settles the message `failed`.
+	// Extraction (agents recall R1). The home hands on a pointer per batch of up to 20 items past its
+	// watermark, never a body; the consumer is the same `queue()`, dispatching on the queue's name to
+	// the internal `/hooks/extract` route. One batch at a time, one consumer; three retries, after
+	// which the batch is acknowledged as written back with nothing and the lag shows.
 	"queues": {
-		"producers": [{ "binding": "TURNS", "queue": "address-turns" }],
+		"producers": [
+			{ "binding": "TURNS", "queue": "address-turns" },
+			{ "binding": "EXTRACT", "queue": "address-extract" }
+		],
 		"consumers": [
 			{
 				"queue": "address-turns",
 				"max_concurrency": 1,
 				"max_batch_size": 6,
+				"max_retries": 3
+			},
+			{
+				"queue": "address-extract",
+				"max_concurrency": 1,
+				"max_batch_size": 1,
 				"max_retries": 3
 			}
 		]

@@ -6,6 +6,7 @@ import type { ApprovalDecision, ApprovalStatus } from '../../domain/approval';
 import type { InboxQuery } from '../../domain/item';
 import { liveViewerHeader } from '../../domain/live';
 import type { ResolvedProposal } from '../../domain/proposal';
+import type { ExtractionWrite } from '../../domain/recall';
 import type { TurnOutcome } from '../../domain/message';
 import type { TurnContext } from '../../domain/turn';
 import type {
@@ -19,6 +20,7 @@ import type {
 	MailSeen
 } from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
+import type { ExtractPointer } from '../../ports/extract-homes';
 import type { Interpreter } from '../../ports/interpreter';
 import type { StreamChunk } from '../../ports/turn-homes';
 import type { Turns } from '../../ports/turns';
@@ -39,6 +41,7 @@ import {
 	tokenFrame,
 	watching
 } from './live-sockets';
+import { handOnDelayOf, queueExtract } from './queue-extract';
 import { queueTurns, type TurnMessage } from './queue-turns';
 
 /**
@@ -75,10 +78,16 @@ export class AgentHome extends DurableObject<Env> {
 	 */
 	private readonly turns: Turns;
 	/**
-	 * The interpret seam (`ports/interpreter.ts`). Null: nothing extracts meaning yet, and arrivals
-	 * wait past the watermark for free. Plugging one in also arms the alarm on every arrival.
+	 * The interpret seam (`ports/interpreter.ts`): the extraction Queue's producer (recall R1). Null
+	 * where no `EXTRACT` Queue is bound (`bun run dev`): nothing is extracted, and arrivals wait past
+	 * the watermark for free. With one, every arrival and every action's reply also arms the alarm.
 	 */
-	private readonly interpreter: Interpreter | null = null;
+	private readonly interpreter: Interpreter | null;
+	/**
+	 * How long a short batch waits to fill before it is handed on (`recallRules.handOnDelayMs`; a
+	 * test may shorten it with `EXTRACT_HANDON_MS`, outside production only).
+	 */
+	private readonly handOnDelayMs: number;
 	/** False until birth. An unborn home answers every call from nothing and writes nothing. */
 	private born = false;
 
@@ -88,6 +97,9 @@ export class AgentHome extends DurableObject<Env> {
 		this.directory = createAgentDirectory(env.DB);
 		const queue = (env as Partial<Env>).TURNS as Queue<TurnMessage> | undefined;
 		this.turns = queue ? queueTurns(queue) : placeholderTurns;
+		const extract = (env as Partial<Env>).EXTRACT;
+		this.interpreter = extract ? queueExtract(extract) : null;
+		this.handOnDelayMs = handOnDelayOf(env);
 		// A client's `ping` is answered `pong` by the runtime, without waking this object.
 		ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
 		ctx.blockConcurrencyWhile(async () => {
@@ -102,12 +114,31 @@ export class AgentHome extends DurableObject<Env> {
 					this.store.arrivalWaiting(new Date()))
 			) {
 				await this.armDelivery();
+			} else if (this.born) {
+				// Items waiting to be handed on to extraction (recall R1): when their batch is due.
+				await this.armHandOn();
 			}
 		});
 	}
 
-	private async armDelivery(): Promise<void> {
-		if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+	/**
+	 * Sets the home's one alarm for `at` (now by default), unless it is already set earlier: the
+	 * earliest need wins, so a turn is never held back by a later hand-on. Alarms cost no rows.
+	 */
+	private async armDelivery(at = Date.now()): Promise<void> {
+		const current = await this.ctx.storage.getAlarm();
+		if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+	}
+
+	/**
+	 * Arms the alarm for when the items past `interpreted_through` are due to be handed on to
+	 * extraction: at once for a full batch, otherwise once the oldest has waited the hand-on delay.
+	 * Reads at most a batch of arrival times; nothing without an interpreter.
+	 */
+	private async armHandOn(): Promise<void> {
+		if (!this.interpreter) return;
+		const due = this.store.interpretDue(this.handOnDelayMs);
+		if (due !== null) await this.armDelivery(Math.max(due, Date.now()));
 	}
 
 	/** Null when the caller's organisation owns this home; otherwise why not. */
@@ -289,7 +320,8 @@ export class AgentHome extends DurableObject<Env> {
 		const arrived = await this.store.arrive(arrival);
 		if (!arrived) return 'not_found' as const;
 		if ('item' in arrived && !arrived.duplicate) {
-			if (arrived.item.status === 'delivered' || this.interpreter) await this.armDelivery();
+			if (arrived.item.status === 'delivered') await this.armDelivery();
+			else await this.armHandOn();
 		}
 		return arrived;
 	}
@@ -303,9 +335,8 @@ export class AgentHome extends DurableObject<Env> {
 		if (!this.born) return { ok: false, reason: 'hook_not_found' } as const;
 		const received = await this.store.receiveHook(input, new Date());
 		if (received.ok && !received.arrived.duplicate) {
-			if (received.arrived.item.status === 'delivered' || this.interpreter) {
-				await this.armDelivery();
-			}
+			if (received.arrived.item.status === 'delivered') await this.armDelivery();
+			else await this.armHandOn();
 		}
 		return received;
 	}
@@ -405,7 +436,33 @@ export class AgentHome extends DurableObject<Env> {
 	async complete(actionId: string, outcome: ActionOutcome, say: string) {
 		if (!this.born) return null;
 		try {
-			return await this.store.complete(actionId, outcome, say, new Date());
+			const completed = await this.store.complete(actionId, outcome, say, new Date());
+			// The action's reply is extracted (recall R1): the alarm hands it on.
+			if (completed) await this.armHandOn();
+			return completed;
+		} finally {
+			this.publish();
+		}
+	}
+
+	// The extraction RPCs (recall R1). Internal: called by the extraction consumer with the agent id
+	// it read off the `address-extract` Queue, never by an owner. Each is one read, or one
+	// transaction.
+
+	/** The extractable items of a handed-on range, with candidate nodes. Reads only. */
+	async extractionBatch(pointer: ExtractPointer) {
+		if (!this.born) return null;
+		return this.store.extractionBatch(pointer);
+	}
+
+	/**
+	 * Writes a validated batch back, once per `(n, version)`. It gives no chat row a place in the
+	 * feed, so there is nothing to publish; it publishes anyway, as every writing call does.
+	 */
+	async recordExtraction(write: ExtractionWrite) {
+		if (!this.born) return null;
+		try {
+			return this.store.recordExtraction(write);
 		} finally {
 			this.publish();
 		}
@@ -449,12 +506,15 @@ export class AgentHome extends DurableObject<Env> {
 	async alarm(): Promise<void> {
 		if (!this.born) return;
 		try {
-			await deliverOutbox(this.store, {
+			const next = await deliverOutbox(this.store, {
 				directory: this.directory,
 				turns: this.turns,
 				interpreter: this.interpreter,
+				handOnDelayMs: this.handOnDelayMs,
 				now: () => new Date()
 			});
+			// A short batch still filling: the alarm comes back when it is due (recall R1).
+			if (next !== null) await this.armDelivery(next);
 		} finally {
 			// `markThinking` of a chat root, and a turn the placeholder settled at once. A pass that
 			// threw part-way still publishes what it committed.

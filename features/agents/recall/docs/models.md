@@ -10,7 +10,7 @@ recorded in `plan.md`, never estimated.
 
 | Entity           | What it is                                                                                                                    | Stored                                           |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| **Node**         | One canonical thing the agent knows: a person, course, assessment, forum, topic. Today's `entity`, given an integer id.       | `entity` (rebuilt once)                          |
+| **Node**         | One canonical thing the agent knows: a person, course, assessment, forum, topic. Today's `entity`, given an integer id.       | `entity` (gains `id` and `hub`; not rebuilt)     |
 | **Alias**        | A normalised name that resolves to a node: `comp2041`, `software construction`.                                               | `alias`                                          |
 | **Claim**        | A time-bounded statement extracted from a span: subject, predicate, object or literal, `valid_from`, `valid_to`.              | `claim`                                          |
 | **Supersession** | A claim replaced by a later one. The old claim keeps its row, gains `superseded_by`, and its `valid_to` is closed.            | `claim.superseded_by`                            |
@@ -25,28 +25,27 @@ by the extractor's instructions: `enrolled-in`, `has-assessment`, `has-forum`, `
 `penalised`, `challenges`, `announced`, `asked-about`, `same-as`. A new predicate is allowed; it is
 logged on the `recall` meter so the list can be reviewed, and it is never a schema change.
 
-## Home migration R (numbered at merge)
+## Home migration R: home migration 11
 
-Stage 7 owns migration 9 and stage 8 may add one, so this stage's number is fixed when it merges. It
-creates six tables and rebuilds one. `entity` is not a foreign-key parent (`scale.md` rule 14 names
-only `receipt`, `item`, and `action`), so it can be rebuilt.
+Stage 8 added no migration; the home is at 10 (the scan fixes, `9ebd55f`), so migration R is **11**
+(R1, locked 2026-12-13). It creates six tables and extends one. R1 writes `entity`, `alias`,
+`claim`, `extraction`, and `day_n`; `read_ptr` and `mention` are created now and first written in R2
+(plan, "R1, locked").
+
+**As built: `entity` is not rebuilt.** A rebuilt table with an integer key made the structural
+graph's first sight of a node cost 2 rows instead of 1, which moved the turn's rows (measured: 30
+against 27 for a plain turn's home share). Instead `entity` gains a nullable `id`, given the first
+time recall names the node, under a partial unique index, and `hub`. The structural graph's writes
+are unchanged; a node recall names costs its row (or its id, for one the graph already had) and the
+id's index entry. A node only the graph has seen shows `id: 0` in a `NodeView`. The SQL is in
+`adapters/cloudflare/recall-schema.ts`, which is its one description.
 
 ```sql
--- entity gains an integer id; key stays unique. Rebuilt once per home: 2 rows per existing node.
-CREATE TABLE entity_r (
-	id INTEGER PRIMARY KEY,
-	key TEXT NOT NULL UNIQUE,
-	kind TEXT NOT NULL,
-	label TEXT,
-	first_seen INTEGER NOT NULL,
-	hub INTEGER NOT NULL DEFAULT 0
-);
-INSERT INTO entity_r (key, kind, label, first_seen, hub)
-	SELECT key, substr(key, 1, instr(key, ':') - 1), label, first_seen, 0 FROM entity;
-DROP TABLE entity;
-ALTER TABLE entity_r RENAME TO entity;
+ALTER TABLE entity ADD COLUMN id INTEGER;
+ALTER TABLE entity ADD COLUMN hub INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX entity_id_idx ON entity (id) WHERE id IS NOT NULL;
 -- The home's own two always-hubs never get mention rows.
-UPDATE entity SET hub = 1 WHERE key IN (<owner keys>, 'agent:<id>');
+UPDATE entity SET hub = 1 WHERE key IN (<owner key>, 'agent:<id>');
 
 CREATE TABLE alias (
 	norm TEXT NOT NULL,          -- lower-cased, whitespace collapsed, diacritics removed
@@ -95,7 +94,7 @@ CREATE INDEX read_place_idx ON read_ptr (place); -- (place, rowid) = (place, see
 CREATE TABLE extraction (
 	n INTEGER PRIMARY KEY,       -- the item
 	version INTEGER NOT NULL,    -- extractor version
-	claims TEXT,                 -- JSON claim ids
+	claims TEXT,                 -- JSON claim keys [s, p, valid_from, id]
 	nodes TEXT                   -- JSON node ids the item names (its mentions, without rows)
 );
 
@@ -103,7 +102,10 @@ CREATE TABLE day_n (day INTEGER PRIMARY KEY, n INTEGER NOT NULL);
 ```
 
 `meta` gains `extracted_through` (the extraction watermark, replacing `interpreted_through`'s
-"handed on" meaning with "written back") and `extractor_version`.
+"handed on" meaning with "written back") and `extractor_version`. As built (2026-12-14),
+`extracted_through` holds JSON `[through, claimId]`: the watermark and the last claim id given in
+one row, so a write-back with claims writes one meta row; `extracted_ahead` holds the ranges written
+back out of order until the watermark reaches them; `recall_since` marks the backlog.
 
 ### Rows per write (measured)
 
@@ -197,6 +199,78 @@ turn that read it, which already had the text in its prompt and names the topics
 content (spotlighted, ADR 0005 rule 2), so recall can never turn a stranger's sentence into an
 instruction. It can still be wrong; see "Extraction accuracy" in `plan.md`.
 
+### The pipeline as R1 builds it (locked 2026-12-13)
+
+These refine the five steps above; where they differ, these win.
+
+- **Hand on.** `deliver-outbox.ts`'s `interpretPending` already hands items past
+  `interpreted_through` to the `Interpreter`, oldest first, and moves that watermark once a batch is
+  accepted. R1 plugs in the first `Interpreter`: a Queue producer. The batch it sends is a pointer,
+  `{ agentId, from, to, version }`, never a body. A range whose items are all `self` or `content`
+  (nothing to extract in R1) is not sent: the home moves `extracted_through` itself when contiguous.
+  The hand-on waits for a batch: it goes when `recallRules.batch` (20) items are past
+  `interpreted_through`, or when the oldest has waited `recallRules.handOnDelayMs` (10 minutes);
+  until then the home arms its one alarm for that moment (the earliest need wins, so a turn never
+  waits). `EXTRACT_HANDON_MS` shortens the delay outside production only (`preview:e2e` sets 0).
+  `InterpretBatch` gains `version` (the home's `extractor_version`, default 1).
+- **The Queue.** `address-extract`, binding `EXTRACT`, consumed in the existing Worker
+  (`worker.js`'s `queue()` dispatches on `batch.queue`), `max_batch_size` 1, `max_concurrency` 1,
+  `max_retries` 3. In every wrangler config the checks read (`check-wrangler-configs.ts`). Under
+  `bun run dev` there is no Queue: the home gets no `Interpreter`, as today.
+- **The consumer** is an internal route like `/hooks/turns` (`/hooks/extract`, token per call), whose
+  work is `composition/extract.ts`. One home read (`extractionBatch(from, to)`: the extractable
+  items in the range, their trust, and candidate nodes for names in them, by `alias`), one model call
+  (`think`, task `extract`, no `onText`), validation (`validateExtraction`, pure, in `domain/recall.ts`),
+  one home write (`recordExtraction`), one `recall` meter point. A thrown model call retries; the
+  final attempt, a missing key, or a refused reservation writes back nothing and acknowledges.
+- **The rehearsal extractor.** Outside production an agent with no key gets the fake gateway, as a
+  turn does. For task `extract` it answers with a rule-based extractor (`adapters/in-memory`), never
+  the model: course codes (`[A-Z]{4}\d{4}`) and named courses become nodes and aliases; "enrolled
+  in", "due", "submitted", "penalty", "challenge" sentences with an ISO or written date become the
+  fixture's predicates, each with its exact span. It is what E2E and the store fixture extract with.
+- **Erasure.** No item is erased today, so R1 adds no erasure path; the extraction record's claim
+  ids are what one will use.
+
+### The item view's extraction (R1)
+
+`ItemView` (`ports/agent-homes.ts`) gains one field, read with the item at no extra row besides the
+extraction record's point read and its claims' key reads:
+
+```ts
+type ItemExtraction =
+	| {
+			readonly state: 'extracted';
+			readonly version: number;
+			readonly claims: readonly ClaimView[];
+			readonly nodes: readonly NodeView[];
+	  }
+	| { readonly state: 'pending'; readonly extractedThrough: number }
+	| { readonly state: 'not_extracted'; readonly reason: 'self' | 'content' | 'backlog' };
+
+interface ClaimView {
+	readonly id: number;
+	readonly subject: NodeView;
+	readonly predicate: string;
+	readonly object: NodeView | null;
+	readonly value: string | null;
+	readonly validFrom: string; // ISO
+	readonly validTo: string | null;
+	readonly supersededBy: number | null;
+	readonly span: { readonly start: number; readonly end: number; readonly text: string };
+	readonly trust: Trust;
+	readonly confidence: number;
+}
+
+interface NodeView {
+	readonly id: number;
+	readonly key: string;
+	readonly kind: string;
+	readonly label: string | null;
+}
+```
+
+An item extracted with nothing found is `extracted` with empty lists and `version` 0.
+
 ## Entity resolution
 
 1. **Exact identifiers need no model.** Normalised emails, `place:<id>`, `agent:<id>`, course codes
@@ -287,6 +361,18 @@ dropped]`. Written per extraction batch, per read pointer write, and per recall 
 (`claimsPerItem: 4`, `nodesPerItem: 6`, `topicsPerRead: 2`, `degreeCap: 1000`, `toolRows: 20`,
 `toolCallsPerTurn: 12`, `batch: 20`). `ports/interpreter.ts` keeps its `Interpreter` interface; the
 Queue producer is its first adapter.
+
+R1 adds to `domain/recall.ts`: `ExtractionAnswer` (the shape above), `ExtractionBatch` (what the
+consumer is handed), `ExtractionWrite` (what `recordExtraction` takes: validated nodes, aliases,
+claims with supersessions, and the items with nothing found), `ItemExtraction`, `ClaimView`,
+`NodeView`, `normaliseAlias`, and `validateExtraction(batch, answer)`, which drops a claim whose span
+is not in its item, a `mentions` claim on an always-hub, and anything past the per-item caps, and
+counts what it dropped. `thinking/domain/task.ts` gains the known kind `extract` (`maxOutputTokens`
+4,096: 20 items of mail at about 400 bytes of answer each); the catalogue's route is Haiku 5.5, then DeepSeek V4.1 Flash. `composition/meters.ts` gains
+the `recall` stream (`RecallPoint`, kind `extract` only in R1).
+
+Global model: `docs/project/model.md` gains the claim, node, and extraction record as parts of an
+agent's home (owner-scoped, never shared across organisations, erased with their source).
 
 ## What the spike simplified
 

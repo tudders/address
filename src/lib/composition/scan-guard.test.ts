@@ -5,6 +5,9 @@ import { AgentStore, type AgentStorage } from '$lib/modules/agents/adapters/clou
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
 import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/hook-signature';
 import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
+import { queueExtract } from '$lib/modules/agents/adapters/cloudflare/queue-extract';
+import { validateExtraction, type ExtractionAnswer } from '$lib/modules/agents/domain/recall';
+import type { ExtractPointer } from '$lib/modules/agents/ports/extract-homes';
 import { placeIdOf, type PlaceKey } from '$lib/modules/agents/domain/action';
 import { inboxRules, type ItemDraft } from '$lib/modules/agents/domain/item';
 import type { ActorKey } from '$lib/modules/places/domain/place';
@@ -230,6 +233,13 @@ const growing = new Set([
 	'entity',
 	'action',
 	'approval',
+	// AgentHome, recall (R1)
+	'claim',
+	'alias',
+	'extraction',
+	'day_n',
+	'mention',
+	'read_ptr',
 	// ThinkingLedger and ThinkingRollup
 	'usage',
 	'daily_total',
@@ -1041,6 +1051,238 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 	return bench.ops;
 }
 
+// --- AgentHome: recall (R1) -----------------------------------------------------------------------
+
+const recallCourses = ['COMP2041', 'COMP2521', 'COMP3311', 'COMP1511', 'COMP6080', 'COMP9020'];
+
+/** What a perfect extractor answers for an owner's message about assessment `e`. */
+function recallAnswer(e: number, at: number): ExtractionAnswer['items'][number]['claims'] {
+	const code = recallCourses[e % recallCourses.length];
+	const course = `course:${code.toLowerCase()}`;
+	const iso = (ms: number) => new Date(ms).toISOString();
+	const claims = [
+		{ s: course, p: 'has-assessment', o: `assessment:${e}`, from: iso(at + 7 * day) },
+		{ s: `assessment:${e}`, p: 'submitted', o: `submission:${e}`, from: iso(at) }
+	];
+	// The owner's enrolments: few, and never copied (the owner is an always-hub), as in life.
+	if (e % 50 === 0) {
+		claims.unshift({
+			s: owner,
+			p: 'enrolled-in',
+			o: course,
+			from: iso(at),
+			to: iso(at + 90 * day)
+		} as (typeof claims)[number]);
+	}
+	if (e % 10 === 0) {
+		claims.push(
+			{ s: `submission:${e}`, p: 'penalised', o: `penalty:${e}`, from: iso(at) },
+			{ s: `challenge:${e}`, p: 'challenges', o: `penalty:${e}`, from: iso(at) }
+		);
+	}
+	return claims.slice(0, 4).map((claim) => ({ ...claim, span: [0, 10] as const, conf: 90 }));
+}
+
+function recallNodes(e: number): ExtractionAnswer['items'][number]['nodes'] {
+	const code = recallCourses[e % recallCourses.length];
+	return [
+		{ key: `course:${code.toLowerCase()}`, label: code, aliases: [code] },
+		{ key: `assessment:${e}`, label: `Assignment ${e}` },
+		{ key: `submission:${e}`, label: `Submission ${e}` },
+		...(e % 10 === 0
+			? [
+					{ key: `penalty:${e}`, label: `Penalty ${e}` },
+					{ key: `challenge:${e}`, label: `Challenge ${e}` }
+				]
+			: [])
+	];
+}
+
+/** The alarm with the extraction Queue's producer, then the consumer's read, answer, and write. */
+async function extractPending(store: AgentStore, now: number, events: Map<string, number>) {
+	const pointers: ExtractPointer[] = [];
+	await deliverOutbox(store, {
+		...stub(now),
+		interpreter: queueExtract({ send: async (pointer) => pointers.push(pointer) }),
+		handOnDelayMs: 0
+	});
+	for (const pointer of pointers) {
+		const batch = store.extractionBatch(pointer)!;
+		const validated = validateExtraction(batch, {
+			items: batch.items.flatMap((item) => {
+				const e = events.get(item.id);
+				if (e === undefined) return [];
+				return [
+					{ n: item.n, nodes: recallNodes(e), claims: recallAnswer(e, item.receivedAt.getTime()) }
+				];
+			})
+		});
+		if (!validated.ok) throw new Error('expected a readable answer');
+		store.recordExtraction(validated.write);
+	}
+}
+
+/**
+ * A recall home: the owner tells the agent about an assessment every two hours (each message
+ * extracted into 2 to 4 claims and 3 to 5 nodes) and the agent replies; every 50th message is an
+ * enrolment of the owner's, and every 7th a word the tail finds.
+ */
+async function recallTemplate(home: Home, until: number): Promise<number> {
+	const { store } = home;
+	const events = new Map<string, number>();
+	let e = 0;
+	let at = historyStart;
+	while (home.bench.count('item') < until) {
+		at = historyStart + e * 2 * 3_600_000;
+		const code = recallCourses[e % recallCourses.length];
+		const enrol = e % 50 === 0;
+		const posted = await store.post({
+			draft: {
+				body: enrol
+					? `I'm enrolled in ${code} from today.`
+					: `Assignment ${e} for ${code} is due in a week; I submitted it today.${e % 7 === 0 ? ' Quince.' : ''}`,
+				clientId: `r-${e}`
+			},
+			author: owner,
+			trust: 'instruction',
+			at: new Date(at)
+		});
+		if (posted && posted !== 'conflict') {
+			events.set(posted.message.id, e);
+			await answer(store, posted.message.id, at);
+		}
+		await extractPending(store, at + 3000, events);
+		e++;
+		if (e % 50 === 0) await home.bench.sync();
+	}
+	await home.bench.sync();
+	return at + 2 * 3_600_000 - historyStart;
+}
+
+/**
+ * Recall's tables copied `n` times beside the home's (`homeCopies`): every node recall gave an id,
+ * suffixed and given an id `k` id-spans later (the owner and the agent are not copied); its aliases;
+ * every claim not about an always-hub, on the copied nodes and items, `k` spans later; the
+ * extraction records; then the day marks and watermarks the copies' items need.
+ */
+function recallCopies(n: number, span: number, items: number, nodes: number, claims: number) {
+	const node = (column: string) =>
+		`CASE WHEN ${column} IN (SELECT id FROM entity WHERE hub = 1 AND id IS NOT NULL) THEN ${column} ELSE ${column} + c.k * ${nodes} END`;
+	return [
+		`${copies(n)} INSERT INTO entity (key, label, first_seen, last_seen, items, id, hub)
+		 SELECT ${sfx('e.key')}, e.label, e.first_seen + c.k * ${span}, e.last_seen + c.k * ${span}, 1,
+			e.id + c.k * ${nodes}, 0
+		 FROM c, entity e WHERE e.id IS NOT NULL AND e.hub = 0 ORDER BY c.k, e.id`,
+		`${copies(n)} INSERT INTO alias (norm, entity, source, src)
+		 SELECT ${sfx('a.norm')}, a.entity + c.k * ${nodes}, a.source, a.src + c.k * ${items}
+		 FROM c, alias a ORDER BY c.k, a.norm`,
+		`${copies(n)} INSERT INTO claim (s, p, valid_from, id, o, v, valid_to, superseded_by, src,
+			span_start, span_end, trust, conf)
+		 SELECT ${node('x.s')}, x.p, x.valid_from + c.k * ${span}, x.id + c.k * ${claims},
+			CASE WHEN x.o IS NULL THEN NULL ELSE ${node('x.o')} END, x.v,
+			x.valid_to + c.k * ${span}, x.superseded_by + c.k * ${claims}, x.src + c.k * ${items},
+			x.span_start, x.span_end, x.trust, x.conf
+		 FROM c, claim x WHERE x.s NOT IN (SELECT id FROM entity WHERE hub = 1 AND id IS NOT NULL)
+		 ORDER BY c.k, x.id`,
+		`${copies(n)} INSERT INTO extraction (n, version, claims, nodes)
+		 SELECT x.n + c.k * ${items}, x.version, '[]', '[]' FROM c, extraction x ORDER BY c.k, x.n`,
+		`INSERT INTO day_n (day, n) SELECT received_at / 86400000, MIN(n) FROM item WHERE true
+		 GROUP BY received_at / 86400000 ON CONFLICT (day) DO NOTHING`,
+		`UPDATE meta SET value = (SELECT MAX(n) FROM item) WHERE key = 'interpreted_through'`,
+		// The watermark and the claim id counter share one row: `[through, claimId]`.
+		`UPDATE meta SET value = json_array((SELECT MAX(n) FROM item), (SELECT MAX(id) FROM claim))
+		 WHERE key = 'extracted_through'`
+	];
+}
+
+async function recallOps(n: number): Promise<Measured[]> {
+	const home = await newHome();
+	const span = await recallTemplate(home, 1000);
+	const { bench } = home;
+	const count = (sql: string) =>
+		Number((bench.storage.sql.exec(sql).toArray()[0] as { n: number }).n);
+	const items = count(`SELECT MAX(n) AS n FROM item`);
+	const nodes = count(`SELECT MAX(id) AS n FROM entity WHERE id IS NOT NULL`);
+	const claimIds = count(`SELECT MAX(id) AS n FROM claim`);
+	const template = count(`SELECT COUNT(*) AS n FROM claim`);
+	if (n > 0) {
+		await bench.seed(...homeCopies(n, span), ...recallCopies(n, span, items, nodes, claimIds));
+		if (count(`SELECT COUNT(*) AS n FROM item`) !== items * (n + 1))
+			throw new Error('copies of item: not one per template item');
+		if (count(`SELECT COUNT(*) AS n FROM claim`) <= template * n)
+			throw new Error('copies of claim: too few');
+	}
+	const end = historyStart + span * (n + 1);
+	const t = (seconds: number) => new Date(end + 60_000 + seconds * 1000);
+	const store = new AgentStore(bench.storage as unknown as AgentStorage);
+	const op = <T>(name: string, work: () => T | Promise<T>) => bench.op(name, work);
+	store.wake();
+
+	const events = new Map<string, number>();
+	const posted = await store.post({
+		draft: {
+			body: 'Assignment 0 for COMP2041 is due in a week; I submitted it today.',
+			clientId: 'ops-r'
+		},
+		author: owner,
+		trust: 'instruction',
+		at: t(0)
+	});
+	if (!posted || posted === 'conflict') throw new Error('expected a post');
+	events.set(posted.message.id, 0);
+	const pointers: ExtractPointer[] = [];
+	await op('alarm (hands a batch on to extraction)', () =>
+		deliverOutbox(store, {
+			...stub(t(1).getTime()),
+			interpreter: queueExtract({ send: async (pointer) => pointers.push(pointer) }),
+			handOnDelayMs: 0
+		})
+	);
+	const batch = await op('extractionBatch', () => store.extractionBatch(pointers[0])!);
+	const validated = validateExtraction(batch, {
+		items: batch.items.map((item) => ({
+			n: item.n,
+			nodes: recallNodes(0),
+			claims: recallAnswer(0, item.receivedAt.getTime())
+		}))
+	});
+	if (!validated.ok) throw new Error('expected a readable answer');
+	await op('recordExtraction', () => store.recordExtraction(validated.write));
+	await op('recordExtraction (redelivery)', () => store.recordExtraction(validated.write));
+	await op('extractionBatch (redelivery)', () => store.extractionBatch(pointers[0]));
+	await op('item (an extracted message)', () => store.item(posted.message.id));
+
+	const week = {
+		from: new Date(t(0).getTime() - 7 * day),
+		to: new Date(t(0).getTime() + 14 * day)
+	};
+	const id = (key: string) => store.resolve(key).items[0].id;
+	await op('resolve (a course code)', () => store.resolve('COMP2041'));
+	await op('resolve (a node key)', () => store.resolve(owner));
+	await op('claims (owner enrolled-in, a window)', () =>
+		store.claims(id(owner), 'enrolled-in', week)
+	);
+	await op('claims (course has-assessment, a window)', () =>
+		store.claims(id('course:comp2041'), 'has-assessment', week)
+	);
+	await op('claims (assessment submitted)', () => store.claims(id('assessment:0'), 'submitted'));
+	await op('claims (owner enrolled-in, history)', () =>
+		store.claims(id(owner), 'enrolled-in', null, false)
+	);
+	await op('claimsAbout (penalty challenges)', () =>
+		store.claimsAbout(id('penalty:0'), 'challenges')
+	);
+	await store.post({
+		draft: { body: 'Quince jam is ready', clientId: 'ops-tail' },
+		author: owner,
+		trust: 'instruction',
+		at: t(10)
+	});
+	await op('tail (a word, past the watermark)', () => store.tail(['quince']));
+	await op('dayBounds (a window)', () => store.dayBounds(week));
+	return bench.ops;
+}
+
 // --- ThinkingLedger and ThinkingRollup ------------------------------------------------------------
 
 const haiku: ModelProfile = {
@@ -1410,6 +1652,7 @@ beforeAll(async () => {
 			'home (mailbox: mail, no chat)',
 			async (n) => homeOps(await seededHome(mailboxTemplate, n), 'mailbox')
 		],
+		['home (recall)', recallOps],
 		['ledger', ledgerOps],
 		['rollup', rollupOps],
 		['place', placeOps]

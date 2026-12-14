@@ -35,6 +35,7 @@ export {
 	type SnippetPart,
 	type Trust
 } from './domain/item';
+export type { ClaimView, ItemExtraction, NodeView, NotExtractedReason } from './domain/recall';
 export {
 	hookRules,
 	hookTools,

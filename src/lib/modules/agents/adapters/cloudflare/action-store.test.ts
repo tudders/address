@@ -385,6 +385,31 @@ describe('completing an action (the retry rule, in the home)', () => {
 		expect(store.messages(null, 10).items[0]).toMatchObject({ status: 'answered' });
 	});
 
+	it("marks the action's reply with its action, in the reply's own insert, for recall", async () => {
+		const { action } = await ready();
+		const plain = await send('Hello', 7);
+		await store.settle(plain.message.id, { kind: 'answered', body: 'Hello to you.' }, at(8));
+		const statements = storage.statements.length;
+
+		const completed = await store.complete(action.id, created, 'Created Allotment Swap.', at(9));
+
+		const view = store.item(completed!.reply!.id)!;
+		expect(view.item).toMatchObject({ trust: 'self', meta: { actionId: action.id } });
+		// No statement after the reply's insert touches it: no extra row, and no second `seq`.
+		const touched = storage.statements
+			.slice(statements)
+			.filter((statement) => /^\s*UPDATE item\b/.test(statement.query));
+		expect(touched.map((statement) => statement.bindings.at(-1))).not.toContain(
+			completed!.reply!.id
+		);
+		// Recall extracts it as the action's own (R1); a plain reply is the agent's words, and is not.
+		expect(view.extraction).toEqual({ state: 'pending', extractedThrough: 0 });
+		const reply = store
+			.messages(null, 50)
+			.items.find((message) => message.causeId === plain.message.id);
+		expect(store.item(reply!.id)!.extraction).toEqual({ state: 'not_extracted', reason: 'self' });
+	});
+
 	it('answers a redelivered completion with the first, and writes nothing more', async () => {
 		const { action } = await ready();
 		const first = await store.complete(action.id, created, 'Created.', at(6));

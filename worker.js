@@ -13,41 +13,76 @@ export { AgentHome, AuthRateLimiter, PlaceHome, ThinkingLedger, ThinkingRollup }
 /** `max_retries` of the `address-turns` consumer in wrangler.jsonc: attempt 1 plus three retries. */
 const turnRetries = 3;
 
+/** `max_retries` of the `address-extract` consumer in wrangler.jsonc: attempt 1 plus three retries. */
+const extractRetries = 3;
+
+/**
+ * Each Queue's internal route, the prefix of its token and attempt headers, the env var its token
+ * is passed in, and its consumer's `max_retries`, so the final attempt can be marked.
+ */
+const consumers = {
+	'address-turns': {
+		url: 'https://agent-turns.internal/hooks/turns',
+		header: 'x-turn',
+		tokenVar: 'AGENT_TURN_TOKEN',
+		retries: turnRetries,
+		label: 'turns'
+	},
+	'address-extract': {
+		url: 'https://agent-extract.internal/hooks/extract',
+		header: 'x-extract',
+		tokenVar: 'AGENT_EXTRACT_TOKEN',
+		retries: extractRetries,
+		label: 'extract'
+	}
+};
+
 export default {
 	...svelteKitWorker,
 
-	// The turns Queue (`address-turns`, agents stage 6). Each message is a pointer to a chat message
-	// or an approved action; the app runs the turn in its internal `/hooks/turns` route, handed the
-	// message with a token made up for this one call and passed only in this call's env, as `email()`
-	// does below. One at a time: the consumer already runs alone (`max_concurrency: 1`), and a turn's
-	// model call is the slow part either way. 200 acknowledges; anything else, or a throw, retries
-	// after 2^attempt seconds. The final attempt is marked, so the route settles the message `failed`
-	// rather than leaving it `thinking`.
+	// The Queues, dispatched on the queue's name. `address-turns` (agents stage 6): each message is a
+	// pointer to a chat message or an approved action, and the app runs the turn in its internal
+	// `/hooks/turns` route. `address-extract` (recall R1): each message is a pointer to a range of a
+	// home's items, extracted in `/hooks/extract`. Either way the message is handed to the app with a
+	// token made up for this one call and passed only in this call's env, as `email()` does below.
+	// One at a time: each consumer already runs alone (`max_concurrency: 1`), and the model call is
+	// the slow part either way. 200 acknowledges; anything else, or a throw, retries after
+	// 2^attempt seconds. The final attempt is marked, so the route can settle rather than retry: a
+	// turn's message is settled `failed` rather than left `thinking`, an extraction batch is
+	// acknowledged with nothing written.
 	async queue(batch, env, ctx) {
+		const consumer = consumers[batch.queue];
+		if (!consumer) {
+			// A queue bound to this Worker with no route above: never acknowledged, so nothing is lost
+			// silently; its messages retry until the consumer's `max_retries` ends them.
+			console.error(`queue: no consumer for ${batch.queue}`);
+			batch.retryAll();
+			return;
+		}
 		for (const message of batch.messages) {
 			const token = crypto.randomUUID();
 			try {
 				const response = await svelteKitWorker.fetch(
-					new Request('https://agent-turns.internal/hooks/turns', {
+					new Request(consumer.url, {
 						method: 'POST',
 						headers: {
 							'content-type': 'application/json',
-							'x-turn-token': token,
-							'x-turn-attempt': String(message.attempts),
-							'x-turn-final': String(message.attempts > turnRetries)
+							[`${consumer.header}-token`]: token,
+							[`${consumer.header}-attempt`]: String(message.attempts),
+							[`${consumer.header}-final`]: String(message.attempts > consumer.retries)
 						},
 						body: JSON.stringify(message.body ?? null)
 					}),
-					{ ...env, AGENT_TURN_TOKEN: token },
+					{ ...env, [consumer.tokenVar]: token },
 					ctx
 				);
 				if (response.status === 200) {
 					message.ack();
 					continue;
 				}
-				console.error(`turns: attempt ${message.attempts} answered ${response.status}`);
+				console.error(`${consumer.label}: attempt ${message.attempts} answered ${response.status}`);
 			} catch (cause) {
-				console.error(`turns: attempt ${message.attempts} threw`, cause);
+				console.error(`${consumer.label}: attempt ${message.attempts} threw`, cause);
 			}
 			message.retry({ delaySeconds: 2 ** message.attempts });
 		}

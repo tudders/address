@@ -125,7 +125,8 @@ test("the thinking API reads and changes one agent's settings, its usage, and th
 		'plan',
 		'summarise',
 		'classify',
-		'reason'
+		'reason',
+		'extract'
 	]);
 
 	const saved = await api.put(`/api/thinking/agents/${agentId}/settings`, {
@@ -236,22 +237,27 @@ test("an owner's chat turn shows as a plan thought in the agent's usage view", a
 	expect(sent.status()).toBe(202);
 	const { message } = await sent.json();
 
+	// Since recall R1 the message is also extracted: a second thought on the same ledger, task
+	// `extract`, which may land before or after the turn's. Each is asserted on its own.
+	const recent = async () => {
+		const usage = await (await api.get(`/api/thinking/agents/${agentId}/usage`)).json();
+		return usage.recent.map((record: { task: string; outcome: string; causeId: string }) => [
+			record.task,
+			record.outcome,
+			record.causeId
+		]) as string[][];
+	};
 	await expect
-		.poll(
-			async () => {
-				const usage = await (await api.get(`/api/thinking/agents/${agentId}/usage`)).json();
-				return usage.recent.map((record: { task: string; outcome: string; causeId: string }) => [
-					record.task,
-					record.outcome,
-					record.causeId
-				]);
-			},
-			{ timeout: 30_000 }
-		)
+		.poll(async () => (await recent()).filter(([task]) => task === 'plan'), { timeout: 30_000 })
 		.toEqual([['plan', 'answered', message.id]]);
+	await expect
+		.poll(async () => (await recent()).filter(([task]) => task === 'extract'), {
+			timeout: 30_000
+		})
+		.toEqual([['extract', 'answered', expect.stringMatching(/^extract:\d+-\d+$/)]]);
 
 	await page.goto(`/app/agents/${agentId}/thinking`);
-	const latest = page.getByTestId('usage-record').first();
+	const latest = page.getByTestId('usage-record').filter({ hasText: 'plan' }).first();
 	await expect(latest.getByTestId('usage-outcome')).toHaveText('answered');
 	await expect(latest).toContainText('plan');
 	await expect(latest).toContainText('anthropic/claude-haiku-5.5');

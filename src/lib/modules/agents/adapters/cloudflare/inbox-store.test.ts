@@ -447,6 +447,7 @@ describe('the interpret seam', () => {
 			directory: { project: async () => {} },
 			turns: placeholderTurns,
 			interpreter,
+			handOnDelayMs: 0,
 			now: () => at(5)
 		};
 		await deliverOutbox(store, targets);
@@ -469,6 +470,7 @@ describe('the interpret seam', () => {
 						throw new Error('queue unavailable');
 					}
 				},
+				handOnDelayMs: 0,
 				now: () => at(5)
 			})
 		).rejects.toThrow('queue unavailable');

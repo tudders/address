@@ -50,6 +50,11 @@ const metaValue = (db: Db, key: string) =>
 	(db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: number } | undefined)
 		?.value;
 
+/** A `meta` value as stored: recall's watermark is JSON text. */
+const rawMeta = (db: Db, key: string) =>
+	(db.prepare(`SELECT value FROM meta WHERE key = ?`).get(key) as { value: unknown } | undefined)
+		?.value;
+
 const receiptColumns = `id, actor, verb, target, target_version, result, content_hash, occurred_at,
 	cause_id, root_cause_id, depth, witness, signature`;
 
@@ -111,7 +116,8 @@ function snapshot(db: Db) {
 		item: tableRows(db, 'item'),
 		mail_address: tableRows(db, 'mail_address'),
 		edge: tableRows(db, 'edge'),
-		entity: tableRows(db, 'entity'),
+		// The columns every migration keeps: 11 adds recall's two beside them (recall R1).
+		entity: tableRows(db, 'entity', 'key, label, first_seen, last_seen, items'),
 		outbox: tableRows(db, 'outbox'),
 		profile: tableRows(db, 'profile', 'agent_id, name, purpose, version, born_at, discoverable')
 	};
@@ -143,7 +149,7 @@ describe('home migration 8, from production (migration 5)', () => {
 		expect(store.wake()).toBe(true);
 
 		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-		expect(schemaVersion).toBe(10);
+		expect(schemaVersion).toBe(11);
 		expect(snapshot(db)).toEqual({
 			...before,
 			// Migration 7: the agent's own words are `self`.
@@ -673,7 +679,7 @@ describe('home migration 10 (the scan budget)', () => {
 			new AgentStore(storage).wake();
 
 			expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-			expect(schemaVersion).toBe(10);
+			expect(schemaVersion).toBe(11);
 			expect(indexColumns(db, 'approval_requested_idx')).toEqual(['requested_at', 'id']);
 			expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind', 'created_at']);
 			const after = snapshot(db);
@@ -720,7 +726,156 @@ describe('home migration 10 (the scan budget)', () => {
 
 		fail = false;
 		new AgentStore(flaky).wake();
-		expect(metaValue(db, 'schema_version')).toBe(10);
+		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
 		expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind', 'created_at']);
+	});
+});
+
+// Home migration 11 (recall R1): `entity` gains an id (given when recall first names a node) and a
+// hub mark, the always-hubs are marked, the recall tables are created empty, and both watermarks
+// start past everything already stored.
+
+const recallTables = ['alias', 'claim', 'mention', 'read_ptr', 'extraction', 'day_n'];
+
+/** Every table but `entity` and `meta`, whole: what migration 11 must not move. */
+function untouched(db: Db) {
+	return Object.fromEntries(
+		['receipt', 'item', 'mail_address', 'edge', 'outbox', 'profile', 'action', 'approval', 'hook']
+			.filter((table) =>
+				db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table)
+			)
+			.map((table) => [table, tableRows(db, table)])
+	);
+}
+
+describe('home migration 11 (recall)', () => {
+	it.each([
+		['production, adopted (migration 5)', productionHome],
+		['stage 6, with an action (migration 7)', stage6Home]
+	])('adds an id and a hub mark to entity, keeping every row: %s', async (_, home) => {
+		const { storage, db } = await home();
+		new AgentStore(storage).migrate(10);
+		db.exec(`UPDATE profile SET organization_id = 'org-a', born_by = 'user:sam'`);
+		// Stage 6's fixture stored no entity rows; give it the ones its two items name.
+		db.exec(`INSERT OR IGNORE INTO entity (key, label, first_seen, last_seen, items) VALUES
+				('user:sam', 'Sam', 1000, 1000, 1), ('chat:owner', NULL, 1000, 2000, 2),
+				('agent:agent-1', NULL, 2000, 2000, 1)`);
+		const kept = 'key, label, first_seen, last_seen, items';
+		const before = {
+			entity: tableRows(db, 'entity', kept),
+			rest: untouched(db),
+			newest: (db.prepare(`SELECT MAX(n) AS n FROM item`).get() as { n: number }).n
+		};
+
+		new AgentStore(storage).wake();
+
+		expect(metaValue(db, 'schema_version')).toBe(11);
+		expect(tableRows(db, 'entity', kept)).toEqual(before.entity);
+		const nodes = db.prepare(`SELECT key, id, hub FROM entity ORDER BY key`).all() as {
+			key: string;
+			id: number | null;
+			hub: number;
+		}[];
+		expect(nodes.length).toBeGreaterThan(0);
+		for (const node of nodes) {
+			// No id until recall names the node; the owner and the agent are always-hubs.
+			expect(node).toEqual({
+				key: node.key,
+				id: null,
+				hub: ['user:sam', 'agent:agent-1'].includes(node.key) ? 1 : 0
+			});
+		}
+		const columns = (
+			db.prepare(`SELECT name FROM pragma_table_info('entity')`).all() as { name: string }[]
+		).map((column) => column.name);
+		expect(columns).toEqual(['key', 'label', 'first_seen', 'last_seen', 'items', 'id', 'hub']);
+		expect(indexColumns(db, 'entity_id_idx')).toEqual(['id']);
+
+		for (const table of recallTables) {
+			expect([table, tableRows(db, table)]).toEqual([table, []]);
+		}
+		expect(indexColumns(db, 'claim_opf_idx')).toEqual(['o', 'p', 'valid_from']);
+		expect(indexColumns(db, 'read_place_idx')).toEqual(['place']);
+		// Everything stored before recall is the backlog: neither watermark hands it on.
+		expect({
+			interpreted: metaValue(db, 'interpreted_through'),
+			// The watermark and the last claim id given, in one row.
+			extracted: rawMeta(db, 'extracted_through'),
+			since: metaValue(db, 'recall_since'),
+			version: metaValue(db, 'extractor_version')
+		}).toEqual({
+			interpreted: before.newest,
+			extracted: `[${before.newest},0]`,
+			since: before.newest,
+			version: 1
+		});
+		expect(untouched(db)).toEqual(before.rest);
+	});
+
+	it('marks only the agent a hub in a home with no owner yet, and the owner once adopted', async () => {
+		const { storage, db } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+		const hubs = () =>
+			(
+				db.prepare(`SELECT key FROM entity WHERE hub = 1 ORDER BY key`).all() as { key: string }[]
+			).map((row) => row.key);
+		expect(hubs()).toEqual(['agent:agent-1']);
+
+		await store.adopt(
+			{ organizationId: 'org-a', bornBy: 'user:sam', jurisdiction: null },
+			new Date(9000)
+		);
+		expect(hubs()).toEqual(['agent:agent-1', 'user:sam']);
+	});
+
+	it('shows an item from before recall as the backlog, and hands none of them on', async () => {
+		const { storage } = await productionHome();
+		const store = new AgentStore(storage);
+		store.wake();
+
+		expect(store.item('m1')?.extraction).toEqual({ state: 'not_extracted', reason: 'backlog' });
+		expect(store.item('m2')?.extraction).toEqual({ state: 'not_extracted', reason: 'self' });
+		expect(store.item('e1')?.extraction).toEqual({ state: 'not_extracted', reason: 'content' });
+		expect(store.uninterpreted()).toEqual([]);
+	});
+
+	it('starts a home born after it at 0, with nothing behind', async () => {
+		const storage = memoryStorage();
+		const store = new AgentStore(storage);
+		store.migrate();
+		expect(rawMeta(storage.db, 'extracted_through')).toBe('[0,0]');
+		for (const key of ['interpreted_through', 'recall_since']) {
+			expect([key, metaValue(storage.db, key)]).toEqual([key, 0]);
+		}
+	});
+
+	it('keeps nothing when it fails partway, and the next wake runs it again', async () => {
+		const { storage, db } = await productionHome();
+		new AgentStore(storage).migrate(10);
+		const before = tableRows(db, 'entity');
+		const columns = () => db.prepare(`SELECT name FROM pragma_table_info('entity')`).all();
+		const beforeColumns = columns();
+		let fail = true;
+		const flaky: AgentStorage = {
+			sql: {
+				exec(query, ...bindings) {
+					if (fail && /CREATE TABLE claim/.test(query)) throw new Error('the object was reset');
+					return storage.sql.exec(query, ...bindings);
+				}
+			},
+			transactionSync: (closure) => storage.transactionSync(closure)
+		};
+
+		expect(() => new AgentStore(flaky).wake()).toThrow('the object was reset');
+		expect(metaValue(db, 'schema_version')).toBe(10);
+		expect(tableRows(db, 'entity')).toEqual(before);
+		expect(columns()).toEqual(beforeColumns);
+		expect(metaValue(db, 'recall_since')).toBeUndefined();
+
+		fail = false;
+		new AgentStore(flaky).wake();
+		expect(metaValue(db, 'schema_version')).toBe(11);
+		expect(tableRows(db, 'alias')).toEqual([]);
 	});
 });

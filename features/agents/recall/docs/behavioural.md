@@ -29,6 +29,47 @@
 5. As an owner, I want to know when my agent's answer is missing something it has not processed yet,
    and to decide whether mail from strangers is sent to a model to be extracted.
 
+### What R1 delivers (locked 2026-12-13)
+
+R1 delivers the remembering, not the answering (plan, "R1, locked"). Its definitions of done:
+
+1. As an owner, I want what I tell my agent to be remembered as dated facts that cite my words, so
+   that later answers can rest on them.
+2. As an owner, I want to see, for any message, what my agent took from it, or that it has not got
+   to it yet, or why it will not, so that I can trust what it remembers.
+3. As an owner, I want mail from strangers kept away from a model unless I choose otherwise, so that
+   remembering never sends more than a turn would.
+4. As the platform, I want remembering to cost a stated number of rows, counted apart from the turn,
+   and never to slow a turn.
+
+R1's acceptance examples:
+
+- **A message becomes facts.** Given an owner says "I'm enrolled in COMP2041 Software Construction
+  from 3 June 2026", when extraction has reached that message, then its item view says `extracted`
+  and shows a claim `enrolled-in` from the owner to COMP2041, valid from 3 June 2026, whose span is
+  exactly "enrolled in COMP2041 Software Construction from 3 June 2026" or a part of it that occurs
+  in the message; and a node for COMP2041 that both "COMP2041" and "Software Construction" resolve to.
+- **Waiting is visible.** Given a message that extraction has not reached, its item view says
+  `pending` and how far extraction has got.
+- **The agent's own words are not remembered as facts.** Given the agent's reply, its item view
+  says `not_extracted`, reason `self`.
+- **A stranger's mail stays out.** Given mail from someone the owner has not made an instructor,
+  its item view says `not_extracted`, reason `content`, and no claim cites it.
+- **A message that names nothing writes nothing.** Given "Thanks!", the item view says `extracted`
+  with no claims, and no extraction record was written.
+- **A changed fact supersedes.** Given "Assignment 2 is due 10 July", then "Assignment 2 has been
+  extended to 14 July", then the first message's claim shows `supersededBy` the second's, with its
+  `validTo` closed, and the second is current.
+- **A span not in the message is never kept.** Given the extractor answers with a span the message
+  does not contain, that claim is dropped and counted on the `recall` meter.
+- **Delivered twice, written once.** Given the same batch is delivered twice, the second writes
+  nothing.
+- **The turn does not notice.** Given a chat turn whose message is extracted, the turn writes 31
+  rows (40 with an action), the same frames are pushed to watchers, and recall's rows are on the
+  `recall` meter.
+- **No key, no extraction (production).** Given an agent with no key in production, nothing is sent
+  to a model and its messages stay `pending`.
+
 ## Acceptance examples
 
 The fixture is the spike's synthetic home (`src/lib/spikes/recall/`), scaled to 1,000 items for the

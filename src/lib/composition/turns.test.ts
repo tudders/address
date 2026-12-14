@@ -487,6 +487,10 @@ function recordingMeters() {
 		// Written by the upgrade route, never by a turn.
 		live: () => {
 			throw new Error('A turn writes no `live` point.');
+		},
+		// Recall's rows are its own stream, written by the extraction consumer (recall R1).
+		recall: () => {
+			throw new Error('A turn writes no `recall` point.');
 		}
 	};
 	return { meters, interaction, security };

@@ -2,6 +2,7 @@
 
 import type { Page } from '$lib/shared/keyset-cursor';
 import { createAgentHomes, createTurnHomes } from './adapters/cloudflare/agent-homes';
+import { createExtractHomes } from './adapters/cloudflare/extract-homes';
 import { createKvMailRoutes } from './adapters/cloudflare/kv-mail-routes';
 import { createAgentDirectory } from './adapters/d1/agent-directory';
 import { createAttachmentStore } from './adapters/r2/attachment-store';
@@ -53,6 +54,7 @@ import { localPartFor } from './domain/mail-address';
 import type { ArrivalDependencies } from './application/dependencies';
 import type { Arrived } from './ports/agent-homes';
 import type { OwnerContacts } from './ports/arrivals';
+import type { ExtractHomes } from './ports/extract-homes';
 import type { TurnHomes } from './ports/turn-homes';
 import type { TranscriptSegment } from './ports/voice';
 
@@ -197,6 +199,53 @@ export {
 	type TurnQueue
 } from './adapters/cloudflare/queue-turns';
 
+// The extraction pipeline (recall R1). The consumer in composition (`extract.ts`, `/hooks/extract`)
+// validates the extractor's answer here before the home keeps any of it.
+export {
+	advanceWatermark,
+	alwaysHubs,
+	claimDropReasons,
+	droppedCount,
+	extractionPolicy,
+	isAlwaysHub,
+	isNodeKey,
+	itemExtractionOf,
+	nodeDropReasons,
+	normaliseAlias,
+	parseExtractionAnswer,
+	recallDateOf,
+	recallRules,
+	validateExtraction,
+	type Claim,
+	type ClaimDraft,
+	type ClaimDropReason,
+	type ClaimView,
+	type ExtractableItem,
+	type ExtractionAnswer,
+	type ExtractionBatch,
+	type ExtractionDropped,
+	type ExtractionPolicy,
+	type ExtractionSubject,
+	type ExtractionWrite,
+	type ItemExtraction,
+	type ItemWrite,
+	type Node,
+	type NodeDraft,
+	type NodeDropReason,
+	type NodeView,
+	type NotExtractedReason,
+	type PolicyReason,
+	type ReadPointer,
+	type ValidatedExtraction,
+	type Window
+} from './domain/recall';
+export type { ExtractHomes, ExtractPointer, RecordedExtraction } from './ports/extract-homes';
+export {
+	parseExtractPointer,
+	queueExtract,
+	type ExtractQueue
+} from './adapters/cloudflare/queue-extract';
+
 export {
 	checkAuthority,
 	type AuthorityDependencies,
@@ -210,6 +259,14 @@ export type { Memberships } from './ports/memberships';
  */
 export function turnHomesFor(env: Env): TurnHomes {
 	return createTurnHomes(env.AGENT_HOME);
+}
+
+/**
+ * The agents' homes as the extraction consumer calls them (recall R1): by agent id, internal only.
+ * Never hand this to anything a person's request reaches.
+ */
+export function extractHomesFor(env: Env): ExtractHomes {
+	return createExtractHomes(env.AGENT_HOME);
 }
 
 /** Nobody may instruct by email unless told who the owners are: without this, all mail is content. */

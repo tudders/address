@@ -13,6 +13,7 @@ import type { LiveViewer } from '../domain/live';
 import type { IssueRequest, IssuedAddress, MailRefusal } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
+import type { ItemExtraction } from '../domain/recall';
 
 /**
  * An owner-scoped call: which agent, and the caller's organisation. The home checks the organisation
@@ -105,6 +106,11 @@ export interface ItemView {
 	readonly causedBy: InboxEntry | null;
 	readonly replies: readonly InboxEntry[];
 	readonly caused: { readonly items: readonly InboxEntry[]; readonly receipts: readonly Receipt[] };
+	/**
+	 * What extraction made of it (recall R1): its claims, each with the exact text it came from, and
+	 * the nodes it names; or that it is waiting; or why it is not extracted.
+	 */
+	readonly extraction: ItemExtraction;
 }
 
 /** Who sent a mail, and which message it is: what `admit` decides on before the body is read. */

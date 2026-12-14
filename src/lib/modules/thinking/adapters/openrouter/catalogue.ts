@@ -101,7 +101,7 @@ export const models: readonly ModelProfile[] = [
  * The recommendation, and why (see the module README for the full rationale): Claude Haiku 5.5 for
  * the fast, frequent work, and to start planning (agents stage 6: the first actions are one tool
  * call each, and Sonnet 5.5 stays in the route for when the meters say Haiku's proposals fail);
- * Claude Opus 5.5 for the rare hard problem. Each route has a model from another maker, so an
+ * Claude Opus 5.5 for the rare hard problem; Haiku again for extracting facts. Each route has a model from another maker, so an
  * outage at one lab does not stop an agent from answering.
  */
 export const recommended: RoutingPolicy = {
@@ -109,7 +109,10 @@ export const recommended: RoutingPolicy = {
 	classify: ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash'],
 	summarise: ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash'],
 	plan: ['anthropic/claude-haiku-5.5', 'google/gemini-3.8-flash', 'anthropic/claude-sonnet-5.5'],
-	reason: ['anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5']
+	reason: ['anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5'],
+	// Recall (agents recall R1, decision 9): DeepSeek is cheaper per item, but extraction quality is
+	// recall's main risk, so Haiku leads until the evaluation set says otherwise.
+	extract: ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash']
 };
 
 export function createOpenRouterCatalogue(): ModelCatalogue {

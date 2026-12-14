@@ -94,9 +94,12 @@ extraction, 50,000 reads, 500,000 posts, and a bare comparison home took 75 seco
 Two facts about workerd's SQLite changed the design before the main run:
 
 1. **FTS5's `rowsRead` counts every match the iterator steps over, and a rowid bound does not stop
-   it.** `MATCH 'penalty' AND rowid > ?` over 100,000 items with 5,000 matches reads 5,000 rows
-   whether the bound keeps 50 or all of them, ascending or descending. Paging newest first with
-   `rowid < ?` reads every match newer than the page. So keyword paging costs grow with depth, and
+   it.** FTS5 reads every match from the end its order starts at until the `LIMIT` is filled, and a
+   bound on either side neither skips matches nor stops the walk. Over 100,000 items with 5,000
+   matches, `MATCH 'penalty' AND rowid > ?` keeping the newest 50 reads 5,000 rows with no `LIMIT`
+   and 4,969 oldest first under `LIMIT 20` (19 newest first, where the limit fills before the bound
+   matters). Paging newest first with `rowid < ?` reads every match newer than the page
+   (`src/lib/spikes/recall/probes.test.ts`, probe 2). So keyword paging costs grow with depth, and
    "search only the items past the watermark" cannot be an FTS query. The tail is scanned by `n`
    instead (bounded by the lag).
 2. **A `WITHOUT ROWID` claim keyed by `(s, p, valid_from, id)` costs 2 rows with an entity object and
@@ -446,18 +449,25 @@ not grow with history, and `src/lib/composition/scan-guard.test.ts` enforces it.
   the depth cost below.
 - **Agreed: no new index on `item`.** Recall adds no index to `item`, so the turn's 31 and 40 do not
   move; recall's writes are in their own tables and their own budget.
-- **Disagreement 1: FTS5 rows read.** The scan audit says a search's rows read "is the rows it
-  returned and joined". That holds for a first page. In this spike's probe, a page bounded by
-  `rowid < ?` read 2,521 rows to return 21 (every match newer than the bound), and `rowid > ?` read
-  every match in the home whatever the bound. So keyword paging is O(depth) in billed rows, which is
-  why the naive sequence reads 2.9 million rows at 1M items. The scan audit's "second page: 104" (against 42 for
-  the first) is consistent with the same effect at a shallow depth.
-- **Disagreement 2: workerd's clock.** The scan audit says workerd's clock does not move during a
-  request, so it timed FTS5 on Node's SQLite. In this spike's Miniflare, `performance.now()` and
-  `Date.now()` both advanced inside one request (a 50,000-row insert loop measured 195 ms), in whole
-  milliseconds. This plan's times are measured inside workerd as means of repeats. One of the two
-  setups is different; whoever owns the harness should settle which before either document's times
-  are quoted as stall.
+- **Settled: FTS5 rows read count every match stepped over.** `src/lib/spikes/recall/probes.test.ts`
+  (probe 2, 2026-12-13) runs the same queries in this spike's harness and in scan-guard's replay
+  object, and both report the same rows read for every one. Over 100,000 items with 5,000 matches,
+  the inbox's search reads 41 rows for page 1, 62 for page 2, 2,542 for a page 2,500 matches deep,
+  and 5,009 for the last page. A rowid bound shows in the plan as taken (`M2<`) but skips nothing:
+  `rowid < ?` keeping the oldest 50, newest first under `LIMIT 20`, reads 4,969. So keyword paging
+  is O(depth) in billed rows, which is why the naive sequence reads 2.9 million rows at 1M items. The
+  scan audit's "rows returned and joined" held only because a first page has nothing above it;
+  `scan-budget.md` now says so, and notes that the guard's `bounded` test cannot see paging depth
+  (its second-page operation pages once, so it reads 104 at every size).
+- **Settled: workerd's clock moves during a request, in both harnesses.** Probe 1 (same file) uses
+  the options both harnesses share (Miniflare, compatibility date 2026-07-10, a SQLite-backed
+  object, synchronous SQL after one `await request.json()`). With no I/O and no await, a
+  JavaScript loop moved both clocks 149 ms, 50,000 inserts in one `transactionSync` 172 ms, and one
+  2,000,000-row recursive CTE 263 ms. The clock moves in whole milliseconds, so a statement under a
+  millisecond reads 0: in the replay, 49,828 of the 50,000 inserts each read 0 ms. That is what
+  looked like a stopped clock; the harnesses do not differ. Production Workers advance the clock
+  only at I/O (Cloudflare's Spectre mitigation), so these times are local wall time, compared with
+  each other, never quoted as production stall. This plan's means of repeats stand.
 
 ## Scope
 
@@ -471,6 +481,135 @@ not grow with history, and `src/lib/composition/scan-guard.test.ts` enforces it.
 | 6   | R2    | Read-only recall tools and the bounded tool loop in the turn                                                | `domain/recall.ts`, `domain/proposal.ts`, `composition/turns.ts` |
 | 7   | R2    | Owner settings: recall on, extraction per channel                                                           | `ui/`, home RPCs                                                 |
 | 8   | Both  | The spike stays as the scale proof                                                                          | `src/lib/spikes/recall/`                                         |
+
+## R1, locked 2026-12-13
+
+Locked by the coordinating session after stage 8 was committed (`56bccaf`, `bf8d7dc`), against
+stage 8 as built ([`../handover.md`](../handover.md)). This section is R1's contract; where it and
+the text above differ, this section wins for R1.
+
+### R1's outcome
+
+**An agent remembers what it is told, as dated facts that cite their source, without the turn
+noticing.** Every `instruction` item (an owner's chat message, an owner's mail, an instructing
+webhook) and every action's item is extracted after arrival, in batches, on the agent's key, into
+claims and nodes in its home. The item view (`GET /api/agents/<id>/inbox/<itemId>`) shows what was
+extracted from that item, each claim with the exact text it came from, or says the item is waiting,
+or says it is not extracted and why. The turn's rows (31 plain, 40 per action) do not move, and
+recall's rows are counted on their own `recall` meter.
+
+Recall itself, the agent using those facts to answer, is R2. R1 proves the write side serves the
+acceptance questions with store tests: the store's read methods answer acceptance question 1 on the
+1,000-item fixture in the spike's row counts.
+
+### Moved to R2 (and why)
+
+| What                                              | Why it cannot be R1                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_thread`, writing read pointers, `cites`     | A turn is one model call until R2's loop. A thread read is only useful if the model sees the posts and acts on them in the same turn, and `cites` only exists for a turn that read something. R1 creates the `read_ptr` and `mention` tables in migration 11, so R2 needs no migration, and R2 adds the tool, the write, and `cites` together. |
+| Owner settings (recall on, `content` per channel) | Already R2 in "Scope" (row 7). Until then `content` is never extracted: the approved default (Sam, 2026-12-12, item 3) with no switch yet.                                                                                                                                                                                                     |
+| Re-handing a backlog (decision 14)                | Needs the owner's "recall on". In R1 a batch that cannot be extracted (no key, budget spent) is skipped: `extracted_through` stays, the lag is visible in the item view and on the meter.                                                                                                                                                      |
+| Stage 8 differences 2, 3, 5, 7 (`../handover.md`) | They concern the turn's loop, streaming per step, `cites` on the `approval` frame, and `opening`. None is touched by R1.                                                                                                                                                                                                                       |
+
+### Stage 8 differences that land in R1
+
+| #   | What R1 does                                                                                                                                                                                        |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Migration R is **home migration 11**. `home-migration.test.ts` starts from a home at 10.                                                                                                            |
+| 4   | The extraction call passes no `onText`, so it never streams and is not paced by `REHEARSAL_STREAM_MS`.                                                                                              |
+| 6   | `recordExtraction` gives no chat row a new `seq` and publishes nothing; it joins `agent-store.test.ts`'s "publishes nothing" cases. Writing claims never touches `item`.                            |
+| 8   | `rows-per-turn.test.ts` uses `Meter.publish` and `ran()` to show a turn with extraction publishes the same frames and writes the same turn rows, and that the item view's extraction reads write 0. |
+| 9   | E2E waits by polling the item view's `extraction.state`, never by sleeping.                                                                                                                         |
+| 10  | Fixtures of a `TurnContext`, if any are touched, carry `live`, `answering`, and `message.receivedAt`.                                                                                               |
+
+### Two watermarks
+
+The seam already keeps `interpreted_through`, moved when a batch is **handed on** (sent to the
+Queue). R1 adds `extracted_through`, moved by `recordExtraction` when a batch is **written back**,
+and only while it stays contiguous: it moves to the batch's `to` only if the batch's `from` is at
+most `extracted_through + 1`. A batch written back out of order (its predecessor is still being
+retried) is remembered in one meta value, `extracted_ahead`, and the watermark advances through it
+when the gap is written; an in-order write never touches it. The alarm hands on only items past `interpreted_through`, so it never
+resends a batch; the Queue's retries carry a batch whose model call failed. A batch the consumer
+cannot extract at all (no key, the day's budget spent, retries exhausted) is acknowledged and
+written back as nothing: `extracted_through` stalls before it, later batches still record their
+claims, and the stall is the lag the item view and the meter show until R2's backlog fills it.
+`extracted_through` is what an answer's `asOf` and the item view's `pending` read. Moving
+`interpreted_through` is one meta row per batch, charged to the recall budget, not to the turn.
+
+Migration 11 sets `interpreted_through` and `extracted_through` to the home's newest item `n`
+and records it as `recall_since`, so the first wake hands nothing old to the Queue. Items up to
+`recall_since` are the backlog, which R2 extracts newest first.
+
+An item's extraction state, read with no extra row: **`extracted`** (it has an extraction record),
+**`not_extracted`** with a reason (`self`, `content`: decided by its trust and channel; `backlog`:
+no record and at or before `recall_since`), **`pending`** (no record and past
+`extracted_through`), or **`extracted`** with nothing found (no record, past `recall_since` and at
+or before `extracted_through`).
+
+### Rows
+
+Recall rows per extracted item: the extraction record (1, only for an item that produced
+something), claims (1 on a literal, 2 on a node), supersessions (1 each), new nodes (2, plus 1 per
+alias), a node the structural graph saw first getting its id (2, once), a day mark (1 per active
+day), and each batch's two fixed rows: the hand-on mark (`interpreted_through`) and the write-back
+row (`extracted_through`, which also holds the claim id counter). An item that names nothing writes
+no record, only its share of the two fixed rows. The turn's 31 and 40 never move; recall's rows are
+reported apart from them, per unit, by replay in `rows-per-turn.test.ts`.
+
+**The budget is per extracted item at the spike's mix (0.38 claims per item, items mostly naming
+nodes the home knows): target ≤ 4.** Two rules keep the fixed rows small (Sam, 2026-12-14):
+
+- **One meta row per write-back.** `extracted_through` holds `[through, claimId]`, so a batch with
+  claims writes the watermark and the counter in one row. (`extracted_ahead`, the rarely written
+  list of ranges written back out of order, stays its own row.)
+- **The hand-on waits for a batch.** The alarm hands items on only when `recallRules.batch` (20) are
+  past `interpreted_through`, or the oldest of them has waited `recallRules.handOnDelayMs` (10
+  minutes). Otherwise it arms the home's one alarm for that moment (earliest need wins; alarms cost
+  no rows). Turns never wait for it. `EXTRACT_HANDON_MS` shortens it outside production only
+  (`preview:e2e` sets 0, so journeys do not wait); production always uses the default.
+
+Measured (replay, 2026-12-14):
+
+| Case                                                                                                                         | Rows |   Per extracted item |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---: | -------------------: |
+| A batch's fixed rows (hand-on mark, write-back row)                                                                          |    2 | 0.1 in a batch of 20 |
+| The spike's mix, 200 messages, batches of 20                                                                                 |  398 |             **1.99** |
+| A 20-item conversation batch (10 owner messages, 10 replies; 4 name new courses)                                             |   42 |                  4.2 |
+| An isolated fact-bearing message, handed on alone (one claim on a node, a new node with three aliases, the owner's first id) |   12 |                   12 |
+| The evaluation set, batches of 20 (many new nodes, 61 active days)                                                           |  454 |                 4.41 |
+| The evaluation set, one message per batch (as sparse chat is handed on)                                                      |  648 |                 6.29 |
+
+The isolated message and the evaluation set are over 4 because of what they name, not the batch:
+new nodes with their aliases and a day mark per active day are paid once, and a message alone in
+ten minutes pays its batch's two fixed rows by itself.
+
+### Gates
+
+1. Unit: the existing suite plus the new tests below, default and `SCAN_GUARD=full`; every new
+   statement in `scan-guard.test.ts`'s inventory and bounded.
+2. `bun run check`, `bun run lint` (with `architecture:check`), 0 errors.
+3. `rows-per-turn.test.ts`: turn rows 31 and 40 unchanged; recall rows per unit within budget.
+4. `recall-store.test.ts`: acceptance question 1 on the 1,000-item fixture through the store's read
+   methods, every distractor out, claim steps ≤ 100 rows read.
+5. E2E on preview: `tests/e2e/agent-recall.e2e.ts` (R1 journeys in `E2E.md`), and the full suite
+   green.
+6. The evaluation set exists with its scorer; the scorer runs in CI against the rehearsal
+   extractor (a structural check). **The quality gate (precision ≥ 95%, recall ≥ 85%) needs a real
+   model on Sam's key and is not run in R1's build**: there is no key. It is recorded as open.
+
+### Delivery order
+
+1. Contracts: `domain/recall.ts` (types, `recallRules`, `validateExtraction`) with its pure tests;
+   the `Interpreter` port's batch gains `version`.
+2. A: migration 11 and `home-migration.test.ts`; `recordExtraction`, the extraction read, the
+   recall read methods, the item view's `extraction`; `recall-store.test.ts`; scan-guard inventory.
+3. B, in parallel with A after 1: the `extract` task kind and route; the rehearsal extractor; the
+   Queue producer (`Interpreter` adapter), the `address-extract` binding in every wrangler config,
+   `worker.js` dispatching by queue, the consumer in `composition/extract.ts`; `recall` meter;
+   `extract.test.ts`.
+4. C, after A and B: `rows-per-turn.test.ts` additions, the evaluation set and scorer,
+   `agent-recall.e2e.ts`, measurements, `NEXT.md`.
 
 ## Workstreams
 
@@ -488,18 +627,27 @@ merge. The spike is not production code and is never imported.
 
 ## Measurements (filled in after the build)
 
-| Measure                                                   | Budget         | Spike            | After (replay) | After (meter) |
-| --------------------------------------------------------- | -------------- | ---------------- | -------------: | ------------: |
-| Recall rows per extracted item, evaluation set            | ≤ 4            | 1.76 (spike mix) |                |               |
-| Recall rows per thread read                               | ≤ 4            | 3.99             |                |               |
-| Turn rows, plain and forum (must not move)                | 31, 40         | —                |                |               |
-| Rows read, acceptance question 1, claim steps             | ≤ 100          | 49               |                |               |
-| Rows read, acceptance question 2, tier 1 / tier 2         | ≤ 10 / ≤ 1,000 | 3 / 305          |                |               |
-| Evaluation set: claim precision, recall                   | ≥ 95% / ≥ 85%  | —                |                |               |
-| Evaluation set: questions answered with correct citations | Sam to set     | —                |                |               |
-| Extraction µUSD per item, evaluation set, Haiku 5.5       | ≤ 25 short     | 18.7 (derived)   |                |               |
-| Extraction lag p95 on preview                             | ≤ 1 hour       | —                |                |               |
-| Model calls per recall question                           | ≤ 13           | 13 (spike tools) |                |               |
+| Measure                                                    | Budget         | Spike            | After (replay)                                                                        | After (meter)                                                                                                                      |
+| ---------------------------------------------------------- | -------------- | ---------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Recall rows per extracted item, spike mix (evaluation set) | ≤ 4            | 1.76 (spike mix) | **1.99** at the spike mix; evaluation set 4.41 (batches of 20), 6.29 (one per batch)  | 1.52 on preview's E2E mix (761 one-item batches, 26 claims; most items name nothing), plus the hand-on mark the meter does not see |
+| Recall rows per thread read                                | ≤ 4            | 3.99             | R2 (no read pointer in R1)                                                            | —                                                                                                                                  |
+| Turn rows, plain and forum (must not move)                 | 31, 40         | —                | 31 (24 + 7) and 40 (33 + 7), extraction beside them, same frames                      | —                                                                                                                                  |
+| Rows read, acceptance question 1, claim steps              | ≤ 100          | 49               | 47 (1,000-item fixture, `recall-store.test.ts`)                                       | —                                                                                                                                  |
+| Rows read, acceptance question 2, tier 1 / tier 2          | ≤ 10 / ≤ 1,000 | 3 / 305          | R2 (needs read pointers)                                                              | —                                                                                                                                  |
+| Evaluation set: claim precision, recall                    | ≥ 95% / ≥ 85%  | —                | Needs a key. Rehearsal (structural): 100% / 60.9% (owner sources), 100% / 64.9% (all) | —                                                                                                                                  |
+| Evaluation set: questions answered with correct citations  | Sam to set     | —                | Needs a key. Rehearsal: 35 of 52                                                      | —                                                                                                                                  |
+| Extraction µUSD per item, evaluation set, Haiku 5.5        | ≤ 25 short     | 18.7 (derived)   | Needs a key (the rehearsal costs 0)                                                   | —                                                                                                                                  |
+| Extraction lag p95 on preview                              | ≤ 1 hour       | —                | —                                                                                     | 38 ms (p50 13 ms, max 176 ms; 766 batches over five E2E runs and the browser check)                                                |
+| Model calls per recall question                            | ≤ 13           | 13 (spike tools) | R2                                                                                    | —                                                                                                                                  |
+
+Measured 2026-12-13 by builder C; the breakdown and what to decide are in
+[`../r1-handover.md`](../r1-handover.md). Recall rows per item are over the target at the evaluation
+set's mix, which fired this plan's trigger: new nodes and their aliases (189 of 460 rows), claims
+(128), a day mark per active day (61), and 3 rows per batch (hand-on mark, watermark, claim id
+counter). Fixed 2026-12-14 (see "Rows"): the claim id counter shares the watermark's row, and the
+hand-on waits for a batch of 20 or ten minutes; the budget is stated at the spike's mix (1.99), with
+the evaluation set beside it (4.41 and 6.29). Each extraction batch also costs the ledger 7 rows
+(reserve and settle), which no budget here counts. The quality rows wait for `bun scripts/recall-eval.ts --model <id>` on Sam's key.
 
 ## Out of scope
 
@@ -531,7 +679,9 @@ merge. The spike is not production code and is never imported.
    search.
 8. **The two measurement disagreements with `scan-budget.md`** (workerd's clock during a request;
    whether FTS5's skipped matches count as rows read) are settled by experiment before R1's build
-   starts. Not Sam's decision; the coordinator owns it.
+   starts. Not Sam's decision; the coordinator owns it. **Settled 2026-12-13** by
+   `src/lib/spikes/recall/probes.test.ts`: the clock moves in both harnesses, in whole milliseconds,
+   and FTS5's skipped matches count (see "Against the scan budget").
 
 ## What we're really working with
 

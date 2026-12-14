@@ -89,8 +89,10 @@ the filter, and the window again for the next cursor when the page came out shor
 A test fails if a plan touches a table that is in neither list.
 
 **What rows read misses.** FTS5 reads its doclists from shadow tables through blob reads that no
-cursor reports, as its writes aren't (rule 15). A search's rows read is the rows it returned and
-joined, not the work it did. The FTS5 section measures that work by time instead.
+cursor reports, as its writes aren't (rule 15). A search's rows read is every match FTS5's iterator
+hands to SQLite, including the ones a rowid bound then throws away, plus the rows joined to them
+(see FTS5 search). It is not the doclist work behind those matches, so the FTS5 section measures
+that work by time as well.
 
 ## Verdicts
 
@@ -171,11 +173,10 @@ after it unchanged (`home-migration.test.ts`, from versions 5, 7 and 9).
 
 ## FTS5 search
 
-A search is `item_fts MATCH ?` newest first, joined to `item` by rowid, `LIMIT 21`. Its rows read
-stay at 42 at every size, because rows read counts the rows returned and joined, not FTS5's
-doclist reads. Timing the same queries on the same SQLite engine (Node 25, SQLite 3.51.2, this
-machine, median of 20; workerd's clock does not move during a request, so it can't be timed there)
-shows the work:
+A search is `item_fts MATCH ?` newest first, joined to `item` by rowid, `LIMIT 21`. Its first page
+reads 42 rows at every size: the matches FTS5 stepped over to fill the page and the items joined
+to them. Rows read do not count FTS5's doclist reads. The timings below were taken on Node's
+SQLite (Node 25, SQLite 3.51.2, this machine, median of 20), the same engine, and show that work:
 
 | Query (newest first, 21 rows)                        | 1k      | 10k     | 100k     |
 | ---------------------------------------------------- | ------- | ------- | -------- |
@@ -199,6 +200,48 @@ shows the work:
 - **Writes:** FTS5's segment writes and merges happen at commit, outside any cursor (rule 15), so
   neither this guard nor `rows-per-turn.test.ts` sees them. Reconcile against GraphQL billing.
 - **Turns never search.** No per-turn path uses FTS5 today; search is an owner's page.
+
+**A rowid bound skips nothing** (`src/lib/spikes/recall/probes.test.ts`, probe 2, 2026-12-13).
+FTS5 reads every match from the end its order starts at until the `LIMIT` is filled or the matches
+run out. A rowid bound (`<`, `<=`, `>`, `>=`) shows in the plan as taken (`INDEX 192:M2<`) but
+neither skips matches before it nor stops at it. Over 100,000 items with 5,000 matches, the same in
+the spike's harness and in this guard's replay:
+
+| Query (`MATCH 'penalty'`)                       | Returned | Rows read |
+| ----------------------------------------------- | -------: | --------: |
+| Newest first, `LIMIT 20`, no bound              |       20 |        19 |
+| `rowid < ?` keeping the oldest 50, newest first |       20 |     4,969 |
+| `rowid < ?` keeping all, newest first           |       20 |        19 |
+| `rowid > ?` keeping the newest 50, oldest first |       20 |     4,969 |
+| `rowid > ?` keeping the newest 50, newest first |       20 |        19 |
+| `rowid > ?` keeping the newest 50, no `LIMIT`   |       50 |     5,000 |
+| The inbox's search, page 1 (joined, `LIMIT 21`) |       21 |        41 |
+| The inbox's search, page 2 (`rowid < ?`)        |       21 |        62 |
+| The inbox's search, a page 2,500 matches deep   |       21 |     2,542 |
+| The inbox's search, the last page (4,990 deep)  |        9 |     5,009 |
+
+So the inbox's newest-first paging reads every match newer than its cursor: a page at depth _d_
+reads about _d_ + 42 rows. A first page is the rows returned and joined only because nothing lies
+above it.
+
+**The guard does not see paging depth.** `inbox search (common word, second page)` pages once, from
+the first page's cursor, so it reads 104 at every size and passes `bounded`. A reader who pages to
+the end of a common word reads every match, and the matches grow with history. No measured
+operation pages deeper as history grows, so the guard's rule cannot catch it; it would take an
+operation that pages to a fixed fraction of the matches. Owner search is a page an owner turns, not
+a turn's path, so this stays a note.
+
+**workerd's clock moves during a request** (probe 1, 2026-12-13). In Miniflare, with the options
+both harnesses use (compatibility date 2026-07-10, a SQLite-backed object, the measured code
+synchronous after one `await request.json()`), `Date.now()` and `performance.now()` both advance
+with no I/O and no await: a JavaScript loop with no SQL 149 ms, 50,000 inserts in one
+`transactionSync` 172 ms, one 2,000,000-row recursive CTE 263 ms. They move in whole milliseconds,
+so one fast statement reads 0: in the replay, 49,828 of those 50,000 inserts each read 0 ms, though
+the loop took 172 ms. That is what looks like a stopped clock. The two harnesses agree; what
+differs is only whether a step is long enough to show. Cloudflare documents that production Workers
+advance the clock only at I/O, as a Spectre mitigation; local workerd does not, so times inside
+Miniflare are local wall time, and production code cannot time its own synchronous SQL. Time a
+fast query locally as the mean of many repeats, as the recall spike does, not one run at a time.
 
 ## Counting
 
@@ -226,7 +269,8 @@ context twice: 7 to 12 rows each time in every measured home.
 ## Not measured
 
 - **FTS5's internal reads and writes,** except by the timings above, on Node's SQLite rather than
-  workerd's (workerd does not allow `sqlite_version()`).
+  workerd's (workerd does not allow `sqlite_version()`). workerd's clock does move (probe 1), so
+  they can be retaken there as means of repeats; they have not been.
 - **Time inside workerd.** Rows read is what the platform bills and the best proxy for stall time
   it reports; reconcile with GraphQL analytics before trusting it as latency.
 - **What isn't SQL:** `setAlarm`, Queue sends, KV (mail routes), and `AuthRateLimiter`, which keeps

@@ -288,17 +288,23 @@ for (const file of derivedConfigs) {
 	}
 }
 
-// worker.js marks a turn's final attempt itself (`x-turn-final`), so the route can settle the message
-// `failed` instead of leaving it `thinking`. Its count must be the consumer's, or the last attempt is
-// never marked (or is marked too soon).
+// worker.js marks each Queue's final attempt itself (`x-turn-final`, `x-extract-final`), so the route
+// can settle a turn's message `failed` instead of leaving it `thinking`, or acknowledge an extraction
+// batch with nothing written. Its count must be the consumer's, or the last attempt is never marked
+// (or is marked too soon).
 const workerSource = await readFile(path.join(root, 'worker.js'), 'utf8');
-const workerRetries = /const turnRetries = (\d+);/.exec(workerSource)?.[1];
-const turnsConsumer = queueEntries(production, 'consumers', 'queue').get('address-turns');
-if (turnsConsumer && Number(workerRetries) !== turnsConsumer.max_retries) {
-	violations.push(
-		`worker.js: turnRetries is ${describe(workerRetries === undefined ? undefined : Number(workerRetries))}, ` +
-			`but the address-turns consumer has max_retries ${describe(turnsConsumer.max_retries)}`
-	);
+for (const [constant, queue] of [
+	['turnRetries', 'address-turns'],
+	['extractRetries', 'address-extract']
+] as const) {
+	const workerRetries = new RegExp(String.raw`const ${constant} = (\d+);`).exec(workerSource)?.[1];
+	const consumer = queueEntries(production, 'consumers', 'queue').get(queue);
+	if (consumer && Number(workerRetries) !== consumer.max_retries) {
+		violations.push(
+			`worker.js: ${constant} is ${describe(workerRetries === undefined ? undefined : Number(workerRetries))}, ` +
+				`but the ${queue} consumer has max_retries ${describe(consumer.max_retries)}`
+		);
+	}
 }
 
 if (violations.length > 0) {

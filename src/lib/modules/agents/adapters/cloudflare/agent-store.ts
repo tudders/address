@@ -112,6 +112,13 @@ import type {
 	Posted
 } from '../../ports/agent-homes';
 import type { ListingProjection } from '../../ports/agent-directory';
+import type { ExtractPointer, RecordedExtraction } from '../../ports/extract-homes';
+import {
+	recallRules,
+	type ExtractionBatch,
+	type ExtractionWrite,
+	type Window
+} from '../../domain/recall';
 import type { ActionContext, Completed, Proposed, Settled } from '../../ports/turn-homes';
 import type { Turn } from '../../ports/turns';
 import { verifyDelivery } from './hook-signature';
@@ -138,6 +145,15 @@ import {
 	type EntryRow,
 	type ItemRow
 } from './inbox-schema';
+import { recallMeta, recallMigration } from './recall-schema';
+import {
+	handOnDue,
+	RecallStore,
+	type DayBounds,
+	type RecallNode,
+	type RecallPage,
+	type Tail
+} from './recall-store';
 
 // The SQL inside one agent's home. `AgentHome` (the Durable Object) is a thin RPC shell over this,
 // so the same code runs and is tested against Node's SQLite.
@@ -364,7 +380,13 @@ const migrations: readonly (readonly MigrationStep[])[] = [
 		`CREATE INDEX approval_requested_idx ON approval (requested_at, id)`,
 		`DROP INDEX edge_to_idx`,
 		`CREATE INDEX edge_to_idx ON edge (to_key, kind, created_at)`
-	]
+	],
+	// 11. Recall (features/agents/recall, R1): `entity` gains an integer id (given when recall first
+	// names a node; not rebuilt) and `hub`, the owner and the agent marked always-hubs, and the tables extraction
+	// writes back to (`alias`, `claim`, `extraction`, `day_n`) or R2 will (`read_ptr`, `mention`).
+	// Both watermarks and `recall_since` start at the newest item: what is stored before recall is
+	// the backlog (R2's), never handed on by the alarm. See `recall-schema.ts`.
+	recallMigration
 ];
 
 /** Who records the owner of a home born before stage 4, from the directory's listing. */
@@ -705,9 +727,15 @@ function chatDraft(
 	body: string,
 	contentHash: string,
 	tainted = false,
-	answering: MessageAnswering | null = null
+	answering: MessageAnswering | null = null,
+	actionId: string | null = null
 ): ItemDraft {
-	const meta = { ...(tainted ? { tainted: true } : {}), ...(answering ? { answering } : {}) };
+	// `actionId` marks an action's reply (recall R1): the item extraction reads as the action's own.
+	const meta = {
+		...(tainted ? { tainted: true } : {}),
+		...(answering ? { answering } : {}),
+		...(actionId ? { actionId } : {})
+	};
 	return {
 		channel: 'chat',
 		locale: chatLocale,
@@ -805,6 +833,8 @@ export class AgentStore {
 	};
 	/** The agent this home is, once any call has read the profile: it never changes. */
 	private knownAgentId: string | null = null;
+	/** Recall's SQL (R1): the extraction consumer's read and write, and the recall reads. */
+	private readonly recall: RecallStore;
 	private readonly storage: AgentStorage;
 
 	constructor(
@@ -841,6 +871,18 @@ export class AgentStore {
 				return result;
 			}
 		};
+		this.recall = new RecallStore({
+			sql: this.sql,
+			transaction: (closure) => this.storage.transactionSync(closure),
+			written: () => this.written,
+			profile: () => this.profileRow(),
+			meta: (key) => this.metaValue(key),
+			raw: (key) =>
+				this.sql
+					.exec<{ value: SqlStorageValue }>(`SELECT value FROM meta WHERE key = ?`, key)
+					.toArray()[0]?.value,
+			setRaw: (key, value) => this.setMeta(key, value)
+		});
 	}
 
 	private enqueue(staged: Published): void {
@@ -920,7 +962,7 @@ export class AgentStore {
 		);
 	}
 
-	private setMeta(key: string, value: number): void {
+	private setMeta(key: string, value: number | string): void {
 		this.sql.exec(
 			`INSERT INTO meta (key, value) VALUES (?, ?)
 			 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
@@ -995,6 +1037,8 @@ export class AgentStore {
 				owner.bornBy,
 				owner.jurisdiction
 			);
+			// The owner is an always-hub from now on (recall): 1 row if they were already seen.
+			this.sql.exec(`UPDATE entity SET hub = 1 WHERE key = ? AND hub = 0`, owner.bornBy);
 		});
 		return receipt;
 	}
@@ -1424,6 +1468,8 @@ export class AgentStore {
 		// not a node, so it isn't one. Written on first sight, and again only for a label it did not
 		// have or a changed one: a known key with the same label (or none) writes 0 rows (stage 9).
 		// `last_seen` and `items` stay as first written; `item()` computes them from the indexes.
+		// Recall (home migration 11) gives a node its id later, when it first names it, so a first
+		// sight here still writes 1 row.
 		for (const [key, label] of entityLabels(draft, edges)) {
 			sql.exec(
 				`INSERT INTO entity (key, label, first_seen, last_seen, items) VALUES (?, ?, ?, ?, 1)
@@ -2084,7 +2130,7 @@ export class AgentStore {
 		root: ItemRow,
 		body: string,
 		contentHash: string,
-		stamp: { cause: Receipt; at: Date; seq: number; tainted: boolean }
+		stamp: { cause: Receipt; at: Date; seq: number; tainted: boolean; actionId?: string }
 	): Message {
 		const replyId = this.newId();
 		const receipt = chainReceipt(
@@ -2107,7 +2153,8 @@ export class AgentStore {
 				body,
 				contentHash,
 				stamp.tainted,
-				this.answeringOf(root)
+				this.answeringOf(root),
+				stamp.actionId ?? null
 			),
 			externalId: null,
 			receivedAt: stamp.at.getTime(),
@@ -2686,7 +2733,8 @@ export class AgentStore {
 				cause: receipt,
 				at,
 				seq,
-				tainted: current.tainted === 1
+				tainted: current.tainted === 1,
+				actionId
 			});
 			const completed = this.actionRow(actionId)!;
 			// An action an admin granted: its card now shows where it went, and that it ran.
@@ -3552,6 +3600,7 @@ export class AgentStore {
 			receipt: receipt ? toReceipt(receipt) : null,
 			edges,
 			entities,
+			extraction: this.recall.itemExtraction(row),
 			thread: this.entries(`WHERE i.locale = ? ORDER BY i.n DESC LIMIT ?`, row.locale, limit),
 			causedBy: row.cause_id ? (this.entries(`WHERE i.id = ?`, row.cause_id)[0] ?? null) : null,
 			replies,
@@ -3571,24 +3620,104 @@ export class AgentStore {
 	}
 
 	/** The interpret seam: items past the watermark, oldest first. Reads only; arrival writes nothing. */
-	uninterpreted(limit = 50): (Item & { n: number })[] {
+	uninterpreted(limit: number = recallRules.batch): (Item & { n: number })[] {
 		const profile = this.profileRow();
 		if (!profile) return [];
 		return this.sql
 			.exec<ItemRow>(
 				`SELECT ${itemColumns} FROM item WHERE n > ? ORDER BY n LIMIT ?`,
-				this.metaValue('interpreted_through'),
+				this.metaValue(recallMeta.interpretedThrough),
 				limit
 			)
 			.toArray()
 			.map((row) => ({ ...toItem(row, profile.agent_id), n: row.n }));
 	}
 
-	/** Moves the watermark forward once a batch has been handed on. Never backwards. */
-	interpreted(through: number): void {
-		if (through > this.metaValue('interpreted_through')) {
-			this.setMeta('interpreted_through', through);
-		}
+	/**
+	 * When the alarm is next due for the interpret seam (recall R1), epoch ms, or null when nothing
+	 * waits past `interpreted_through`: at once for a full batch, otherwise the oldest item's
+	 * arrival plus `delayMs`. Reads at most a batch of `n` and arrival times; writes nothing.
+	 */
+	interpretDue(delayMs: number): number | null {
+		const rows = this.sql
+			.exec<{ received_at: number }>(
+				`SELECT received_at FROM item WHERE n > ? ORDER BY n LIMIT ?`,
+				this.metaValue(recallMeta.interpretedThrough),
+				recallRules.batch
+			)
+			.toArray();
+		if (rows.length === 0) return null;
+		return handOnDue(
+			rows.map((row) => ({ receivedAt: new Date(row.received_at) })),
+			delayMs
+		);
+	}
+
+	/** The extractor version batches are handed on at (`meta`, default 1). */
+	extractorVersion(): number {
+		return this.metaValue(recallMeta.extractorVersion) || recallRules.extractorVersion;
+	}
+
+	/**
+	 * Moves the watermark forward once a batch has been handed on. Never backwards. With `passed`,
+	 * the range had nothing to extract and was not sent: in the same transaction its day marks are
+	 * written and `extracted_through` moves over it by the contiguous rule (recall R1).
+	 */
+	interpreted(through: number, passed?: { readonly from: number; readonly to: number }): void {
+		this.storage.transactionSync(() => {
+			if (through > this.metaValue(recallMeta.interpretedThrough)) {
+				this.setMeta(recallMeta.interpretedThrough, through);
+			}
+			if (passed) this.recall.passWithout(passed);
+		});
+	}
+
+	/** Whether nothing handed on is still out: every handed-on item is written back. */
+	extractionCaughtUp(): boolean {
+		return this.recall.watermark().through >= this.metaValue(recallMeta.interpretedThrough);
+	}
+
+	// Recall (R1). The extraction consumer's one read and one write, through `ExtractHomes`, and the
+	// read methods R2's tools will wrap. See `recall-store.ts`.
+
+	extractionBatch(pointer: ExtractPointer): ExtractionBatch | null {
+		return this.recall.extractionBatch(pointer);
+	}
+
+	recordExtraction(write: ExtractionWrite): RecordedExtraction | null {
+		return this.recall.recordExtraction(write);
+	}
+
+	resolve(name: string, cap?: number): RecallPage<RecallNode> {
+		return this.recall.resolve(name, cap);
+	}
+
+	claims(
+		subject: number,
+		predicate: string,
+		window: Window | null = null,
+		current = true,
+		cap?: number
+	) {
+		return this.recall.claims(subject, predicate, window, current, cap);
+	}
+
+	claimsAbout(
+		object: number,
+		predicate: string,
+		window: Window | null = null,
+		current = true,
+		cap?: number
+	) {
+		return this.recall.claimsAbout(object, predicate, window, current, cap);
+	}
+
+	tail(terms: readonly string[], limit?: number): Tail {
+		return this.recall.tail(terms, limit);
+	}
+
+	dayBounds(window: Window): DayBounds {
+		return this.recall.dayBounds(window);
 	}
 
 	delivered(id: string): void {

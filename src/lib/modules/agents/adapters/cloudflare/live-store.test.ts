@@ -4,6 +4,8 @@ import { liveRules } from '../../domain/live';
 import type { ItemDraft } from '../../domain/item';
 import type { HookIssue } from '../../ports/agent-homes';
 import { AgentStore, type AgentStorage } from './agent-store';
+import { validateExtraction } from '../../domain/recall';
+import type { ExtractPointer } from '../../ports/extract-homes';
 import { deliverOutbox } from './deliver-outbox';
 import { newHookSecret, signV1 } from './hook-signature';
 import {
@@ -14,6 +16,7 @@ import {
 	readHistoryCursor
 } from './inbox-schema';
 import { memoryStorage } from './memory-storage.testing';
+import { queueExtract } from './queue-extract';
 
 // Live chat in the home's store (agents stage 8): cursors that name their agent and refuse, the
 // "latest N" history read, the page's one first read, what a turn's context says a reply will
@@ -772,6 +775,60 @@ describe('publishing after commit', () => {
 		await deliverOutbox(store, targets(3));
 		expect(store.rowsWritten).toBeGreaterThan(0);
 		expect(taken()).toEqual({ messages: [], approvals: [] });
+	});
+
+	it("publishes nothing for recall's writes, and gives no chat row a new place (recall R1)", async () => {
+		const sent = await store.post({
+			draft: { body: "I'm enrolled in COMP2041 Software Construction", clientId: 'c-recall' },
+			author: 'user:sam',
+			trust: 'instruction',
+			at: at(1)
+		});
+		if (!sent || sent === 'conflict') throw new Error('expected a stored message');
+		await store.settle(sent.message.id, { kind: 'answered', body: 'Noted.' }, at(2));
+		store.takePublished();
+		const head = store.latest(null, 1);
+		const pointers: ExtractPointer[] = [];
+
+		// The alarm hands the batch on, the consumer reads it and writes it back, twice.
+		await deliverOutbox(store, {
+			...targets(3),
+			interpreter: queueExtract({ send: async (pointer) => pointers.push(pointer) }),
+			handOnDelayMs: 0
+		});
+		expect(pointers).toHaveLength(1);
+		const batch = store.extractionBatch(pointers[0])!;
+		const body = batch.items[0].body;
+		const validated = validateExtraction(batch, {
+			items: [
+				{
+					n: batch.items[0].n,
+					nodes: [
+						{ key: 'course:comp2041', label: 'COMP2041', aliases: ['Software Construction'] }
+					],
+					claims: [
+						{
+							s: 'user:sam',
+							p: 'enrolled-in',
+							o: 'course:comp2041',
+							from: '2026-06-03',
+							span: [body.indexOf('enrolled'), body.length],
+							conf: 90
+						}
+					]
+				}
+			]
+		});
+		if (!validated.ok) throw new Error('expected a readable answer');
+		const before = store.rowsWritten;
+		expect(store.recordExtraction(validated.write)).toMatchObject({ claims: 1, duplicate: false });
+		expect(store.recordExtraction(validated.write)).toMatchObject({ duplicate: true });
+		expect(store.rowsWritten).toBeGreaterThan(before);
+		store.resolve('Software Construction');
+		store.item(sent.message.id);
+
+		expect(taken()).toEqual({ messages: [], approvals: [] });
+		expect(store.latest(null, 1)).toEqual(head);
 	});
 
 	it('publishes nothing from a transaction that did not commit', async () => {

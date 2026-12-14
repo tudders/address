@@ -50,7 +50,45 @@ Node's SQLite, as the store tests do today):
 | `extract.test.ts` (composition): a batch, a redelivered batch, a model failure, a zero budget, no key | At-least-once with idempotent write-back; nothing extracted without a key or budget          |
 | `turns.test.ts`: a turn with recall tool calls, the call limit, a tainted turn calling recall         | Read-only tools are not actions; the loop is bounded                                         |
 
-## Journey: the acceptance questions in chat
+## R1 (locked 2026-12-13)
+
+R1's journeys are in `tests/e2e/agent-recall.e2e.ts`. They wait by polling the item view
+(`GET /api/agents/<id>/inbox/<itemId>`) for `extraction.state`, never by sleeping. The rehearsal
+extractor answers (no key on preview). The journeys below headed "R2" need the recall tools and are
+not R1's.
+
+| Journey                                                                                                                                                                                | Definition of done (behavioural, R1) |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| Tell the agent "I'm enrolled in COMP2041 Software Construction from 3 June 2026"; its item view becomes `extracted` with the `enrolled-in` claim, its span text, and the COMP2041 node | 1, 2                                 |
+| The agent's reply to it shows `not_extracted`, reason `self`                                                                                                                           | 2                                    |
+| A due date, then its extension: the first claim shows `supersededBy` and a closed `validTo`                                                                                            | 1, 2                                 |
+| "Thanks!" becomes `extracted` with no claims                                                                                                                                           | 2                                    |
+| A stranger's mail (the existing mail fixture) shows `not_extracted`, reason `content`; a later owner message, the fence, is `extracted`                                                | 3                                    |
+| A message read before extraction reaches it shows `pending` (read at once after sending; the state is allowed to have moved on, so the test only asserts it is never `not_extracted`)  | 2                                    |
+| The chat still works while extracting: the reply arrives and the page shows it live                                                                                                    | 4                                    |
+| The agent's page still loads and chats with no console errors from the app (manual check on preview)                                                                                   | 2                                    |
+
+Rows (definition 4) are proved by `rows-per-turn.test.ts`, not E2E.
+
+**As built (2026-12-13).** Four tests in `agent-recall.e2e.ts` cover the seven automated journeys:
+
+| Test                                                                                     | Journeys                                                                          |
+| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| "a message becomes a dated claim citing its words, while the chat goes on live" (page)   | the enrolment's claim, span, and node; the reply `not_extracted: self`; live chat |
+| "a changed fact supersedes the old one; a message that names nothing is extracted empty" | the due date and its extension; "Thanks!"                                         |
+| "a message read before extraction reaches it is pending, never refused"                  | `pending`                                                                         |
+| "a stranger's mail is never extracted; the owner's next message is"                      | the stranger's mail and the fence                                                 |
+
+One journey was adjusted, minimally: "the first claim shows `supersededBy` and a closed `validTo`".
+A due date is a point event, so its claim is closed on its own day from the start (`validTo` =
+`validFrom`, 10 July), and the supersession keeps that close rather than moving it to 14 July (only
+an open claim, such as an enrolment, is closed at the new claim's `validFrom`: `recall-store.test.ts`
+proves that case). The test asserts `supersededBy` is the second claim's id and `validTo` is 10 July.
+The stranger's mail carries a sentence the rehearsal extractor would turn into a claim ("Submitted
+COMP2041 Assignment 2 on 17 July 2026"), so it staying `not_extracted` is not luck of wording. The
+manual check is the browser check recorded in [`../r1-handover.md`](../r1-handover.md).
+
+## Journey (R2): the acceptance questions in chat
 
 New `tests/e2e/agent-recall.e2e.ts`. A helper loads the 1,000-item fixture into a new agent's home
 through a test-only home RPC (preview only, refused in production), then waits for extraction to
