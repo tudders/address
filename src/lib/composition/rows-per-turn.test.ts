@@ -1291,7 +1291,11 @@ async function extractHeld(subject: Agent, queue: ExtractQueueHeld, second: numb
 			extractionBatch: (pointer) =>
 				subject.meter.phase('home', 'extractionBatch', () => subject.home.extractionBatch(pointer)),
 			recordExtraction: (_agentId, write) =>
-				subject.meter.phase('home', 'recordExtraction', () => subject.home.recordExtraction(write))
+				subject.meter.phase('home', 'recordExtraction', () => subject.home.recordExtraction(write)),
+			// Recall R2, workstream B.
+			extractionRefused: async () => {
+				throw new Error('R2: not built (workstream B)');
+			}
 		},
 		think: async (input) => {
 			await think(subject, second, 'extract');

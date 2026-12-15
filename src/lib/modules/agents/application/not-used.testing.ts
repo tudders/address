@@ -29,6 +29,9 @@ export const inboxNotUsed: Pick<
 	| 'opening'
 	| 'live'
 	| 'dropViewer'
+	| 'recallStatus'
+	| 'changeRecall'
+	| 'loadRecallFixture'
 > = {
 	arrive: notUsed,
 	receiveHook: notUsed,
@@ -49,7 +52,11 @@ export const inboxNotUsed: Pick<
 	latest: notUsed,
 	opening: notUsed,
 	live: notUsed,
-	dropViewer: notUsed
+	dropViewer: notUsed,
+	// Recall R2's settings and test fixture: no use case here reads them.
+	recallStatus: notUsed,
+	changeRecall: notUsed,
+	loadRecallFixture: notUsed
 };
 
 /**

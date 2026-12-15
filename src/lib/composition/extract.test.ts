@@ -49,6 +49,11 @@ class FakeHomes implements ExtractHomes {
 	/** A home that does not exist answers null. */
 	unborn = false;
 
+	// Recall R2, workstream B.
+	async extractionRefused(): Promise<void> {
+		throw new Error('R2: not built (workstream B)');
+	}
+
 	add(body: string, trust: ExtractableItem['trust'] = 'instruction', channel = 'chat' as const) {
 		const n = this.items.length + 1;
 		this.items.push({
@@ -155,7 +160,11 @@ function answered(text: string, costMicroUsd = 40): Thought {
 		attempts: 1,
 		rehearsed: false,
 		screening: [],
-		meter: { ledgerRowsWritten: 2, ledgerBytes: 0 }
+		meter: { ledgerRowsWritten: 2, ledgerBytes: 0, ledgerCalls: 3 },
+		steps: 1,
+		toolCalls: [],
+		citations: [],
+		searches: 0
 	};
 }
 
@@ -165,7 +174,8 @@ function refused(code: 'models_failed' | 'budget_used', retryable: boolean): Tho
 		refusal: { code, message: code, retryable },
 		attempts: 2,
 		screening: [],
-		meter: { ledgerRowsWritten: 4, ledgerBytes: 0 }
+		meter: { ledgerRowsWritten: 4, ledgerBytes: 0, ledgerCalls: 5 },
+		steps: 0
 	};
 }
 
@@ -237,7 +247,8 @@ describe('a batch, extracted and written back', () => {
 				// A rehearsal: nobody paid.
 				microUsd: 0,
 				lagMs: 60_000,
-				dropped: 0
+				dropped: 0,
+				tool: null
 			}
 		]);
 	});

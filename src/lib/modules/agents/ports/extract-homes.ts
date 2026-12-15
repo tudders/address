@@ -14,6 +14,12 @@ export interface ExtractPointer {
 	readonly to: number;
 	/** The home's `extractor_version` when the batch was handed on. */
 	readonly version: number;
+	/**
+	 * Recall R2 (decision 14): `new` (R1's), `gap` (a stalled range past `recall_since`), or
+	 * `history` (the backlog). Absent means `new`. A `gap` or `history` batch thinks with
+	 * `budgetShare: 0.5`.
+	 */
+	readonly range?: 'new' | 'gap' | 'history';
 }
 
 /** What `recordExtraction` wrote, for the `recall` meter. */
@@ -44,4 +50,14 @@ export interface ExtractHomes {
 	 * Idempotent by `(n, version)`. Publishes nothing to live sockets.
 	 */
 	recordExtraction(agentId: string, write: ExtractionWrite): Promise<RecordedExtraction | null>;
+	/**
+	 * Recall R2: the consumer could not extract a batch (no key, the day's budget, retries spent).
+	 * `history`: pause the backlog until the next UTC day (budget) or the next settings change (no
+	 * key). `gap`: leave it for the next day's re-hand. `new`: as R1, nothing. 0 or 1 row.
+	 */
+	extractionRefused(
+		agentId: string,
+		pointer: ExtractPointer,
+		reason: 'budget_used' | 'no_key' | 'failed'
+	): Promise<void>;
 }

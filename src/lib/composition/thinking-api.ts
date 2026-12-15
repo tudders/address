@@ -81,18 +81,82 @@ export async function canChangeThinking(locals: App.Locals): Promise<boolean> {
 	return Boolean(role && roleHasPermission(role, { organization: ['update'] }));
 }
 
-function modelView(model: ModelProfile) {
+/**
+ * One model on the wire: everything the web picker shows, in the app's terms (models stage 1). A
+ * field the provider does not give is absent, never null or guessed. The provider's own entry
+ * (`source`) stays inside: its shape is the vendor's, unversioned, and no client may build on it.
+ * Each group is picked field by field, so a field added to the domain is not published by accident.
+ */
+export function modelView(model: ModelProfile) {
+	const { tools, search, reasoning, structure, pricing, otherPrices } = model;
 	return {
 		id: model.id,
+		version: model.version,
 		name: model.name,
 		maker: model.maker,
+		description: model.description,
+		released: model.released,
+		retires: model.retires,
+		knowledgeCutoff: model.knowledgeCutoff,
+		openWeights: model.openWeights,
+		moderated: model.moderated,
 		contextWindow: model.contextWindow,
 		maxOutputTokens: model.maxOutputTokens,
+		perRequestLimits: model.perRequestLimits,
 		capabilities: capabilitiesOf(model),
 		tier: tierOf(model),
 		free: isFree(model),
+		modalities: { input: model.modalities.input, output: model.modalities.output },
+		tools: {
+			supported: tools.supported,
+			forced: tools.forced,
+			parallel: tools.parallel,
+			strict: tools.strict
+		},
+		search: { supported: search.supported, options: search.options },
+		reasoning: {
+			supported: reasoning.supported,
+			// "Always reasons": asked for none, it does the least it accepts.
+			mandatory: reasoning.mandatory,
+			efforts: reasoning.efforts,
+			defaultEffort: reasoning.defaultEffort,
+			returnsText: reasoning.returnsText
+		},
+		structure: { schema: structure.schema, json: structure.json },
+		sampling: model.sampling,
 		// Micro-USD per million tokens.
-		pricing: model.pricing
+		pricing: {
+			input: pricing.input,
+			output: pricing.output,
+			cachedInput: pricing.cachedInput,
+			cacheWrite: pricing.cacheWrite,
+			longContext: pricing.longContext && {
+				aboveInputTokens: pricing.longContext.aboveInputTokens,
+				input: pricing.longContext.input,
+				output: pricing.longContext.output,
+				cachedInput: pricing.longContext.cachedInput,
+				cacheWrite: pricing.longContext.cacheWrite
+			}
+		},
+		// Token prices micro-USD per million tokens; `perRequest` and `perSearch` micro-USD each.
+		otherPrices: {
+			cacheWrite1h: otherPrices.cacheWrite1h,
+			reasoning: otherPrices.reasoning,
+			audioIn: otherPrices.audioIn,
+			audioOut: otherPrices.audioOut,
+			imageIn: otherPrices.imageIn,
+			imageOut: otherPrices.imageOut,
+			perRequest: otherPrices.perRequest,
+			perSearch: otherPrices.perSearch
+		},
+		evidence: model.evidence.map((figure) => ({
+			source: figure.source,
+			name: figure.name,
+			value: figure.value,
+			rank: figure.rank,
+			category: figure.category,
+			general: figure.general
+		}))
 	};
 }
 
@@ -109,7 +173,10 @@ export function settingsView(view: SettingsView & { rehearsal: boolean }, canCha
 			updatedAt: view.settings.updatedAt,
 			dailyBudgetMicroUsd: view.settings.dailyBudgetMicroUsd,
 			routes: view.settings.routes,
+			// The label and id only: the seal never leaves the agent's ledger.
 			key: view.settings.key
+				? { connectionId: view.settings.key.connectionId, label: view.settings.key.label }
+				: null
 		},
 		keys: view.keys,
 		routes: view.routes.map((route) => ({

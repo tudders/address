@@ -6,13 +6,16 @@ import { liveRules, type LiveViewer } from '../domain/live';
 import type { Message } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
 import type { IssuedAddress } from '../domain/mail-address';
+import type { RecallChange, RecallStatus } from '../domain/recall';
 import type {
 	AgentOpening,
 	HomeKey,
 	ItemView,
 	LatestMessages,
 	LegacyHook,
-	ListedHook
+	ListedHook,
+	LoadedRecallFixture,
+	RecallFixtureOptions
 } from '../ports/agent-homes';
 import type { AgentsDependencies } from './dependencies';
 
@@ -73,6 +76,15 @@ export interface OpenedHome {
 		cursor?: string | null,
 		limit?: number
 	): Promise<Page<ApprovalView>>;
+	/** Recall R2: the owner's recall settings and progress. Any member may read them. */
+	recall(): Promise<RecallStatus>;
+	/**
+	 * Recall R2: changes the recall settings. Whether the caller may (`agent: manage`) is checked
+	 * before this, where the session is. `by` is `user:<id>`.
+	 */
+	changeRecall(change: RecallChange, by: string): Promise<RecallStatus>;
+	/** Recall R2, test only: refused unless the home's `APP_ENV` is `test`. */
+	loadRecallFixture(options: RecallFixtureOptions): Promise<LoadedRecallFixture>;
 }
 
 /** A history page's size: 50 unless asked, 100 at most (`liveRules`). */
@@ -116,6 +128,9 @@ export function openHome(
 		legacyHook: () => deps.homes.legacyHook(key),
 		addresses: (cursor = null, limit) => deps.homes.addresses(key, cursor, pageLimit(limit)),
 		approvals: (status = null, cursor = null, limit) =>
-			deps.homes.approvals(key, status, cursor, pageLimit(limit))
+			deps.homes.approvals(key, status, cursor, pageLimit(limit)),
+		recall: () => deps.homes.recallStatus(key),
+		changeRecall: (change, by) => deps.homes.changeRecall(key, change, by),
+		loadRecallFixture: (options) => deps.homes.loadRecallFixture(key, options)
 	};
 }

@@ -608,7 +608,9 @@ function toAction(row: ActionRow): Action {
 		result: json<ActionResult>(row.result),
 		receiptId: row.receipt_id,
 		createdAt: new Date(row.created_at),
-		updatedAt: new Date(row.updated_at)
+		updatedAt: new Date(row.updated_at),
+		// Recall R2, workstream B: from `action.cites` (home migration 12).
+		cites: []
 	};
 }
 
@@ -2362,7 +2364,10 @@ export class AgentStore {
 			tainted: turnTaint(row, parts),
 			action: action ? toAction(action) : null,
 			meter: this.meterSince(this.written - handedOn),
-			answering: this.answeringOf(row, hook)
+			answering: this.answeringOf(row, hook),
+			// Recall R2, workstream B: from the owner's settings and the root. Until then recall is
+			// R1's (on) and no tool is offered.
+			recall: { on: true, offered: false }
 		};
 	}
 
@@ -3601,6 +3606,8 @@ export class AgentStore {
 			edges,
 			entities,
 			extraction: this.recall.itemExtraction(row),
+			// Recall R2, workstream B: the reply's `meta.recall`, its pointers read by id.
+			recall: null,
 			thread: this.entries(`WHERE i.locale = ? ORDER BY i.n DESC LIMIT ?`, row.locale, limit),
 			causedBy: row.cause_id ? (this.entries(`WHERE i.id = ?`, row.cause_id)[0] ?? null) : null,
 			replies,

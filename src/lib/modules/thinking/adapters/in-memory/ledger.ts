@@ -197,7 +197,8 @@ export function createInMemoryLedger(
 						causeId: request.causeId,
 						outcome: 'refused',
 						refusal: decision.refusal.code,
-						at: request.at
+						at: request.at,
+						calls: 1
 					},
 					day
 				);
@@ -226,6 +227,9 @@ export function createInMemoryLedger(
 				key
 			};
 		},
+		async extend() {
+			throw new Error('R2: not built (workstream A)');
+		},
 		async settle(scope, settlement) {
 			claim(scope);
 			const existing = records.find((r) => r.id === settlement.reservationId);
@@ -249,7 +253,8 @@ export function createInMemoryLedger(
 				causeId: reservation.causeId,
 				outcome: settlement.outcome,
 				refusal: null,
-				at: settlement.at
+				at: settlement.at,
+				calls: settlement.calls ?? 1
 			};
 			push(scope.agent.id, record, reservation.day);
 			touched.set(scope.agent.id, settlement.at);

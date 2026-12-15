@@ -550,7 +550,8 @@ describe("what a thought cost the agent's ledger", () => {
 
 	it('reports nothing written when the ledger does not say', async () => {
 		const thought = await think(deps(), ask('hello'));
-		expect(thought.meter).toEqual({ ledgerRowsWritten: 0, ledgerBytes: 0 });
+		// A settings read, a reserve, and a settle: the ledger calls are counted either way (recall R2).
+		expect(thought.meter).toEqual({ ledgerRowsWritten: 0, ledgerBytes: 0, ledgerCalls: 3 });
 	});
 });
 

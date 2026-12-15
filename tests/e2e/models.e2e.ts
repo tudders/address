@@ -548,3 +548,86 @@ test("a member who is not an admin sees an agent's routes and list but cannot ch
 	const view = await (await admin.request.get(`/api/thinking/agents/${scout}/settings`)).json();
 	expect(view.settings.routes).toEqual([]);
 });
+
+// 9. The Expo app's path (Q12): a phone-only admin connects a key, chooses it, reads the whole
+// picker, refreshes the list, and revokes the key, all through JSON.
+test('an admin connects a model key, chooses it, refreshes its list, and revokes it through the JSON API', async ({
+	page
+}) => {
+	await signInFresh(page);
+	const scout = await birth(page);
+
+	// The providers a key can be typed in for, with the fields to ask for.
+	const providers = await page.request.get('/api/integrations/model-providers');
+	expect(providers.status()).toBe(200);
+	expect((await providers.json()).items).toEqual(
+		expect.arrayContaining([{ id: 'test-models-a', name: 'Test models A', fields: ['apiKey'] }])
+	);
+
+	const connected = await page.request.post('/api/integrations/model-keys', {
+		data: { provider: 'test-models-a', label: 'Phone key', credentials: { apiKey: 'test-key' } }
+	});
+	expect(connected.status(), await connected.text()).toBe(201);
+	const key = (await connected.json()).key;
+	expect(key).toMatchObject({ provider: 'test-models-a', label: 'Phone key', status: 'active' });
+	const keys = await page.request.get('/api/integrations/model-keys');
+	expect((await keys.json()).items).toEqual([key]);
+	expect(await keys.text()).not.toContain('test-key');
+
+	// Chosen for Scout with `connectionId`: the picker's whole model, never the provider's entry.
+	const chosen = await page.request.put(`/api/thinking/agents/${scout}/settings`, {
+		data: { dailyBudgetMicroUsd: 1_000_000, routes: [], connectionId: key.connectionId }
+	});
+	expect(chosen.status(), await chosen.text()).toBe(200);
+	const view = await chosen.json();
+	expect(view.settings.key).toEqual({ connectionId: key.connectionId, label: 'Phone key' });
+	expect(view.models).toHaveLength(listA.length);
+	const model = view.models.find((entry: { id: string }) => entry.id === sonnet.id);
+	expect(model).toMatchObject({
+		version: 'anthropic/claude-sonnet-5.5-20260928',
+		released: '2026-09-28',
+		openWeights: false,
+		moderated: true,
+		modalities: { input: ['text', 'image', 'file'], output: ['text'] },
+		tools: { supported: true, forced: true },
+		search: { supported: true },
+		reasoning: { supported: true, mandatory: true, defaultEffort: 'high' },
+		otherPrices: { perSearch: 10_000, cacheWrite1h: 4_000_000 },
+		evidence: [{ source: 'Artificial Analysis', general: true }]
+	});
+	expect(model).not.toHaveProperty('source');
+
+	// Refreshed now: the same list, read again.
+	const refreshed = await page.request.post(`/api/thinking/agents/${scout}/models/refresh`, {
+		data: {}
+	});
+	expect(refreshed.status(), await refreshed.text()).toBe(200);
+	expect((await refreshed.json()).models).toHaveLength(listA.length);
+
+	// A key whose provider cannot list: chosen, then refreshed, it says so.
+	const failing = await page.request.post('/api/integrations/model-keys', {
+		data: { provider: 'test-models-a', label: 'Failing key', credentials: { apiKey: 'fail-list' } }
+	});
+	const failingKey = (await failing.json()).key;
+	await page.request.put(`/api/thinking/agents/${scout}/settings`, {
+		data: { dailyBudgetMicroUsd: 1_000_000, routes: [], connectionId: failingKey.connectionId }
+	});
+	const unlisted = await page.request.post(`/api/thinking/agents/${scout}/models/refresh`, {
+		data: {}
+	});
+	expect(unlisted.status()).toBe(503);
+	expect((await unlisted.json()).error).toEqual({ code: 'models_unlisted', message: unreadable });
+
+	// Revoked: the first key had no agent on it; the second takes Scout's key with it.
+	const first = await page.request.delete(`/api/integrations/model-keys/${key.connectionId}`);
+	expect(first.status()).toBe(200);
+	expect(await first.json()).toMatchObject({ key: { status: 'revoked' }, agents: 0 });
+	const second = await page.request.delete(
+		`/api/integrations/model-keys/${failingKey.connectionId}`
+	);
+	expect(await second.json()).toMatchObject({ key: { status: 'revoked' }, agents: 1 });
+	expect((await (await page.request.get('/api/integrations/model-keys')).json()).items).toEqual([]);
+	const after = await (await page.request.get(`/api/thinking/agents/${scout}/settings`)).json();
+	expect(after.keyConnected).toBe(false);
+	expect(after.keys).toEqual([]);
+});

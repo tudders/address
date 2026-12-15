@@ -29,8 +29,42 @@ export interface ReservationRequest extends LedgerScope {
 	readonly cap: MicroUsd;
 	readonly inputTokens: number;
 	readonly maxOutputTokens: number;
+	/**
+	 * The share of the daily cap this thought may reach, (0, 1]; default 1 (recall R2). The backlog
+	 * asks 0.5, so history never spends the half of a day's budget turns need.
+	 */
+	readonly budgetShare?: number;
+	/**
+	 * The call may search the web (recall R2, decision 4): each model's worst case also holds
+	 * `searchRules` at its `otherPrices.perSearch` and input price.
+	 */
+	readonly webSearch?: boolean;
 	readonly at: Date;
 }
+
+/** Holds one more model call on an open reservation (recall R2, decision 2). */
+export interface ExtendRequest extends LedgerScope {
+	readonly reservationId: string;
+	/** The model the reservation holds for; its prices price the next call's worst case. */
+	readonly model: ModelProfile;
+	/** What every call on this reservation has cost so far, in total. */
+	readonly spentMicroUsd: MicroUsd;
+	readonly inputTokens: number;
+	readonly maxOutputTokens: number;
+	readonly settingsVersion: number;
+	readonly budgetShare?: number;
+	/** As `ReservationRequest.webSearch`. */
+	readonly webSearch?: boolean;
+	readonly at: Date;
+}
+
+export type Extension = (
+	| { readonly ok: true; readonly estimate: MicroUsd }
+	/** Refused: the next call does not fit. Nothing changed; settle what was spent. */
+	| { readonly ok: false; readonly stale?: false; readonly refusal: Refusal }
+	/** Settings changed since the reservation. Nothing changed; settle, re-read, reserve again. */
+	| { readonly ok: false; readonly stale: true }
+) & { readonly meter?: LedgerMeter };
 
 /**
  * What one ledger call wrote and the ledger's size after it, for the meters (agents stage 6). A
@@ -68,11 +102,22 @@ export interface Settlement {
 	readonly costSource: CostSource;
 	readonly latencyMs: number;
 	readonly at: Date;
+	/**
+	 * Model calls this reservation covered, answered or failed (recall R2). Absent means 1. Tokens
+	 * and cost are then totals over the calls.
+	 */
+	readonly calls?: number;
 }
 
 export interface UsageLedger {
 	/** Routes against the agent's spend today and holds the worst-case cost, in one atomic step. */
 	reserve(request: ReservationRequest): Promise<Reservation>;
+	/**
+	 * Holds one more call on an open reservation (recall R2): its estimate becomes `spentMicroUsd`
+	 * plus the next call's worst case, if today's spend, every other open hold, and that fit under
+	 * cap × share. One row (`UPDATE reservation SET estimate`). Settles nothing.
+	 */
+	extend(request: ExtendRequest): Promise<Extension>;
 	/** Replaces a reservation with what the call actually cost, and records it. */
 	settle(scope: LedgerScope, settlement: Settlement): Promise<SettledUsage>;
 	/** The agent's running totals from `fromDay` to `toDay` inclusive (`YYYY-MM-DD`, UTC). */

@@ -56,7 +56,11 @@ describe('the gateway over a model key', () => {
 			text: 'Hi.',
 			tokens: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 },
 			reportedCostMicroUsd: 3,
-			servedBy: 'anthropic/claude-haiku-5.5'
+			servedBy: 'anthropic/claude-haiku-5.5',
+			// Recall R2 (workstream A reads them back from the output).
+			toolCalls: [],
+			citations: [],
+			searches: null
 		});
 		expect(wire.converse).toHaveBeenCalledWith(
 			expect.objectContaining({

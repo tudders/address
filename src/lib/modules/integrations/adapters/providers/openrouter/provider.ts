@@ -4,6 +4,7 @@ import {
 	OpenRouterClient,
 	type GatewayExtras,
 	type OpenRouterChatRequest,
+	type OpenRouterMessage,
 	type OpenRouterToolChoice
 } from './client';
 import { manifest } from './manifest';
@@ -13,7 +14,12 @@ import {
 	toIntegrationFailure,
 	toListedModels
 } from './mapper';
-import type { ConverseInput, ModelsListOutput, ToolChoice } from '../../../domain/ai-generate';
+import type {
+	ConverseInput,
+	ConverseMessage,
+	ModelsListOutput,
+	ToolChoice
+} from '../../../domain/ai-generate';
 import type { AppSettingReader, IntegrationProvider } from '../../../ports/integration-provider';
 
 /**
@@ -89,7 +95,7 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 				// stage 1), so a refusal is the caller's to see, not something to retry here.
 				const request: OpenRouterChatRequest = {
 					model,
-					messages,
+					messages: messages.map(toOpenRouterMessage),
 					max_tokens: maxTokens,
 					...(reasoning ? { reasoning: { effort: reasoning } } : {}),
 					...(tools && tools.length > 0
@@ -145,6 +151,18 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 			}
 		}
 	};
+}
+
+/**
+ * A message as OpenRouter takes it. Recall R2 (seam 1, workstream A) maps an assistant message's
+ * `toolCalls` to `tool_calls` and a `tool` message to `{ role: 'tool', tool_call_id, content }`;
+ * until then the contract's schema refuses both before a provider sees them.
+ */
+function toOpenRouterMessage(message: ConverseMessage): OpenRouterMessage {
+	if (message.role === 'tool' || (message.role === 'assistant' && message.toolCalls)) {
+		throw new Error('R2: not built (workstream A)');
+	}
+	return { role: message.role, content: message.content };
 }
 
 function toolChoiceOf(choice: ToolChoice): OpenRouterToolChoice {

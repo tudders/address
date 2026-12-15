@@ -8,7 +8,21 @@
 // the app's gateway token as `cf-aig-authorization`, and `cf-aig-no-wholesale` so a call can never
 // fall back to Cloudflare's own billing.
 
-export type OpenRouterRole = 'system' | 'user' | 'assistant';
+export type OpenRouterRole = 'system' | 'user' | 'assistant' | 'tool';
+
+/** A message as OpenRouter takes it (recall R2: assistant tool calls, and the `tool` role). */
+export type OpenRouterMessage =
+	| { role: 'system' | 'user'; content: string }
+	| {
+			role: 'assistant';
+			content: string | null;
+			tool_calls?: readonly {
+				id: string;
+				type: 'function';
+				function: { name: string; arguments: string };
+			}[];
+	  }
+	| { role: 'tool'; tool_call_id: string; content: string };
 
 export type OpenRouterTool = {
 	type: 'function';
@@ -26,7 +40,7 @@ export type OpenRouterWebPlugin = { id: 'web'; engine: 'native'; max_results?: n
 
 export type OpenRouterChatRequest = {
 	model: string;
-	messages: readonly { role: OpenRouterRole; content: string }[];
+	messages: readonly OpenRouterMessage[];
 	max_tokens?: number;
 	/**
 	 * How much a reasoning model thinks before it answers. `none` turns reasoning off where the model

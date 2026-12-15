@@ -1,5 +1,6 @@
 import type { AgentId } from './agent';
 import type { Verb } from './receipt';
+import type { CitedRead } from './recall';
 
 // An action is one side effect a turn proposed (agents stage 6): create a forum, or post in one. The
 // home records it before anything happens, with an id it allocates and the hash of the agreed input,
@@ -98,6 +99,11 @@ export interface Action {
 	readonly receiptId: string | null;
 	readonly createdAt: Date;
 	readonly updatedAt: Date;
+	/**
+	 * The reads its turn used (recall R2, decision 7): newest first, ≤ `turnToolRules.citesPerAction`,
+	 * [] for none. Not covered by `inputHash`.
+	 */
+	readonly cites: readonly CitedRead[];
 }
 
 /** Ends an action, once: what the consumer reports to `complete`. */

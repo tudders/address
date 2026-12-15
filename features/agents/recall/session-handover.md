@@ -1,25 +1,56 @@
-# Agents — session handover, recall R1
+# Agents — session handover, recall R1 and models stage 1
 
-Written 2026-12-14 by the coordinating session, for a fresh session with no memory of this one. It
+Rewritten 2026-12-15 by the coordinating session, for a fresh session with no memory of this one. It
 says where the work stopped and what to do first. What R1 built and measured, gate by gate, is in
 [`r1-handover.md`](r1-handover.md); the design is in [`docs/`](docs/plan.md) ("R1, locked
-2026-12-13" is R1's contract).
+2026-12-13" is R1's contract). Models stage 1 is in
+[`features/models/stage1/docs/`](../../models/stage1/docs/plan.md), its seams in `contracts.md`.
 
 ## Where it stopped
 
-Everything is committed and **pushed to both `main` and `feature/agents-and-places`** (Sam,
-2026-12-14: the app is still in testing, so it went straight to `main`, without a pull request).
-**Nothing is deployed.** This session's three code commits:
+Everything is committed, **pushed to both `main` and `feature/agents-and-places`** (Sam's call while
+the app is in testing), and **deployed** to `https://address.sam4023.workers.dev` (version
+`8ef5db2a`, 2026-12-15; the code in `dba7784`, and `48193f7` changed only an E2E expectation).
 
-| Commit    | What                                                                                                                                    |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `bf8d7dc` | Five `/app` pages render a removed member's first page instead of a 500 (stage 8's open item 1); E2E proves all five                    |
-| `fed2889` | **Recall R1**: extraction into dated claims (home migration 11, the `address-extract` Queue, the `extract` task, the item view's state) |
-| `aed0eee` | The gateway asks extraction for no reasoning, and fails an answer cut off at the token limit; the eval runs the app's own provider      |
+| Commit    | What                                                                                               |
+| --------- | -------------------------------------------------------------------------------------------------- |
+| `dba7784` | **Models stage 1**: each key's models come from its provider; tools and web search in the contract |
+| `48193f7` | E2E: the cheapest model leads the default when the provider's list fails                           |
 
-The working tree has one change that must **not** be committed: `.dev.vars.example` (see "Open, for
-Sam", item 1). The four stale agent worktrees are deleted and `.claude/worktrees/` is ignored (see
-"Working in this repo").
+Two files are dirty and must **not** be committed as they are: `.dev.vars.example` (Sam's real
+OpenRouter key on its last line; see "Open, for Sam", item 1) and `docs/behavioural_examples.md`
+(Sam's own notes, his to commit).
+
+## What models stage 1 is, in one paragraph
+
+`ai.generate` is a shared contract in `integrations/domain/ai-generate.ts`: every provider
+implements `models.list` (every model it can converse with, in the app's terms, plus the provider's
+original entry) and `chat.converse` (now with `tools`, `toolChoice`, `webSearch` in, and
+`toolCalls`, `citations`, `usage.searches` out). `thinking` names no vendor (`architecture:check`
+fails if it or composition does). It reads the agent's key's list through the `ModelCatalogue` port
+(KV `MODELS_KV`, `models:v1:<connectionId>`, fresh 6 hours, stale copy kept 7 days as the fallback;
+a revoked key's list is forgotten) and keeps only **selectable** models: text in and out, tools, and
+native web search (Sam, 2026-12-14: every model must be able to do both). That is 100 of
+OpenRouter's 367 conversable models today, and no free one. Default routes are a rule over the list,
+**cheapest first** (input, then output price), a tie going to the provider's general quality figure;
+economy tier for everyday tasks, standard or flagship for `reason`; a second maker among the
+fallbacks (Sam, 2026-12-15, after quality-first put everyday work on a model ten times Haiku's
+price). Reasoning is fitted to what each model accepts (`fitReasoning`), replacing the old "retry
+with `minimal`" hack. The Thinking page has a picker (search, tiers, badges, full detail); the agent
+page has a no-key banner and a "No key" badge on its Models and budget link. E2E uses two
+test-only providers (`test-models-a`, `-b`, loadable only when `APP_ENV=test`).
+
+## Proof at the last commit
+
+| Gate                                       | Result                                                                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit                                       | 1,712 tests in 130 files (one `rows-per-turn` test timed out once at 5 s in a full run; passes alone)                                 |
+| `bun run check`, `bun run lint`            | 0 errors; lint clean, `architecture:check` included                                                                                   |
+| E2E                                        | 87 of 87 (86 in the full run plus the fixed scenario re-run with its file: 9 of 9)                                                    |
+| Live, Sam's key (before cheapest-first)    | `models.list` 367, 100 selectable; a forced tool call returned; web search returned citations and `usage.searches` (streamed and not) |
+| Browser on preview (before cheapest-first) | 390 px and desktop: banner, picker (100 models), detail, save, a chat reply; 0 console errors                                         |
+| Recall eval, `meta/muse-ember`             | precision 97.8%, recall 92.6%, about 1 cent                                                                                           |
+| Production                                 | Deployed; `/` and `/login` 200, `/app` 303. Not yet exercised with a key                                                              |
 
 ## What R1 is, in one paragraph
 
@@ -33,7 +64,7 @@ and writes back once. `GET /api/agents/<id>/inbox/<itemId>` shows each item's `e
 Recall writes 1.99 rows per extracted item at the spike's mix, on its own `recall` meter. R2 (recall
 in the turn) uses none of this yet.
 
-## Proof at the last commit
+## R1's proof (2026-12-14)
 
 | Gate                                  | Result                                                                                   |
 | ------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -78,63 +109,45 @@ it). `--dump <dir>` writes each raw answer.
 
 ## Open, for Sam
 
-1. **A real OpenRouter key is in `.dev.vars.example`**, a tracked file (its last line). It is not
-   committed, but `git add -A` or a commit-all would publish it. Remove the line; `.env` is
-   enough. Disposable and capped, but rotate it if it was ever pushed.
-2. **The quality gate is met** (≥ 95% / ≥ 85%): Muse Ember 97.8% / 94.7% and 97.8% / 92.6%,
-   every matched claim cited correctly, supersessions 6 of 6, 47 of 52 questions.
-   `extract` now routes Muse Ember 1.1 (free) → Muse Ember → Haiku 5.5 (Sam, 2026-12-14; the free
-   model scored 94.6% / 93.6% and 97.7% / 91.5%, and is rate-limited).
-   The fix that mattered most was asking for a **quote** instead of a counted span: models put up
-   to 45% of counted spans outside their item, which dropped the whole claim, and that is what made
-   supersession look broken (Muse wrote `supersedes` correctly 11 times in 12). The last two
-   supersessions were a dropped course: the home now keeps an ended enrolment's start (Sam's OK,
-   2026-12-14; `models.md`, "Claim supersession"). What is left:
-   - `tutoring` for `tutors` (1), the ambiguous quiz never at confidence ≤ 50, and the
-     `based-on` claim the acceptance questions need (never extracted).
-   - **Cost**: 0 on the free model. When it is rate-limited, the paid Muse Ember costs 48–53 µUSD
-     per item against 25. Next lever: a shorter instruction (it grew with the definitions).
-   - **The free model's limits**: how often it refuses on rate under real load is unmeasured;
-     the `recall` meter's `model` field shows which model each batch used. Check whether
-     OpenRouter's free endpoints may keep or train on prompts: owner mail passes through them.
-     Runs vary by a few points, so score every change at least twice.
-3. **Other tasks still reason at the model's default.** `reply` (1,024 tokens) and `plan` (4,096)
-   can hit the same limit on a long turn. They now fail as `truncated` instead of replying with
-   nothing, but a turn that fails is still a failed turn. Decide per task whether to set
-   `reasoning`; `plan` may want some.
-4. **Check CI on `main`.** The push to `main` started CI; nobody has looked at the result (this
-   session had no `gh` and no GitHub connection). The automated security review that failed on
-   `56bccaf` (HTTP 429) re-ran only if it runs on pushes to `main`, not just on pull requests.
-5. **Deploy** (each with Sam's OK): D1 `0013` and `0014` remotely; the Queues `address-turns` and
-   `address-extract`; the Analytics Engine dataset `address_meters`. Home migrations 9, 10, and 11
-   run on each home's next wake. Migration 11 sets the watermarks to the newest item, so the first
-   wake sends no history to the Queue.
+1. **A real OpenRouter key is in `.dev.vars.example`**, a tracked file (its last line). Not
+   committed; never `git add -A` without excluding it. Remove the line; `.env` is enough.
+2. **Web search is expensive.** On the live proof one search call pulled 21–29k prompt tokens and
+   cost $0.04–0.06 (including $0.01 per search). Nothing in a turn searches yet; when R2 or later
+   gives a turn search, budget for it (a per-turn cap, or `maxResults`).
+3. **Recall quality.** Muse Ember (paid) scores 97.8% / 92.6%. Muse Ember 1.1 (free) can no longer
+   be chosen: it has no native search. Under cheapest-first, `extract`'s default on OpenRouter is
+   whichever selectable economy model is cheapest (Haiku 5.5 and Muse Ember tie at $0.10/$0.50; the
+   quality figure picks Haiku, which scored about 82% / 76%). An owner can choose Muse Ember for
+   `extract` on the Thinking page; the evaluation (`bun scripts/recall-eval.ts --model <id>`) is how
+   to choose on evidence. Left: `tutoring` for `tutors`, the ambiguous quiz, the `based-on` claim.
+4. **`reply` and `plan` still reason at the model's default.** They fail as `truncated` instead of
+   answering nothing, but a failed turn is a failed turn. Decide per task whether to set `reasoning`.
+5. **Check CI on `main`** for `dba7784` and `48193f7` (no `gh` or GitHub connection this session).
+   `preview:e2e` now passes a fixed test `INTEGRATION_CREDENTIAL_KEY`, so CI's E2E can connect the
+   test providers.
 6. **Still unanswered from stage 8:** the socket under `bun run dev` (recommendation: accept
    polling in dev; `preview` is where live chat runs).
 7. **Uncounted rows:** each extraction batch writes 7 rows to the thinking ledger, in no budget.
-8. **Models from OpenRouter, not a hand-kept list** (Sam, 2026-12-14; asked for earlier and never
-   planned). `thinking/adapters/openrouter/catalogue.ts` hard-codes 8 models, their prices, and
-   claims every one supports tools, vision, reasoning, and structured output. Replace it with
-   OpenRouter's live `/api/v1/models`, read on the owner's key, filtered and cached in KV, as
-   dokusan does (`tailk/src/lib/server/services/openrouter.ts`, `model-cache.ts`). Capabilities
-   (`supported_parameters`: tools; `pricing.web_search`: search) then come from the provider, which
-   is what tool use and search in a turn need. The owner picks models per task from that list.
-9. **An agent with no key must be impossible to miss** (Sam, 2026-12-14). Today the only signs
-   are a refused message and a line on the Thinking page. Add a banner on the agent's page and a
-   warning badge on its model card until a key is chosen.
+8. **Small UI items from the browser check:** the list names the provider by id ("openrouter"), not
+   its display name; at 390 px the agent page's "Models and budget" link and its badge wrap onto
+   three lines; the `~…-latest` aliases are selectable in the picker (they are only kept out of
+   defaults).
+9. **A failed refresh within 6 hours reads as fresh.** The kept list is "fresh" until it is 6 hours
+   old, so a refresh that fails says so in the alert, but the status line shows the normal
+   "refreshed" time.
+10. **Test providers answer `extract` in plain text**, so the E2E server logs `extract: unreadable`
+    for keyed agents. Harmless; noisy.
 
 ## What to do first in a fresh session
 
-1. `git log --oneline -4` and `git status`: confirm the tip matches `origin/main`, and that only
-   `.dev.vars.example` is dirty. Ask Sam whether the key line is gone.
-2. Read [`r1-handover.md`](r1-handover.md), then this file's "Open" list. Ask Sam which comes
-   next: closing the quality and cost gates (item 2) or R2.
-3. R2 is next in the plan (then stage 10). Start from [`docs/plan.md`](docs/plan.md): R2 adds the
-   recall tools and the bounded tool loop in the turn, and takes over what R1 moved to it:
-   `read_thread`, writing read pointers (`read_ptr` and `mention` exist since migration 11), `cites`
-   on actions, owner settings (recall on, `content` per channel), and the backlog (items at or
-   before `recall_since`, and batches skipped for no key or budget, which stall `extracted_through`).
-   Stage 8 differences 2, 3, 5, and 7 in [`handover.md`](handover.md) are R2's.
+1. `git log --oneline -3` and `git status`: the tip matches `origin/main`; only `.dev.vars.example`
+   and `docs/behavioural_examples.md` are dirty. Ask Sam whether the key line is gone.
+2. R2 is in progress: see [`docs/plan.md`](docs/plan.md), "R2" (being locked 2026-12-15). R2 adds
+   the recall tools and the bounded tool loop in the turn, on native tool calls (every selectable
+   model now supports them), and takes over what R1 moved to it: `read_thread`, read pointers,
+   `cites`, owner settings (recall on, `content` per channel), and the backlog. Stage 8 differences
+   2, 3, 5, and 7 in [`handover.md`](handover.md) are R2's.
+3. The Expo app's contract is `docs/neon/expo-client.md`; keep it current with every API change.
 
 ## Working in this repo
 

@@ -47,7 +47,9 @@ export {
 export type {
 	Citation,
 	ConverseInput,
+	ConverseMessage,
 	ConverseOutput,
+	ConverseRole,
 	ConverseTool,
 	Effort,
 	ListedModel,
@@ -55,7 +57,7 @@ export type {
 	ToolCall,
 	ToolChoice
 } from './domain/ai-generate';
-export { EFFORTS } from './domain/ai-generate';
+export { EFFORTS, checkConversation } from './domain/ai-generate';
 export {
 	listAvailableOperations,
 	type AvailableOperation,

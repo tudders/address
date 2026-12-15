@@ -52,7 +52,7 @@ import {
 	isOrganisationRole,
 	roleHasPermission
 } from '$lib/modules/auth/server';
-import { labelFrom } from '$lib/modules/places/client';
+import { labelFrom, type Post, type Thread } from '$lib/modules/places/client';
 import { createPlaces, type Result } from '$lib/modules/places/server';
 import type { PromptPart } from '$lib/modules/thinking/client';
 import type { AgentRef, ThinkInput, Thought } from '$lib/modules/thinking/server';
@@ -98,6 +98,26 @@ export interface TurnPlaces {
 		readonly body: string;
 		readonly action: PlaceActionRef;
 	}): Promise<PlaceAnswer<{ threadId: string; postId: string; receiptId: string }>>;
+	/**
+	 * Recall R2 (`read_thread`, workstream C): up to `limit` posts of a thread after post sequence
+	 * `after` (null: from the start), read as the agent, in the agent's own organisation only.
+	 */
+	readThread(input: {
+		readonly organizationId: string;
+		readonly agentId: string;
+		readonly placeId: string;
+		readonly threadId: string;
+		readonly after: number | null;
+		readonly limit: number;
+	}): Promise<PlaceAnswer<{ thread: Thread; posts: readonly Post[]; more: boolean }>>;
+	/** Recall R2 (`read_thread` without a thread, workstream C): a forum's most recently active threads. */
+	listThreads(input: {
+		readonly organizationId: string;
+		readonly agentId: string;
+		readonly placeId: string;
+		readonly cursor: string | null;
+		readonly limit: number;
+	}): Promise<PlaceAnswer<{ threads: readonly Thread[]; cursor: string | null }>>;
 }
 
 // --- everything the consumer needs ---------------------------------------------------------------
@@ -219,7 +239,12 @@ class Tally {
 			}),
 			latencyMs: Math.max(0, at.getTime() - this.started),
 			liveCalls: this.liveCalls,
-			firstTokenMs: this.firstTokenMs
+			firstTokenMs: this.firstTokenMs,
+			// Recall R2, workstream C: the loop's steps, recall calls, rows read, and pointers.
+			steps: 0,
+			recallCalls: 0,
+			recallRowsRead: 0,
+			reads: 0
 		};
 	}
 }
@@ -651,6 +676,13 @@ export function turnPlacesFor(env: Env): TurnPlaces {
 				postId: value.post.postId,
 				receiptId: value.receipt.id
 			}));
+		},
+		// Recall R2, workstream C.
+		async readThread() {
+			throw new Error('R2: not built (workstream C)');
+		},
+		async listThreads() {
+			throw new Error('R2: not built (workstream C)');
 		}
 	};
 }

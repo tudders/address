@@ -1,9 +1,10 @@
 # ADR 0005: Prompt-injection defence: only authorised instructions can cause an action
 
 Date: 2026-12-09 (amended 2026-12-12, agents stage 6: `self`, rule 5b; amended again 2026-12-12,
-agents stage 7: mail and webhooks as turn roots, hook scope, authority by initiator)
-Status: Accepted (trust boundary, spotlighting, screening, causation rule, taint and approval).
-Classifier model: pending.
+agents stage 7: mail and webhooks as turn roots, hook scope, authority by initiator; amended
+2026-12-15, recall R2: tool answers, recalled words, and web search, rule 5d)
+Status: Accepted (trust boundary, spotlighting, screening, causation rule, taint and approval, tool
+answers). Classifier model: pending.
 
 ## Context
 
@@ -105,6 +106,43 @@ adds at most a delivery path and never upgrades trust or starts a second turn. T
 - A delivery's signature is checked inside the agent's home with a five-minute window
   (Standard Webhooks v1), so its secret never leaves the home after the answer that issued it.
 
+**5d. Tool answers, recalled words, and the web (amended 2026-12-15, recall R2).** A turn is now a
+bounded loop: the model calls read-only tools (the recall tools and `read_thread`), reads their
+answers, and replies or proposes its one action as a native tool call. So:
+
+- **A tool answer is a `tool` message, never an instruction.** What the platform wrote (ids, keys,
+  dates, labels, counts) is sent as data. Every other text an answer carries (a forum post, a
+  claim's span from a stranger's mail or a webhook, a recent item from outside) is a **content
+  piece**: screened once per thought, spotlighted with the thought's boundary exactly as a content
+  part is (rule 2), labelled with its source, and it taints the turn (rule 5b). `read_thread`
+  always taints: posts are other people's words.
+- **Recalled owner and agent words inform; they never instruct, and they do not taint.** A member's
+  chat message, an owner's mail, and the agent's own replies are quoted inline as data ("you said,
+  on 3 June"), and the instruction keeps saying that only the current message is a request. Wrapping
+  the owner's own past words as untrusted would taint every recall turn and send every later action
+  to approval. What a hook wrote is content when recalled, even from an `instruction` hook (rule
+  5c: a hook's words usually relay someone else's). One function decides which is which, by the
+  source's stored trust and author, never by what the text says.
+- **Web search results are outside content.** The model may search the web on any turn (Sam,
+  2026-12-15: no per-turn cap, no owner switch; only the agent's budget and the turn's 13 model
+  calls bound it). The provider runs the search and puts the results straight into the model's
+  context, so they never pass this app's screen or its spotlight. Hence a step whose answer has
+  citations, or reports a search, taints the turn; that step's words are not the agent's own trusted
+  words in its later steps, which see them spotlighted as content from the web; and the reply the
+  turn writes is stored as a tainted `self`. The sources the reply drew on are shown with it.
+- **Taint is ORed, never removed.** The home ORs its own reading into `propose` and into the reply
+  it stores: what it gave the turn to read, and a read pointer written for this turn. Only the
+  consumer sees a recall answer's content pieces and a step's citations, so it reports them, to
+  `propose` and when it settles the reply; the home adds to that and never subtracts from it.
+- **Tools that only read are not actions.** The recall tools and `read_thread` change nothing a
+  person can see (a read leaves a pointer in the agent's own memory, never a copy of the text),
+  need no cause, are allowed in a tainted turn, and never count against the one action. Only a
+  native `create_forum` or `post` call can propose an action, and it is bounded by rule 5b as
+  before. A webhook's turn is offered no recall tool (rule 5c: it reads only the constitution and
+  the delivery).
+- **An action records what its turn read.** Its `cites` are the read pointers the turn wrote or was
+  answered with, so "why did you post there?" is answered from the cause chain.
+
 ## Consequences
 
 - Screening and spotlighting lower the odds that a model is fooled; the causation rule bounds what
@@ -126,3 +164,10 @@ adds at most a delivery path and never upgrades trust or starts a second turn. T
   `content`: safe, but no owner mail starts a turn until the constant changes.
 - A hook's secret is stored in the clear in the agent's home: HMAC verification needs it. It is
   shown once, in the answer that issued it; a `sha256` of it is the `grant` receipt's content hash.
+- Since recall R2, a turn that searched the web or read a forum is tainted, so a new destination
+  it proposes waits for an admin. Searching is the model's choice, so how often that happens is
+  measured, not fixed. If approvals pile up from searching turns, the bound to revisit is rule 5b's
+  destination rule, not web search's taint.
+- The web's results are the one input this app can neither screen nor spotlight before the model
+  reads them. Taint and the causation rule are therefore the whole defence there, and the
+  guarantee holds: a page can inform a reply, never be the root of an action.

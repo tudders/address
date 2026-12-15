@@ -110,7 +110,11 @@ export function createConnectionGateway(
 				text: conversation.text,
 				tokens,
 				reportedCostMicroUsd: costUsd === undefined ? null : usdToMicro(costUsd),
-				servedBy: conversation.model || request.model.id
+				servedBy: conversation.model || request.model.id,
+				// Recall R2, workstream A: read `toolCalls`, `citations`, and `usage.searches` back.
+				toolCalls: [],
+				citations: [],
+				searches: null
 			};
 		}
 	};

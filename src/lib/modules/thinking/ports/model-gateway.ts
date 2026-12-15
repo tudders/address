@@ -1,9 +1,13 @@
 import type {
+	Citation,
 	ModelId,
 	ModelProfile,
 	ReasoningEffort,
 	ThinkingMessage,
-	TokenUsage
+	TokenUsage,
+	ToolCall,
+	ToolChoice,
+	ToolDefinition
 } from '../domain/model';
 import type { MicroUsd } from '../domain/money';
 import type { AgentKey } from '../domain/routing';
@@ -25,6 +29,15 @@ export interface ModelRequest {
 	/** The agent's sealed key, from its reservation. Null only while rehearsing without one. */
 	readonly key: AgentKey | null;
 	readonly messages: readonly ThinkingMessage[];
+	/** Tools the model may call (recall R2). */
+	readonly tools?: readonly ToolDefinition[];
+	/** Sent only with tools. */
+	readonly toolChoice?: ToolChoice;
+	/**
+	 * Offer the model native web search; the model decides whether to search (recall R2, decision
+	 * 4). Absent or false: no search is offered.
+	 */
+	readonly webSearch?: boolean;
 	readonly maxOutputTokens: number;
 	/** The effort to ask for, already fitted to the model; absent leaves the model its default. */
 	readonly reasoning?: ReasoningEffort;
@@ -48,6 +61,12 @@ export interface ModelAnswer {
 	readonly reportedCostMicroUsd: MicroUsd | null;
 	/** The model that actually answered, as the provider names it. */
 	readonly servedBy: ModelId;
+	/** The calls the model made (recall R2). Empty when it answered in text only. */
+	readonly toolCalls: readonly ToolCall[];
+	/** Web sources the answer drew on (recall R2, decision 4). Empty when it did not search. */
+	readonly citations: readonly Citation[];
+	/** Web searches the call made, when the provider reports them; null when it does not say. */
+	readonly searches: number | null;
 }
 
 /**

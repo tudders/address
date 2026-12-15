@@ -1,4 +1,5 @@
 import type { Channel, Trust } from './item';
+import type { RecallToolName, ToolError } from './turn-tools';
 
 // Recall: what an agent remembers of what it was told (features/agents/recall). An item is extracted
 // after it arrives, never as part of arriving (ADR 0004, step 2), into nodes (the things it names)
@@ -131,6 +132,101 @@ export interface ReadPointer {
 	readonly turn: string | null;
 }
 
+/** A read pointer as an owner and a tool answer see it (recall R2). */
+export interface ReadPointerView {
+	readonly id: number;
+	readonly forum: NodeView;
+	/** `place:<id>/thread/<id>`. */
+	readonly address: string;
+	readonly fromVersion: number;
+	readonly version: number;
+	/** ISO. */
+	readonly readAt: string;
+	/** The turn root's item id. */
+	readonly turn: string | null;
+	readonly topics: readonly NodeView[];
+}
+
+/**
+ * A read an action cites (recall R2, decision 7): the turn's reads, stored as JSON in the action's
+ * `cites` column (home migration 12), at most `turnToolRules.citesPerAction`.
+ */
+export interface CitedRead {
+	/** The read pointer's id. */
+	readonly id: number;
+	readonly address: string;
+	readonly version: number;
+	/** ISO. */
+	readonly readAt: string;
+}
+
+/**
+ * What a turn's loop did (recall R2), kept in the reply item's `meta.recall`: no extra row. A later
+ * turn sees the reply, never this.
+ */
+export interface TurnRecall {
+	/** Model calls that answered. */
+	readonly steps: number;
+	readonly calls: readonly {
+		readonly tool: RecallToolName | 'read_thread';
+		readonly rows: number;
+		readonly rowsRead: number;
+		readonly truncated: boolean;
+		readonly error: ToolError | null;
+	}[];
+	/** Pointer ids this turn wrote or was answered with, newest first, ≤ 12. */
+	readonly reads: readonly number[];
+}
+
+/** What the owner decides is remembered (recall R2, decision 9). */
+export interface RecallSettings {
+	readonly on: boolean;
+	/** Extract the backlog: items at or before `recall_since`. */
+	readonly history: boolean;
+	/** Extract `content` items arriving on these channels from now on. */
+	readonly content: { readonly email: boolean; readonly webhook: boolean };
+}
+
+/** R1's behaviour, as the defaults. */
+export const defaultRecallSettings: RecallSettings = {
+	on: true,
+	history: false,
+	content: { email: false, webhook: false }
+};
+
+/** As kept in the home's `meta` (`recall_settings`, one JSON row). */
+export interface StoredRecallSettings extends RecallSettings {
+	/** The newest item `n` when the channel was last turned on; items at or before it stay unextracted. */
+	readonly contentSince: { readonly email: number | null; readonly webhook: number | null };
+	/** Epoch ms. */
+	readonly updatedAt: number | null;
+	readonly updatedBy: string | null;
+}
+
+/** An admin's change: only the fields given change. */
+export interface RecallChange {
+	readonly on?: boolean;
+	readonly history?: boolean;
+	readonly content?: { readonly email?: boolean; readonly webhook?: boolean };
+}
+
+/** The owner's view of recall (the Memory page, `GET /api/agents/<id>/recall`). */
+export interface RecallStatus {
+	readonly settings: RecallSettings;
+	/** ISO. */
+	readonly updatedAt: string | null;
+	readonly updatedBy: string | null;
+	/** How far remembering has got. */
+	readonly remembered: { readonly through: string | null; readonly waiting: number };
+	readonly history: {
+		/** Items at or before `recall_since` the policy would extract. A kept counter, never a count per view. */
+		readonly items: number;
+		readonly remaining: number;
+		/** ISO. */
+		readonly pausedUntil: string | null;
+	};
+}
+
 /** A stretch of time a recall hop is bounded by: `[from, to)`. */
 export interface Window {
 	readonly from: Date;
@@ -211,8 +307,16 @@ export interface ExtractionSubject {
  * webhook) and every action's item. The agent's plain replies are `self`: they restate what the
  * turn read. `content` (mail from anyone else, a content webhook) waits for the owner's per-channel
  * switch, which is R2; until then it is never sent to a model.
+ *
+ * Recall R2 (workstream B): with `settings`, a `content` email or webhook item is extracted when its
+ * channel is on and its `n` is past `contentSince` (`ExtractionSubject` gains what that needs).
+ * Absent: R1's policy, as here.
  */
-export function extractionPolicy(item: ExtractionSubject): ExtractionPolicy {
+export function extractionPolicy(
+	item: ExtractionSubject,
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars -- recall R2: B reads it
+	settings?: StoredRecallSettings
+): ExtractionPolicy {
 	if (item.actionId !== null) return { extract: true };
 	if (item.trust === 'instruction') return { extract: true };
 	return { extract: false, reason: item.trust };

@@ -186,7 +186,17 @@ export function createAgentHomes(
 			if (!resolved) throw new ApprovalNotFoundError();
 			return resolved;
 		},
-		birthOf: async (agentId) => await home(agentId).birthOf()
+		birthOf: async (agentId) => await home(agentId).birthOf(),
+		// Recall R2, workstream B.
+		recallStatus: async () => {
+			throw new Error('R2: not built (workstream B)');
+		},
+		changeRecall: async () => {
+			throw new Error('R2: not built (workstream B)');
+		},
+		loadRecallFixture: async () => {
+			throw new Error('R2: not built (workstream B)');
+		}
 	};
 }
 
@@ -200,6 +210,14 @@ export function createTurnHomes(namespace: Env['AGENT_HOME']): TurnHomes {
 		turnContext: async (agentId, messageId, attempt) =>
 			await home(agentId).turnContext(messageId, attempt),
 		actionContext: async (agentId, actionId) => await home(agentId).actionContext(actionId),
+		// Recall R2, workstream B: `recall`, `recordRead`, and `propose`'s `extras`, `complete`'s
+		// `recall`, and `settle`'s `notes` carried to the home.
+		recall: async () => {
+			throw new Error('R2: not built (workstream B)');
+		},
+		recordRead: async () => {
+			throw new Error('R2: not built (workstream B)');
+		},
 		propose: async (agentId, messageId, proposals, tainted) =>
 			await home(agentId).propose(messageId, proposals, tainted),
 		complete: async (agentId, actionId, outcome, say) =>

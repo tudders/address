@@ -25,7 +25,18 @@ export function isEffort(value: unknown): value is Effort {
 // ---------------------------------------------------------------------------------------------
 // chat.converse
 
-export type ConverseRole = 'system' | 'user' | 'assistant';
+/**
+ * One message of a conversation (recall R2, seam 1: the `tool` role). An assistant message may carry
+ * the tool calls the model made; a `tool` message answers one of those calls by its id.
+ */
+export type ConverseMessage =
+	| { role: 'system' | 'user'; content: string }
+	/** `content` may be '' when the model only called tools. */
+	| { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+	/** The answer to one tool call, by the call's id. */
+	| { role: 'tool'; toolCallId: string; content: string };
+
+export type ConverseRole = ConverseMessage['role'];
 
 /** A tool the model may call. `parameters` is a JSON Schema for its arguments. */
 export type ConverseTool = {
@@ -38,7 +49,7 @@ export type ToolChoice = 'auto' | 'none' | 'required' | { name: string };
 
 export type ConverseInput = {
 	model: string;
-	messages: readonly { role: ConverseRole; content: string }[];
+	messages: readonly ConverseMessage[];
 	maxTokens?: number;
 	/** Absent: the model's own default. `none` asks for no reasoning. */
 	reasoning?: Effort;
@@ -48,12 +59,27 @@ export type ConverseInput = {
 	price?: { inputUsdPerToken?: number; outputUsdPerToken?: number };
 	tools?: readonly ConverseTool[];
 	toolChoice?: ToolChoice;
-	/** Search the web natively before answering. */
+	/**
+	 * Offer the model native web search. Recall R2 (decision 4) needs the model to choose whether to
+	 * search, not a search before every answer; a provider that can only do the latter is reported by
+	 * workstream A before it is used.
+	 */
 	webSearch?: { maxResults?: number };
 };
 
 export type ToolCall = { id: string; name: string; arguments: string };
 export type Citation = { url: string; title?: string };
+
+/**
+ * Why a conversation cannot be sent, or null (recall R2, seam 1; workstream A builds it).
+ * `toolCalls` only on `assistant`; `toolCallId` only, and always, on `tool`. The tool messages right
+ * after an assistant message with calls answer those calls, each once, before any other role; no
+ * tool message answers anything else. Cabidela cannot say "required when role is tool", so a
+ * provider runs this first and answers `invalid-request` (never a network call) when it fails.
+ */
+export const checkConversation: (messages: readonly ConverseMessage[]) => string | null = () => {
+	throw new Error('R2: not built (workstream A)');
+};
 
 export type ConverseOutput = {
 	text: string;

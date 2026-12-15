@@ -655,6 +655,345 @@ hand-on waits for a batch of 20 or ten minutes; the budget is stated at the spik
 the evaluation set beside it (4.41 and 6.29). Each extraction batch also costs the ledger 7 rows
 (reserve and settle), which no budget here counts. The quality rows wait for `bun scripts/recall-eval.ts --model <id>` on Sam's key.
 
+## R2, locked 2026-12-15
+
+Proposed by a design session on 2026-12-15, after models stage 1 shipped (`dba7784`, deployed
+`8ef5db2a`), against the code as built: `composition/turns.ts`, `thinking/application/think.ts`,
+`integrations/domain/ai-generate.ts`, `agents/adapters/cloudflare/recall-store.ts`. It is R2's
+contract once Sam settles "Decisions for Sam" below; where it and the text above differ, this
+section wins for R2. The seams between workstreams are in [`r2-contracts.md`](r2-contracts.md).
+
+### R2's outcome
+
+**An owner asks a question that spans months of the agent's history and gets an answer that cites
+where each fact came from, in one turn, in a bounded number of steps.** The turn becomes a bounded
+loop: the model calls read-only recall tools (`resolve`, `claims`, `reads`, `cause`, `tail`) and
+`read_thread`, sees their answers, and then either replies or proposes its one action. A thread the
+agent reads leaves a read pointer (never the text), and an action records the reads its turn used
+(`cites`), so "which forum?" is answered from the cause chain in a few rows. The owner decides what
+is remembered: recall on or off, mail from others and content webhooks per channel, and whether the
+agent's history from before recall is remembered (the backlog), within its budget.
+
+Acceptance question 1 is answered on the 1,000-item fixture in at most 12 recall calls and 13 model
+calls, every tool answer at most 20 rows, at most 3,000 rows read in all (spike: 2,518 at 1M items
+with a day of lag); acceptance question 2 by tier 1 (`cause`, ≤ 10 rows read) or tier 2 (`reads`,
+≤ 1,000), never by opening every forum.
+
+### The key decision: native tool calls, not a pseudo-tool protocol
+
+**Recommendation: the loop uses native tool calls, and the two actions become native tools too.
+JSON proposals (`parseAnswer`, `{ say, actions }`) are retired.** Evidence:
+
+1. **Every model an owner can pick supports tools.** Sam's ruling for models stage 1: a model
+   without tools and native web search is not selectable and never in a default
+   (`features/models/stage1/docs/contracts.md`, "Sam's rulings" 2). Today that is 100 of
+   OpenRouter's 367 conversable models. A pseudo-tool protocol exists for models that lack tools;
+   no reachable model does.
+2. **The contract half exists and is proven live.** `chat.converse` takes `tools` and `toolChoice`
+   and returns `toolCalls` (`integrations/domain/ai-generate.ts`); the OpenRouter client already
+   assembles streamed `tool_calls` deltas (`providers/openrouter/client.ts`, `chatStream`); the live
+   proof made a forced tool call on Sam's key. What is missing is the return path, a `tool` role and
+   assistant `toolCalls` in `messages`, which models stage 1 explicitly left to R2, and the thinking
+   side: `ModelRequest`, `ThinkingMessage`, and `createConnectionGateway` pass no tools today.
+3. **JSON in text is the weaker channel for a loop.** Today a turn asks for one JSON object and
+   `parseAnswer` treats anything else as a plain reply. A loop of up to 13 calls would re-send the
+   model's own JSON as `assistant` turns and tool answers as `user` turns, which models are not
+   trained to read as tool results, and every step is another chance for a malformed object. Native
+   calls are parsed by the provider, carry an id that pairs each result with its call, and allow
+   several calls in one step (claims for two courses at once).
+4. **It removes a capability need, and a hazard.** `plan` needs `structured-output` only because the
+   answer is JSON (`thinking/domain/task.ts`). With native tools the final answer is plain text, so
+   the stage 8 preview no longer has to dig `say` out of JSON (`say-stream.ts` passes plain text
+   through), and no model can act by writing JSON-looking text: only a native `post` or
+   `create_forum` call can propose an action.
+5. **It does not cost more.** The tool schemas are sent on every step either way (as JSON Schema or as
+   prose in the instruction); the message list only grows, so a provider's prefix cache sees the
+   same prefix on every step.
+
+What it costs: the `ai.generate` contract gains a `tool` role and assistant `toolCalls` (seam 1 in
+`r2-contracts.md`); thinking learns tool messages, tool-result spotlighting, and a step loop (seam
+2); the scripted planner answers with native calls; the test providers learn to call a tool. All of
+it is inside two modules that already own the path.
+
+### The loop
+
+One turn, after `turnContext` (unchanged steps 4–6 of `turns.ts`):
+
+1. **Tools offered.** `create_forum` and `post` always. The recall tools and `read_thread` when the
+   owner has recall on and the turn's root is a member's chat message or owner mail. A turn started
+   by a webhook gets no recall tool: ADR 0005 rule 5c says it "reads only the constitution and the
+   delivery, never the owner's conversation", and recall is the owner's whole history.
+2. **One thought, several model calls.** `think` runs the loop (seam 2): it routes, reads the key's
+   list, and fixes the spotlight boundary once; then each step reserves its worst case, calls the
+   model with the tools, and hands any tool calls to the caller (`onToolCalls`), which runs them and
+   returns their answers as `tool` parts. The loop ends when a step answers in text, when a step
+   proposes an action, or at the step limit.
+3. **Caps.** At most 12 recall calls per turn (`recallRules.toolCallsPerTurn`; every call counts,
+   an invalid one included) and 13 model steps. A call past 12 is answered `limit_reached`, never
+   run; the step after the 12th call, and step 13 in any case, is made with `toolChoice: 'none'`, so
+   it must answer in text. Each answer holds at most 20 rows (`recallRules.toolRows`) and says
+   `truncated`; `read_thread` returns at most 20 posts and 12,000 characters. A tool answer that
+   reads over 3,000 rows fires the plan's trigger on the meter (no statement is designed to).
+4. **One accountable action.** A step with exactly one valid action call ends the loop: the call is
+   the proposal, and `propose` records it with the turn's `cites` before anything is dispatched,
+   exactly as stage 6 does (gate, approval, authority re-check, place, `complete`). Recall calls in
+   the same step are not run. Two action calls in one step, or one with invalid arguments, are
+   answered with an error and the loop goes on (counted as a step), so a model can correct itself but
+   never act twice. Recall tools are not actions (decision 12): no cause, allowed in a tainted turn,
+   never counted against the one action.
+5. **The reply.** The last step's text is the reply, as written; an empty text after the limit
+   becomes "I couldn't finish looking this up in one turn." The turn's recall summary (tools called,
+   rows each returned and read, the read pointers) goes into the reply item's `meta`: no extra row.
+   A later turn sees the reply, never the tool transcript, so nothing of a loop is stored but its
+   pointers.
+6. **Redelivery.** A turn that dies mid-loop is redelivered by the Queue and thinks again from the
+   start (as stage 6 does: a redelivery before `propose` may pay for model calls twice, never makes
+   two actions). A thread read twice in the same turn at the same version writes one pointer.
+
+**Trust (ADR 0005).** A tool answer is a `tool` message. The structure the platform wrote (ids, keys,
+dates, labels, counts) and quotations of the owner's and the agent's own earlier words are sent as
+data. Every other text an answer carries (a forum post, a claim's span from a stranger's mail or a
+webhook, a `tail` item from outside) is a content block: screened once per thought, spotlighted with
+the thought's boundary, labelled with its source, and it taints the turn (rule 5b), so a later
+action in the same turn is gated as any tainted action is. `read_thread` always taints: posts are
+other people's words. The home ORs its own reading into `propose` (a read pointer written by this
+turn means tainted), so a wrong "untainted" from the consumer can never remove taint. Recalled owner
+words inform, never instruct: they are quoted as "you said, on 3 June", and the instruction keeps
+saying that only the current message is a request. This is an amendment to ADR 0005 (decision 3).
+
+**What thinking changes.** A thought with tools is several model calls on one reservation:
+`reserve` before step 1 (as today), `extend` before each later step (one row: the reservation's
+estimate becomes what the steps so far cost plus the next step's worst case, checked against the
+cap in the ledger's transaction), one `settle` at the end with the summed tokens and cost and a
+`calls` count. A budget that cannot cover the next step refuses it (`budget_used`), the steps so far
+are settled, and the turn is refused as today. A step that fails retryably settles what the current
+model has done and reserves the next model in the route for the same step, so a fallback mid-loop
+keeps the conversation. Ledger rows per thought: 7 for one step (unchanged), 6 + k for k steps (19
+at 13, against 91 if every step reserved and settled). `onText` numbers attempts across every model
+call of the thought, so the stage 8 relay, which is per turn, needs no change. A thought with no
+tools is exactly today's.
+
+**What a watcher sees (stage 8 differences 2 and 3).** One relay per turn, as built. Each model call
+is a new attempt and replaces the preview, so a model that says "Let me check your enrolments" before
+calling a tool shows that, then the next step's words, then the reply. A step that only calls a tool
+shows nothing new. The 16-call budget stays per turn; in a long loop the last steps may not be
+previewed, and the stored reply arrives as usual. No wire change. (Decision 6.)
+
+**Web search is in R2, unrestricted** (decision 4; Sam, 2026-12-15: "just let the agents
+websearch, no restrictions there"). Every turn offers it, and the model decides when to search: no
+per-turn cap, no owner switch, no daily count. The only limits are the ones every model call already
+has: the agent's daily budget (a search's price, `prices.perSearchUsd` and its prompt tokens, is
+reserved and recorded like any other cost) and the turn's 13 model calls. One measured search call
+cost $0.04–0.06 and pulled 21–29k prompt tokens. Its results are the web, all content: a step whose
+answer carries `citations` taints the turn (decision 3's rule), and its text is spotlighted. If a
+provider can only search on every call (not when the model chooses), the builder stops and says so
+before building.
+
+### What R2 builds
+
+| #   | What                                                                                                                                     | Where (workstream)                                                                         |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| 1   | `tool` role and assistant `toolCalls` in `chat.converse`; OpenRouter mapping; test providers call a tool                                 | `integrations` (A)                                                                         |
+| 2   | `think` with tools: the step loop, `extend`, `calls` on usage, tool-result spotlighting and screening, the fake gateway's tool calls     | `thinking` (A), ledger migration 6                                                         |
+| 3   | The home's recall RPCs over the R1 store (answers with span text, ≤ 20 rows, rows read metered), `reads`, `cause`, `recordRead`, `cites` | `agents/adapters/cloudflare` (B), home migration 12                                        |
+| 4   | Owner settings in the home; extraction policy by channel; the backlog and re-handing R1's stalled batches                                | `agents` (B), `composition/extract.ts` (B)                                                 |
+| 5   | The turn's loop driver: tools offered, calls run, caps, taint, cites, the recall summary, meters                                         | `composition/turns.ts`, new `composition/turn-tools.ts` (C)                                |
+| 6   | Native action tools, the new turn instruction, the scripted planner on native calls                                                      | `agents/domain/proposal.ts`, `domain/turn-tools.ts`, `thinking/…/in-memory/planner.ts` (C) |
+| 7   | The owner's Memory page and `GET`/`PUT /api/agents/<id>/recall`                                                                          | routes, `agents/ui` (D)                                                                    |
+| 8   | Proof: rows, E2E, the answer evaluation on Sam's key, measurements                                                                       | E                                                                                          |
+| 9   | Web search offered on every turn, the model choosing; its cost reserved and recorded; citations taint and are shown with the reply       | `integrations`, `thinking` (A); `composition/turns.ts` (C)                                 |
+
+### Out of R2
+
+- **Tier 3**, the shared index and its interim scan of eligible forums (decision 5). It needs a new
+  read in every place's home and probably a place index, ADR 0009's substrate is undecided, and
+  tiers 1 and 2 answer both acceptance questions for anything the agent read. For a thread it never
+  read, `read_thread` without a thread lists a forum's most recently active threads (20 rows), so
+  the agent can look through the eligible forums one page at a time, bounded by the 12 calls.
+- **Prompt-cache breakpoints** for providers that need them marked (Anthropic's models). The message
+  list is append-only, so they can be added later without changing the loop; the proof measures cost
+  per question first.
+- **Re-extraction at a new extractor version** (`r1-handover.md`, "What R2 must know"): R2 does not
+  change the extractor version. Decide it before the first extractor change.
+- **New topic nodes from reads.** A read's topics resolve to nodes the home already has; an unknown
+  topic is dropped, so a read never costs more than its 4 rows. Tier 2 then falls back to
+  forum-first (941 rows at 1M in the spike, inside 1,000).
+- Persisting tool transcripts, cross-agent recall, vectors: as "Out of scope" below.
+
+### Contracts
+
+Full shapes in [`r2-contracts.md`](r2-contracts.md). In short:
+
+- **`ai.generate`:** `messages[].role` gains `tool` (`toolCallId`, `content`), and `assistant`
+  messages may carry `toolCalls`. A pure `checkConversation` rejects a tool result with no matching
+  call. Nothing else in the contract moves.
+- **`thinking`:** `ThinkingMessage` and `ModelRequest` carry tools and tool calls; `PromptPart`
+  gains `ToolResultPart` (data plus content pieces) and `SelfPart.toolCalls`; `ThinkInput` gains
+  `tools`, `onToolCalls`, `maxSteps`, `budgetShare`, `webSearch`; `Thought` gains `toolCalls`,
+  `steps`, and (web search) `citations` and `searches`;
+  `UsageLedger.extend`; `Settlement.calls`; `UsageRecord.calls`. `plan` drops its
+  `structured-output` need and asks for `reasoning: 'low'` (decision 10).
+- **`agents` domain:** new `domain/turn-tools.ts` (tool names, JSON Schemas, descriptions, argument
+  parsing, answer shapes, `turnToolRules`); `proposal.ts` loses `parseAnswer` and gains the action
+  tools; `recall.ts` gains `RecallSettings`, `ReadPointerView`, `TurnRecall`, and a policy that takes
+  the settings; `TurnContext.recall`; `Action.cites`.
+- **Home RPCs (`TurnHomes`):** `recall(agentId, turnId, call)`, `recordRead(agentId, read)`;
+  `propose` takes `cites`; `complete` takes the turn's `TurnRecall`, and `settle` its `TurnNotes`
+  (the recall summary and the loop's taint, so a reply written after reading content is stored
+  tainted). **`AgentHomes`:** `recallStatus`, `changeRecall`; `ItemView.recall`. **`ExtractHomes`:**
+  the backlog pointer and `extractionRefused`. Test-only `loadRecallFixture` (refused unless
+  `APP_ENV` is `test`).
+- **Migrations.** **Home migration 12**: `ALTER TABLE action ADD COLUMN cites TEXT` (a nullable
+  column: no row is rewritten). R1 said R2 would need no migration; that held for `read_ptr` and
+  `mention`, not for `cites`, which R1's decision 7 put "in the action row" with no column to hold
+  it (decision 8). **Ledger migration 6**: `ALTER TABLE usage ADD COLUMN calls INTEGER NOT NULL
+DEFAULT 1`. Neither adds an index, so neither moves a row count. No D1 migration, binding, Queue,
+  or secret.
+- **Meters:** `recall` gains kinds `tool`, `read`, `backlog` and a `tool` blob; `interaction` gains
+  `steps`, `recallCalls`, `recallRowsRead`, `reads`.
+- **Routes:** `GET`/`PUT /api/agents/<id>/recall`; `/app/agents/<id>/memory`; test-only
+  `POST /api/test/agents/<id>/recall-fixture`. The Expo contract (`docs/neon/expo-client.md`) gains
+  the recall endpoint, `ItemView.recall`, and `cites` on the approval frame.
+
+### Rows and budgets
+
+Recall reads write nothing. What R2 adds, measured by replay in `rows-per-turn.test.ts`:
+
+| Unit                                           | Home                    | Ledger           | Recall (own budget)                                                                    |
+| ---------------------------------------------- | ----------------------- | ---------------- | -------------------------------------------------------------------------------------- |
+| Plain chat turn, tools offered, none called    | 24 (unchanged)          | 7 (unchanged)    | 0                                                                                      |
+| Action turn, none called                       | 33 (unchanged)          | 7 (unchanged)    | 0                                                                                      |
+| A turn of k model steps                        | 24 or 33                | 6 + k (19 at 13) | 0 for recall calls                                                                     |
+| Each `read_thread` of a thread                 | —                       | —                | ≤ 4: pointer 2, topics ≤ 2; + 2–3 once, the first read of a forum recall has no id for |
+| `read_thread` listing a forum's threads        | —                       | —                | 0                                                                                      |
+| `cites` on an action                           | 0 (a column of its row) | —                | —                                                                                      |
+| The turn's recall summary                      | 0 (the reply's `meta`)  | —                | —                                                                                      |
+| Changing recall settings                       | 1                       | —                | —                                                                                      |
+| A backlog batch                                | —                       | 7 (one thought)  | 2 fixed + R1's per-item rows                                                           |
+| Mission turn: 3 reads and an action in 5 steps | 33                      | 11               | 12 (≤ 20, "Per turn")                                                                  |
+
+Targets per recall question (acceptance question 1 on the fixture): ≤ 12 recall calls, ≤ 13 model
+calls, every answer ≤ 20 rows, ≤ 3,000 rows read in all, claim steps ≤ 100 (R1 measured 47), tier 1
+≤ 10, tier 2 ≤ 1,000. Bytes: each tool answer ≤ 8 KB of data plus content, `read_thread` ≤ 12,000
+characters of posts.
+
+**Money (derived, not measured).** On a $0.10 / $0.50 per million model (Haiku 5.5 and Muse Ember
+today): a 16 KB base prompt (instruction, tool schemas, recent conversation) re-sent over 8 steps
+with 7 small answers is about 51k input tokens and 1.2k output, **about 0.6 cents**; the worst case
+(13 steps, every answer full) about 225k input tokens, **about 2.5 cents**. One web search call
+($0.04–0.06) would cost more than the whole question. The proof measures it on Sam's key.
+
+**Trigger (re-open this design):** a recall question above 13 model calls or 3 cents on the default
+`plan` model; any tool answer above 3,000 rows read; ledger rows above 6 + k for a k-step thought;
+a read above 4 rows; or the relay's 16 calls spent before the final step in most recall turns.
+
+### Owner settings and the backlog
+
+Stored in the home's `meta` as one row (`recall_settings`), changed by an admin (`agent: manage`),
+seen by every member. Defaults are R1's behaviour (decision 9):
+
+| Setting                     | Default | Effect                                                                                                                    |
+| --------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Recall                      | on      | Off: nothing more is handed to extraction, turns get no recall tools, reads leave no pointer. What is remembered is kept. |
+| History before recall began | off     | On: the backlog (items at or before `recall_since`) is extracted newest first, at most half of each day's budget.         |
+| Mail from others            | off     | On: `content` mail arriving from now on is extracted; its claims keep trust `content`.                                    |
+| Content webhooks            | off     | As mail, for deliveries to `content` hooks.                                                                               |
+
+The backlog (decision 14) mirrors R1's watermarks downwards: `backlog_handed` moves down when a
+batch is handed on, `backlog_through` when it is written back; one backlog batch is out at a time,
+only when no new-item batch is due. A batch refused for the budget pauses the backlog to the next
+UTC day; for no key, until the key changes. R1's stalled batches (refused or failed batches past
+`recall_since` that left `extracted_through` behind) are re-handed first, newest first, whether or
+not history is on: they are new items, not history. The backlog's thoughts use `budgetShare: 0.5`,
+so history can never spend the half of a day's budget that turns need.
+
+### Gates
+
+1. Unit: the suite plus the new tests, default and `SCAN_GUARD=full`; every new statement (recall
+   answers, `reads`, `cause`, `recordRead`, the taint check in `propose`, backlog hand-on) in
+   `scan-guard.test.ts`'s inventory and bounded.
+2. `bun run check`, `bun run lint` (with `architecture:check`), 0 errors.
+3. `rows-per-turn.test.ts`: a one-step turn with tools offered writes 31 and 40 with the same frames;
+   a k-step thought writes 6 + k ledger rows; a read ≤ 4; settings 1; a backlog batch's 2 fixed rows.
+4. `recall-store.test.ts`: acceptance question 1 through the RPC answers, ≤ 100 rows read for the
+   claim steps; tier 1 ≤ 10; tier 2 ≤ 1,000 on the fixture with pointers; every answer ≤ 20 rows.
+5. `turns.test.ts`: the loop's caps, the action ending it, one action, invalid arguments, a tainted
+   turn calling recall, a webhook turn offered none, `cites`, a budget refusal and a fallback
+   mid-loop, redelivery writing one pointer.
+6. E2E on preview: the R2 journeys in `E2E.md`, and the full suite green.
+7. Live on Sam's key: acceptance question 1 on the fixture through the real loop on the default
+   `plan` model; the answer evaluation (`scripts/recall-answer-eval.ts`) over the 52 questions
+   meets Sam's gate (decision 11), with steps and cost per question recorded.
+8. Browser on preview: the Memory page at 390 px and desktop; a watched recall turn; no console
+   errors from the app.
+
+### Delivery order
+
+1. **Contracts (coordinator).** The types and port signatures in `r2-contracts.md`, compiling, with
+   entry-point exports, so every builder codes against them; ADR 0005's amendment once Sam agrees.
+   Starts after the concurrent work on routes, composition, and auth has landed: R2 edits
+   `composition/` and `routes/`.
+2. **A, B, C, D in parallel**, each with fakes for the others' seams (`TurnPorts.think` and
+   `TurnHomes` are injected in `turns.test.ts`; `createInMemoryThinking` takes a scripted gateway).
+3. **E (proof)** after all four: replay rows, E2E, the live run and the evaluation on Sam's key, the
+   browser, measurements, `NEXT.md`, handover.
+
+### Workstreams
+
+Builders never commit, delete, install, or start a server (only E does); no worktrees
+(`session-handover.md`, "Working in this repo"). Ownership is by file; a builder that needs a seam
+changed asks the coordinator.
+
+| Workstream                                         | Owns (only these files)                                                                                                                                                                                                                                                                                                                                                                    | Depends on            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| **0. Contracts** (coordinator)                     | Type-only first edits to every file in seams 1–6, then hands each file to its owner below; `src/lib/modules/{agents,thinking,integrations}/{server,client}.ts` (exports, for the whole stage); `docs/architecture/decisions/0005-prompt-injection-defence.md` (amendment)                                                                                                                  | Sam's decisions       |
+| **A. Thinking runs a loop**                        | `src/lib/modules/integrations/**` (`domain/ai-generate.ts`, `adapters/providers/openrouter/**`, `_test-models/**`, `test-models-a/**`, `test-models-b/**`); `src/lib/modules/thinking/**` except `adapters/in-memory/planner.ts` and `planner.test.ts`; `src/lib/composition/thinking.ts`                                                                                                  | 0                     |
+| **B. The home answers recall and remembers reads** | `src/lib/modules/agents/adapters/**` (`agent-store.ts` and migration 12, `recall-store.ts`, `recall-schema.ts`, `recall-fixture.testing.ts`, homes, the DO); `agents/domain/recall.ts`; `agents/ports/{agent-homes,turn-homes,extract-homes,interpreter}.ts` (bodies after 0's types); `agents/application/**`; `src/lib/composition/extract.ts`; `src/lib/composition/scan-guard.test.ts` | 0                     |
+| **C. The turn loops**                              | `src/lib/composition/{turns,turn-tools,live-relay,meters}.ts` and their tests; `agents/domain/{proposal,turn-tools,say-stream,turn}.ts` and tests; `src/lib/modules/thinking/adapters/in-memory/planner.ts` and `planner.test.ts`; `src/lib/modules/places/**` only if a read `after` a version needs a method                                                                             | 0 (fakes for A and B) |
+| **D. The owner chooses what is remembered**        | `src/routes/app/agents/[agent]/memory/**`; `src/routes/api/agents/[agent]/recall/**`; `src/lib/composition/recall-api.ts` (new); `src/lib/modules/agents/ui/agent-memory.svelte` (new) and the one link in `agent-home.svelte`; `docs/neon/expo-client.md` (after the concurrent work releases it)                                                                                         | 0 (fakes for B)       |
+| **E. Proof and measurement**                       | `src/lib/composition/rows-per-turn.test.ts`; `tests/e2e/agent-recall.e2e.ts` and its helpers; `src/routes/api/test/agents/[agent]/recall-fixture/+server.ts` (new); `scripts/recall-answer-eval.ts` and test; `tests/fixtures/recall/**` (question-level scoring); this plan's measurements, `behavioural.md` and `E2E.md` "as built", `NEXT.md`, `../r2-handover.md`                      | A, B, C, D            |
+
+Rules: `r2-contracts.md` is the contract between A–D. Home migration 12 belongs to B and ledger
+migration 6 to A, each numbered at merge. The spike is not production code and is never imported.
+If C finds the loop driver needs more than `turns.ts` plus `turn-tools.ts` (roughly one primitive
+and its call sites, `AGENTS.md`), it says so before continuing.
+
+### Decisions for Sam
+
+**Decided 2026-12-15:** Sam accepted 1–3 and 5–11 as recommended, and reversed 4 (web search in R2,
+unrestricted). R2 is locked on these.
+
+| #   | Decision                                                                                                                                                                            | Recommendation                                                                                                                                                                                                                                 |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | The loop's protocol: native tool calls (actions too, `parseAnswer` retired) or JSON proposals with a pseudo-tool protocol                                                           | **Native.** Every selectable model has tools by your ruling; the contract already carries them; a JSON loop is the weaker channel and keeps `structured-output` as a need (above)                                                              |
+| 2   | The ledger for a thought of several calls: one reservation extended per step and settled once (ledger migration 6 adds `usage.calls`), or reserve and settle every step             | **Extend.** 6 + k rows instead of 7k (19 against 91 at 13 steps), the same "never spend without a hold" rule, and the usage page shows one thought with its call count                                                                         |
+| 3   | ADR 0005 amendment: tool answers are `tool` messages; outside text in them is screened, spotlighted, and taints; recalled owner and agent words are quoted as data and do not taint | **Accept.** Wrapping the owner's own past words as untrusted would taint every recall turn and send every later action to approval; they inform, and only the current message instructs                                                        |
+| 4   | Web search in R2 — **Sam, 2026-12-15: yes, unrestricted** (every turn, the model chooses; only the budget and the 13-call cap limit it). Superseded recommendation follows.         | **No.** $0.04–0.06 a call, more than a whole recall question; every searching turn tainted; no acceptance question needs it. Its own slice: owner's switch, 1 search per turn, a daily count                                                   |
+| 5   | Tier 3 (search of forums the agent never read) in R2                                                                                                                                | **No; stage 12.** Needs a new place read and likely a place index on an undecided substrate. `read_thread` lists a forum's threads as the bounded fallback                                                                                     |
+| 6   | What a watcher sees during the loop (stage 8 difference 3)                                                                                                                          | **Each step's words, each step a new attempt that replaces the preview;** the turn's 16 relay calls unchanged; no wire change                                                                                                                  |
+| 7   | Recall tools for turns started by a webhook                                                                                                                                         | **None.** Rule 5c keeps a hook's turn away from the owner's conversation; recall is all of it                                                                                                                                                  |
+| 8   | Home migration 12 (`action.cites`, a nullable column), against R1's "R2 needs no migration"                                                                                         | **Accept.** The alternative hides `cites` inside the hashed `input` JSON. Runs on each home's next wake; deploy needs your OK                                                                                                                  |
+| 9   | Owner settings defaults: recall on; history off; mail from others off; content webhooks off; admins change, members see; history spends at most half a day's budget                 | **As listed.** They are R1's shipped behaviour plus switches; history is off because it spends money the owner has not seen yet (the page shows the estimate)                                                                                  |
+| 10  | The `plan` task: drop the `structured-output` need; set `reasoning: 'low'` (fitted per model)                                                                                       | **Both.** The need exists only for JSON answers. A loop multiplies default reasoning by up to 13 and makes `truncated` likelier (`session-handover.md`, open item 4). Note: under cheapest-first, `plan`'s default may move to a cheaper model |
+| 11  | R2's answer-quality gate (`plan.md` measurements: "Sam to set")                                                                                                                     | **≥ 42 of 52 questions answered with correct citations** on the default `plan` model over Muse Ember's extraction (which reached 47 at the extraction level), each in ≤ 13 calls and ≤ 3 cents                                                 |
+
+### Where R1's plan no longer holds after models stage 1
+
+- "Out of scope: Native tool calling. R2's loop uses the JSON answer shape, as stage 6 does": reversed
+  (decision 1).
+- Decision 9's route ("Muse Ember 1.1 (free), then Muse Ember, then Haiku 5.5") and "Decided by Sam"
+  6 (Haiku 5.5 then DeepSeek V4.1 Flash): neither free Muse Ember 1.1 nor DeepSeek V4.1 Flash is
+  selectable (no native search), and defaults are now cheapest-first by rule; `extract`'s default
+  on OpenRouter is Haiku 5.5 (82% / 76%), Muse Ember (97.8% / 92.6%) only if the owner picks it.
+- "R2 needs no migration" (Moved to R2): true for `read_ptr` and `mention`, not for `cites`
+  (decision 8).
+- `models.md`'s ten recall tools become six: `claimsAbout` folds into `claims` (`object`),
+  `readsAbout` into `reads` (`topics`), `span` into the answers (every claim carries its quote),
+  and `world.search` waits for stage 12.
+- The ledger's 7 rows per model call, uncounted in R1, become the loop's largest row cost; seam 2
+  bounds them.
+- `plan`'s `structured-output` need exists only because of JSON answers (decision 10).
+
 ## Out of scope
 
 - Vectors or embeddings (ADR 0006 §7). Paraphrase is the known gap; the evaluation set measures it.
@@ -663,7 +1002,8 @@ the evaluation set beside it (4.41 and 6.29). Each extraction batch also costs t
 - Item mention rows (decision 3), until the evaluation set asks for them.
 - Extraction of read content itself. Reads get topics from the reading turn, not a second model pass.
 - Cross-agent recall in an organisation (ADR 0006 §7's entity → agents index).
-- Native tool calling. R2's loop uses the JSON answer shape, as stage 6 does.
+- ~~Native tool calling. R2's loop uses the JSON answer shape, as stage 6 does.~~ Reversed by "R2,
+  proposed 2026-12-15" (decision 1): models stage 1 made tools a requirement of every model.
 - Recall for agents of another organisation, or any dedup across owners.
 - Deploying, creating the Queue, and applying migrations remotely.
 

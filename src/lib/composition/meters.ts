@@ -109,6 +109,15 @@ export interface InteractionPoint {
 	 * Both are Cloudflare wall-clock times.
 	 */
 	readonly firstTokenMs: number | null;
+	/**
+	 * Recall R2 (workstream C appends them to the doubles, after `firstTokenMs`): the thought's model
+	 * calls that answered, the recall calls the turn made (invalid ones included), the rows they
+	 * read, and the read pointers it wrote. 0 for a turn with no loop.
+	 */
+	readonly steps: number;
+	readonly recallCalls: number;
+	readonly recallRowsRead: number;
+	readonly reads: number;
 }
 
 export type SecurityGate =
@@ -180,8 +189,11 @@ export interface LivePoint {
 	readonly catchUp: number;
 }
 
-/** What recall did: extract a batch (R1); write a read pointer, answer a tool call (R2). */
-export type RecallKind = 'extract';
+/**
+ * What recall did: extract a batch (R1); extract a backlog batch, answer a tool call, write a read
+ * pointer (R2).
+ */
+export type RecallKind = 'extract' | 'backlog' | 'tool' | 'read';
 
 /**
  * How an extraction batch ended. `extracted`: written back. `duplicate`: a redelivery the home had
@@ -189,7 +201,20 @@ export type RecallKind = 'extract';
  * (no key, the day's budget spent, …), so nothing was written. `failed`: the last attempt's model
  * call failed or answered something unreadable, so nothing was written.
  */
-export type RecallOutcome = 'extracted' | 'duplicate' | 'empty' | 'refused' | 'failed';
+export type RecallOutcome =
+	| 'extracted'
+	| 'duplicate'
+	| 'empty'
+	| 'refused'
+	| 'failed'
+	// Recall R2: a tool call answered, answered with `truncated`, invalid, past the 12-call limit,
+	// or reading over `turnToolRules.rowsReadTrigger`; a read pointer written.
+	| 'answered'
+	| 'truncated'
+	| 'invalid'
+	| 'limit'
+	| 'over_trigger'
+	| 'written';
 
 /**
  * One per extraction batch (models.md, "Meter points"). No item text, no claim, no node key, no
@@ -217,6 +242,11 @@ export interface RecallPoint {
 	readonly lagMs: number;
 	/** Claims and nodes validation dropped. */
 	readonly dropped: number;
+	/**
+	 * Recall R2: the tool, for kind `tool` (a blob after `model`, appended by workstream C); null
+	 * otherwise. Never anything the model wrote: an unknown name is `unknown`.
+	 */
+	readonly tool: string | null;
 }
 
 export type MeterPoint =

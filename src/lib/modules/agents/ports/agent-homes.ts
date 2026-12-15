@@ -13,7 +13,13 @@ import type { LiveViewer } from '../domain/live';
 import type { IssueRequest, IssuedAddress, MailRefusal } from '../domain/mail-address';
 import type { Message, MessageDraft } from '../domain/message';
 import type { Receipt } from '../domain/receipt';
-import type { ItemExtraction } from '../domain/recall';
+import type {
+	ItemExtraction,
+	ReadPointerView,
+	RecallChange,
+	RecallStatus,
+	TurnRecall
+} from '../domain/recall';
 
 /**
  * An owner-scoped call: which agent, and the caller's organisation. The home checks the organisation
@@ -111,6 +117,43 @@ export interface ItemView {
 	 * the nodes it names; or that it is waiting; or why it is not extracted.
 	 */
 	readonly extraction: ItemExtraction;
+	/**
+	 * Recall R2: on a reply written by a turn that called a recall tool, what the loop did, its
+	 * pointers read by id (point reads); null otherwise.
+	 */
+	readonly recall: ItemRecall | null;
+}
+
+/** A reply's `meta.recall` as the item view shows it (recall R2). */
+export type ItemRecall = Omit<TurnRecall, 'reads'> & { readonly reads: readonly ReadPointerView[] };
+
+/** The forums of the recall fixture (recall R2, test only). */
+export type FixtureForum = 'general' | 'assignments' | 'help' | 'admin';
+
+/** What `loadRecallFixture` stores (recall R2, test only). */
+export interface RecallFixtureOptions {
+	/** Place ids of the forums the test created through the places API. */
+	readonly forums?: Readonly<Record<FixtureForum, string>>;
+	readonly reads?: readonly {
+		readonly forum: FixtureForum;
+		readonly thread: string;
+		readonly version: number;
+		readonly topics: readonly string[];
+		/** ISO. */
+		readonly at: string;
+	}[];
+	/** Who made the challenge: the agent, as an action citing the `outage` read, or the owner's mail. */
+	readonly challengeBy?: 'agent' | 'owner';
+	/** Leave the newest n items past `extracted_through`. */
+	readonly unextracted?: number;
+	/** Store n items at or before `recall_since`. */
+	readonly history?: number;
+}
+
+export interface LoadedRecallFixture {
+	readonly items: number;
+	readonly claims: number;
+	readonly extractedThrough: number;
 }
 
 /** Who sent a mail, and which message it is: what `admit` decides on before the body is read. */
@@ -391,4 +434,17 @@ export interface AgentHomes {
 	 * then threw from one that never opened. Null when it was never born.
 	 */
 	birthOf(agentId: string): Promise<BirthRecord | null>;
+	/** Recall R2: what the owner decided is remembered, and how far remembering has got. Any member. */
+	recallStatus(key: HomeKey): Promise<RecallStatus>;
+	/**
+	 * Recall R2: an admin's change to the recall settings (the route checks `agent: manage`). One row.
+	 * `by` is who changed it (`user:<id>`). Returns the new status.
+	 */
+	changeRecall(key: HomeKey, change: RecallChange, by: string): Promise<RecallStatus>;
+	/**
+	 * Recall R2, test only: stores R1's 1,000-item fixture, extended with the forums, the reads, and
+	 * the challenge, and writes its extraction back. Refused (throws) unless the home's `APP_ENV` is
+	 * `test`.
+	 */
+	loadRecallFixture(key: HomeKey, options: RecallFixtureOptions): Promise<LoadedRecallFixture>;
 }

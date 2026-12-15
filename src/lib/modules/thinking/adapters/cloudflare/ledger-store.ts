@@ -288,7 +288,9 @@ function toUsage(row: UsageRow): UsageRecord {
 		causeId: row.cause_id,
 		outcome: row.outcome as Outcome,
 		refusal: row.refusal && isRefusalCode(row.refusal) ? row.refusal : null,
-		at: new Date(row.at)
+		at: new Date(row.at),
+		// Recall R2, workstream A: `usage.calls` (ledger migration 6). Every record before it is one call.
+		calls: 1
 	};
 }
 

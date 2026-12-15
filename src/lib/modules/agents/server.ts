@@ -119,10 +119,14 @@ export type { SendMessageInput, SendMessageResult } from './application/send-mes
 export type {
 	AgentOpening,
 	Arrived,
+	FixtureForum,
+	ItemRecall,
 	ItemView,
 	LatestMessages,
 	LegacyHook,
-	ListedHook
+	ListedHook,
+	LoadedRecallFixture,
+	RecallFixtureOptions
 } from './ports/agent-homes';
 export type { OwnerContacts } from './ports/arrivals';
 export type { TranscriptSegment } from './ports/voice';
@@ -191,7 +195,51 @@ export {
 	type TurnPart
 } from './domain/turn';
 export type { TurnOutcome } from './domain/message';
-export type { ActionContext, Completed, Proposed, Settled, TurnHomes } from './ports/turn-homes';
+export type {
+	ActionContext,
+	Completed,
+	Proposed,
+	ReadRecord,
+	RecallMeter,
+	RecallReply,
+	RecordedRead,
+	Settled,
+	TurnHomes,
+	TurnNotes
+} from './ports/turn-homes';
+
+// The turn's tools (recall R2, seam 3): what composition offers the model, reads its calls with,
+// and answers them in.
+export {
+	actionToolNames,
+	quoteOf,
+	readToolCall,
+	recallToolNames,
+	turnToolRules,
+	turnTools,
+	withSources,
+	type ActionToolName,
+	type AnswerHeader,
+	type ClaimRow,
+	type ContentPiece,
+	type ListedThread,
+	type Quote,
+	type QuoteSource,
+	type ReadRow,
+	type RecallCall,
+	type RecallToolName,
+	type ResolveRow,
+	type SourceRef,
+	type TailRow,
+	type ThreadPost,
+	type ToolAnswer,
+	type ToolCallReading,
+	type ToolData,
+	type ToolError,
+	type ToolShape,
+	type TurnToolCall,
+	type TurnToolName
+} from './domain/turn-tools';
 export {
 	parseTurnMessage,
 	queueTurns,
@@ -205,6 +253,7 @@ export {
 	advanceWatermark,
 	alwaysHubs,
 	claimDropReasons,
+	defaultRecallSettings,
 	droppedCount,
 	extractionPolicy,
 	isAlwaysHub,
@@ -219,6 +268,7 @@ export {
 	type Claim,
 	type ClaimDraft,
 	type ClaimDropReason,
+	type CitedRead,
 	type ClaimView,
 	type ExtractableItem,
 	type ExtractionAnswer,
@@ -236,6 +286,12 @@ export {
 	type NotExtractedReason,
 	type PolicyReason,
 	type ReadPointer,
+	type ReadPointerView,
+	type RecallChange,
+	type RecallSettings,
+	type RecallStatus,
+	type StoredRecallSettings,
+	type TurnRecall,
 	type ValidatedExtraction,
 	type Window
 } from './domain/recall';

@@ -12,8 +12,16 @@ import type {
 // from the model list exactly as a real call with no reported cost would be.
 
 export type Scripted = (request: ModelRequest) =>
-	| (Omit<ModelAnswer, 'ok' | 'tokens' | 'servedBy' | 'reportedCostMicroUsd'> & {
+	| (Omit<
+			ModelAnswer,
+			'ok' | 'tokens' | 'servedBy' | 'reportedCostMicroUsd' | 'toolCalls' | 'citations' | 'searches'
+	  > & {
 			readonly reportedCostMicroUsd?: number | null;
+			/** Recall R2: the calls a scripted model makes. Default none. */
+			readonly toolCalls?: ModelAnswer['toolCalls'];
+			/** Recall R2, decision 4: a scripted search's sources. Default none. */
+			readonly citations?: ModelAnswer['citations'];
+			readonly searches?: number | null;
 	  })
 	| (Omit<ModelFailure, 'ok'> & {
 			/** Text the model streamed before it failed: a provider that breaks part-way (agents stage 8). */
@@ -95,7 +103,10 @@ export function createFakeGateway(options: FakeGatewayOptions): FakeGateway {
 					cacheWriteTokens: 0
 				},
 				reportedCostMicroUsd: outcome.reportedCostMicroUsd ?? null,
-				servedBy: request.model.id as ModelId
+				servedBy: request.model.id as ModelId,
+				toolCalls: outcome.toolCalls ?? [],
+				citations: outcome.citations ?? [],
+				searches: outcome.searches ?? null
 			};
 		}
 	};

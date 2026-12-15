@@ -29,7 +29,7 @@ import {
  * What a connection's provider must declare for an agent to think on it. Any provider that does is a
  * model key: which one is the owner's choice of connection, never this file's (models stage 1).
  */
-const thinksWith = 'ai.generate';
+export const thinksWith = 'ai.generate';
 
 export function thinkingFor(env: Env): Thinking {
 	const keys = modelKeys(env);

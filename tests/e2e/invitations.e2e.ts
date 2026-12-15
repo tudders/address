@@ -200,3 +200,91 @@ test('a protocol-relative redirect is refused as firmly as an absolute one', asy
 
 	await expect(page).toHaveURL(/127\.0\.0\.1:4173\/app$/);
 });
+
+// Q6: the Expo app never loads `/app`, so it asks for the same bootstrap over JSON. These drive only
+// the JSON API, as the app does, through a request context of their own (its own cookie jar).
+
+/** The headers a native client's auth requests carry: a trusted origin for Better Auth. */
+const authHeaders = { origin: 'http://127.0.0.1:4173' };
+
+/** Signs in with an email code through the API only: no page, no `/app`. */
+async function signInByApi(page: Page, email: string): Promise<void> {
+	const sent = await page.request.post('/api/auth/email-otp/send-verification-otp', {
+		data: { email, type: 'sign-in' },
+		headers: authHeaders
+	});
+	expect(sent.status(), await sent.text()).toBe(200);
+	const signedIn = await page.request.post('/api/auth/sign-in/email-otp', {
+		data: { email, otp: OTP },
+		headers: authHeaders
+	});
+	expect(signedIn.status(), await signedIn.text()).toBe(200);
+}
+
+async function bootstrapByApi(page: Page) {
+	const response = await page.request.post('/api/session/bootstrap', { data: {} });
+	expect(response.status(), await response.text()).toBe(200);
+	return response.json();
+}
+
+test('a phone-only sign-up gets an organisation of its own from the bootstrap', async ({
+	browser
+}) => {
+	const phone = await newSession(browser);
+	await signInByApi(phone, uniqueEmail('phone'));
+
+	// Signed in, but no organisation yet: the agents API says so.
+	const before = await phone.request.get('/api/agents');
+	expect(before.status()).toBe(403);
+	expect((await before.json()).error.code).toBe('no_organisation');
+
+	const first = await bootstrapByApi(phone);
+	expect(first).toEqual({ status: 'active', organizationId: expect.any(String) });
+	expect((await phone.request.get('/api/agents')).status()).toBe(200);
+
+	// Again: the same organisation, nothing new made.
+	expect(await bootstrapByApi(phone)).toEqual(first);
+});
+
+test('a phone-only invitee is sent to the invitation, accepts it, and joins the inviting organisation', async ({
+	browser
+}) => {
+	const adminPage = await newSession(browser);
+	await signInFresh(adminPage, uniqueEmail('owner'));
+	const born = await adminPage.request.post('/api/agents', {
+		data: { name: 'Scout', purpose: 'Tests the phone bootstrap.' }
+	});
+	expect(born.status()).toBe(201);
+	const scout = (await born.json()).agent.id;
+	const inviteeEmail = uniqueEmail('invitee');
+	const invitationId = await invite(adminPage, inviteeEmail, 'user');
+
+	const phone = await newSession(browser);
+	await signInByApi(phone, inviteeEmail);
+	expect(await bootstrapByApi(phone)).toEqual({ status: 'invited', invitationId });
+	// Still invited, and still no organisation of their own, however often the app asks.
+	expect(await bootstrapByApi(phone)).toEqual({ status: 'invited', invitationId });
+	expect((await phone.request.get('/api/agents')).status()).toBe(403);
+
+	// The invitation, as the app shows it, then accepted through Better Auth's own endpoint.
+	const shown = await phone.request.get(`/api/auth/organization/get-invitation?id=${invitationId}`);
+	expect(shown.status(), await shown.text()).toBe(200);
+	expect(await shown.json()).toMatchObject({ email: inviteeEmail, role: 'user' });
+	const accepted = await phone.request.post('/api/auth/organization/accept-invitation', {
+		data: { invitationId },
+		headers: authHeaders
+	});
+	expect(accepted.status(), await accepted.text()).toBe(200);
+	const organizationId = (await accepted.json()).member.organizationId;
+	const active = await phone.request.post('/api/auth/organization/set-active', {
+		data: { organizationId },
+		headers: authHeaders
+	});
+	expect(active.status(), await active.text()).toBe(200);
+
+	// In the inviting organisation: its agent is listed, and the bootstrap agrees.
+	const agents = await phone.request.get('/api/agents');
+	expect(agents.status()).toBe(200);
+	expect((await agents.json()).items.map((agent: { id: string }) => agent.id)).toEqual([scout]);
+	expect(await bootstrapByApi(phone)).toEqual({ status: 'active', organizationId });
+});

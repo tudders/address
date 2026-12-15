@@ -260,6 +260,7 @@ export async function consumeExtraction(
 			microUsd: 0,
 			lagMs,
 			dropped: 0,
+			tool: null,
 			...fields
 		});
 		return fields.outcome;

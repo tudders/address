@@ -1,4 +1,4 @@
-import type { ThinkingMessage } from './model';
+import type { ThinkingMessage, ToolCall } from './model';
 
 // What goes into a thought, and who may direct the agent through it. See ADR 0005.
 //
@@ -29,6 +29,23 @@ export interface InstructionPart {
 export interface SelfPart {
 	readonly trust: 'self';
 	readonly content: string;
+	/** The calls this step of the agent made (recall R2). Its own words: never wrapped, never screened. */
+	readonly toolCalls?: readonly ToolCall[];
+}
+
+/**
+ * The answer to one tool call (recall R2, ADR 0005 as amended 2026-12-15). `data` is what the
+ * platform wrote: ids, keys, dates, labels, counts, and quotations of the owner's and the agent's
+ * own words. Sent as is. `content` is text from outside the trust boundary the answer carries (a
+ * post, a stranger's words); `data` refers to piece i as `{ "content": i }`. Each piece is screened
+ * once per thought and spotlighted with the thought's boundary.
+ */
+export interface ToolResultPart {
+	readonly trust: 'tool';
+	readonly callId: string;
+	readonly name: string;
+	readonly data: string;
+	readonly content: readonly { readonly source: string; readonly text: string }[];
 }
 
 /** Text from outside the trust boundary. Always delivered as a labelled user-role block. */
@@ -39,7 +56,7 @@ export interface ContentPart {
 	readonly content: string;
 }
 
-export type PromptPart = InstructionPart | ContentPart | SelfPart;
+export type PromptPart = InstructionPart | ContentPart | SelfPart | ToolResultPart;
 
 export const verdicts = ['clean', 'suspect', 'unknown'] as const;
 export type Verdict = (typeof verdicts)[number];
@@ -61,6 +78,11 @@ export interface ScreenedPart {
 	/** A content part's source; `instruction` for a screened instruction. */
 	readonly source: string;
 	readonly screening: Screening;
+	/**
+	 * For a tool part's content piece (recall R2): the piece's index in it. `trust` is then `content`
+	 * and `source` the piece's source.
+	 */
+	readonly piece?: number;
 }
 
 export const promptRules = { sourceMax: 120 } as const;
@@ -134,13 +156,14 @@ export function spotlight(
 	screenings: ReadonlyMap<number, Screening>,
 	boundary: string
 ): ThinkingMessage[] {
-	const messages: ThinkingMessage[] = parts.map((part, index) =>
-		part.trust === 'instruction'
-			? { role: part.role, content: part.content }
-			: part.trust === 'self'
-				? { role: 'assistant', content: part.content }
-				: { role: 'user', content: wrap(part, screenings.get(index), boundary) }
-	);
+	const messages: ThinkingMessage[] = parts.map((part, index) => {
+		if (part.trust === 'instruction') return { role: part.role, content: part.content };
+		if (part.trust === 'self') return { role: 'assistant', content: part.content };
+		// Recall R2, workstream A: a tool part becomes a `tool` message. `checkPrompt` refuses one
+		// until then, so this is never reached.
+		if (part.trust === 'tool') throw new Error('R2: not built (workstream A)');
+		return { role: 'user', content: wrap(part, screenings.get(index), boundary) };
+	});
 	if (!parts.some((part) => part.trust === 'content')) return messages;
 
 	const guidance = guidanceFor(boundary);

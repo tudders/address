@@ -33,7 +33,11 @@ const completed: InteractionPoint = {
 	platformPaidMicroUsd: 12.95,
 	latencyMs: 830,
 	liveCalls: 0,
-	firstTokenMs: null
+	firstTokenMs: null,
+	steps: 0,
+	recallCalls: 0,
+	recallRowsRead: 0,
+	reads: 0
 };
 
 const allowed: SecurityPoint = {
@@ -305,7 +309,8 @@ describe('recall (recall R1)', () => {
 		rowsRead: 9,
 		microUsd: 52,
 		lagMs: 61_000,
-		dropped: 1
+		dropped: 1,
+		tool: null
 	};
 
 	it('writes a batch as the agent, its kind and outcome, and the eight documented numbers', () => {

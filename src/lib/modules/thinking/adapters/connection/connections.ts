@@ -1,4 +1,9 @@
-import type { ReasoningEffort, ThinkingMessage } from '../../domain/model';
+import type {
+	ReasoningEffort,
+	ThinkingMessage,
+	ToolChoice,
+	ToolDefinition
+} from '../../domain/model';
 
 // What thinking needs from a model key, supplied by composition from `integrations` (the only place
 // the two modules meet). A key is a connection to any provider that declares the `ai.generate`
@@ -18,6 +23,11 @@ export interface ConverseRequest {
 	readonly sealed: string;
 	readonly model: string;
 	readonly messages: readonly ThinkingMessage[];
+	/** Recall R2: as `chat.converse` takes them. */
+	readonly tools?: readonly ToolDefinition[];
+	readonly toolChoice?: ToolChoice;
+	/** Recall R2, decision 4: `chat.converse`'s `webSearch`, offered for the model to use or not. */
+	readonly webSearch?: { readonly maxResults?: number };
 	readonly maxTokens: number;
 	/** Already fitted to the model; absent leaves the model its default. */
 	readonly reasoning?: ReasoningEffort;

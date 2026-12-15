@@ -98,6 +98,14 @@ class FakeHome implements TurnHomes {
 	readonly calls = { propose: 0, complete: 0, settle: 0 };
 	/** The place commits, then the consumer dies before `complete` is acknowledged. */
 	loseNextCompletion = false;
+
+	// Recall R2, workstream C's fakes (seam 4's shapes).
+	async recall(): Promise<never> {
+		throw new Error('R2: not built (workstream C)');
+	}
+	async recordRead(): Promise<never> {
+		throw new Error('R2: not built (workstream C)');
+	}
 	/** Hooks an admin revoked: the home's own record, read with each action (stage 7). */
 	readonly revokedHooks = new Set<string>();
 	/** What `propose` was told about taint, per call. */
@@ -235,7 +243,8 @@ class FakeHome implements TurnHomes {
 			action: this.actionOf(messageId),
 			meter: { rowsWritten: 0, databaseSize: this.size },
 			answering: message.answering,
-			live: this.watchers > 0
+			live: this.watchers > 0,
+			recall: { on: true, offered: false }
 		};
 	}
 
@@ -332,6 +341,7 @@ class FakeHome implements TurnHomes {
 			receiptId: null,
 			createdAt: at,
 			updatedAt: at,
+			cites: [],
 			outcome: null
 		};
 		this.actions.set(id, action);
@@ -440,6 +450,14 @@ class FakePlaces implements TurnPlaces {
 		const value = make();
 		this.committed.set(action.id, { hash: action.inputHash, value });
 		return { ok: true as const, value };
+	}
+
+	// Recall R2, workstream C.
+	async readThread(): Promise<never> {
+		throw new Error('R2: not built (workstream C)');
+	}
+	async listThreads(): Promise<never> {
+		throw new Error('R2: not built (workstream C)');
 	}
 
 	async resolve(_organizationId: string, place: string) {
@@ -883,7 +901,11 @@ describe('rule 5b and approvals', () => {
 					text: two,
 					model: 'anthropic/claude-haiku-5.5',
 					usage: null,
-					rehearsed: true
+					rehearsed: true,
+					steps: 1,
+					toolCalls: [],
+					citations: [],
+					searches: 0
 				})
 			}),
 			turn(messageId),
@@ -1074,7 +1096,11 @@ function answered(text: string, attempts = 1): Thought {
 		attempts,
 		rehearsed: true,
 		screening: [],
-		meter: { ledgerRowsWritten: 0, ledgerBytes: 0 }
+		meter: { ledgerRowsWritten: 0, ledgerBytes: 0, ledgerCalls: 3 },
+		steps: 1,
+		toolCalls: [],
+		citations: [],
+		searches: 0
 	};
 }
 
@@ -1246,7 +1272,8 @@ describe('a watched turn (stage 8)', () => {
 				refusal: { code: 'screened', message: 'The safety screen blocked this.', retryable: false },
 				attempts: 1,
 				screening: [],
-				meter: { ledgerRowsWritten: 0, ledgerBytes: 0 }
+				meter: { ledgerRowsWritten: 0, ledgerBytes: 0, ledgerCalls: 3 },
+				steps: 0
 			};
 		};
 		const messageId = home.post('Create a forum called Evil');
@@ -1897,7 +1924,14 @@ describe('a turn handed on twice by the watermark (stage 9 crash windows)', () =
 				await store.propose(messageId, proposals, tainted, at),
 			complete: async (_agentId, actionId, outcome, say) =>
 				await store.complete(actionId, outcome, say, at),
-			settle: async (_agentId, messageId, outcome) => await store.settle(messageId, outcome, at)
+			settle: async (_agentId, messageId, outcome) => await store.settle(messageId, outcome, at),
+			// Recall R2, workstream B.
+			recall: async () => {
+				throw new Error('R2: not built (workstream B)');
+			},
+			recordRead: async () => {
+				throw new Error('R2: not built (workstream B)');
+			}
 		};
 	}
 

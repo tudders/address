@@ -55,12 +55,14 @@ const settingsBody = createValidator<SettingsBody>({
 				additionalProperties: false
 			}
 		},
-		connectionId: { type: ['string', 'null'], maxLength: 200 }
+		// Cabidela has no type arrays: `['string', 'null']` refused every string, so a key could never
+		// be chosen through this API. A string or null, spelled as two whole branches.
+		connectionId: { anyOf: [{ type: 'string', minLength: 1, maxLength: 200 }, { type: 'null' }] }
 	},
 	required: ['dailyBudgetMicroUsd', 'routes'],
 	additionalProperties: false,
 	errorMessage:
-		'Send dailyBudgetMicroUsd (a whole number of micro-dollars) and routes ([{ task, models }]).'
+		'Send dailyBudgetMicroUsd (a whole number of micro-dollars), routes ([{ task, models }]), and optionally connectionId (a key, or null for none).'
 });
 
 export const PUT: RequestHandler = ({ request, locals, params, platform }) =>

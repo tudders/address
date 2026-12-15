@@ -84,6 +84,16 @@ export interface TurnContext {
 	 * row. False: nobody is watching, and the turn relays no tokens.
 	 */
 	readonly live: boolean;
+	/** Recall R2 (seam 4): set by the home (B) from the owner's settings and the root. */
+	readonly recall: {
+		/** The owner's recall setting. Off: no recall tools, and reads leave no pointer. */
+		readonly on: boolean;
+		/**
+		 * On, and the root is a member's chat message or an owner's mail: the recall tools and
+		 * `read_thread` are offered. Never for a hook's turn (ADR 0005 rule 5c, decision 7).
+		 */
+		readonly offered: boolean;
+	};
 }
 
 /** A turn is tainted when it reads content, or a reply a tainted turn wrote. */

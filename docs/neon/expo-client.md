@@ -39,18 +39,22 @@ These already hold for the places API, and every new endpoint follows them.
 - **Every write leaves a receipt** recording who did what, and what caused it. The app can always ask
   "how did this happen?".
 
-## Signing in: Built for web, needs one addition for native
+## Signing in: Built, web and native (bootstrap since 2026-12-15)
 
 Auth is [Better Auth](https://www.better-auth.com) with passwordless email OTP and organisations,
 mounted at `/api/auth/*`:
 
-| Step              | Endpoint                                         | Body                         |
-| ----------------- | ------------------------------------------------ | ---------------------------- |
-| Send a code       | `POST /api/auth/email-otp/send-verification-otp` | `{ email, type: "sign-in" }` |
-| Sign in with it   | `POST /api/auth/sign-in/email-otp`               | `{ email, otp }`             |
-| Who am I          | `GET /api/auth/get-session`                      | —                            |
-| Pick organisation | `POST /api/auth/organization/set-active`         | `{ organizationId }`         |
-| Sign out          | `POST /api/auth/sign-out`                        | —                            |
+| Step                   | Endpoint                                         | Body                         |
+| ---------------------- | ------------------------------------------------ | ---------------------------- |
+| Send a code            | `POST /api/auth/email-otp/send-verification-otp` | `{ email, type: "sign-in" }` |
+| Sign in with it        | `POST /api/auth/sign-in/email-otp`               | `{ email, otp }`             |
+| Set up an organisation | `POST /api/session/bootstrap`                    | `{}`                         |
+| Who am I               | `GET /api/auth/get-session`                      | —                            |
+| Pick organisation      | `POST /api/auth/organization/set-active`         | `{ organizationId }`         |
+| Show an invitation     | `GET /api/auth/organization/get-invitation?id=`  | —                            |
+| Accept it              | `POST /api/auth/organization/accept-invitation`  | `{ invitationId }`           |
+| Decline it             | `POST /api/auth/organization/reject-invitation`  | `{ invitationId }`           |
+| Sign out               | `POST /api/auth/sign-out`                        | —                            |
 
 The session is a cookie, and native apps have no cookie jar that survives restarts. The standard fix
 is Better Auth's Expo integration: a server plugin (`@better-auth/expo`) plus `expoClient` in the
@@ -72,6 +76,52 @@ Related decisions:
 
 CORS is not configured, and a native app doesn't need it. Expo **web** would, because it runs on
 another origin. Keep Expo web out of scope unless it matters.
+
+### The organisation bootstrap: Built (2026-12-15)
+
+Every `/api/agents/**` and `/api/thinking/**` call needs a session with an active organisation, and
+a brand new account has none. The web console gives it one when `/app` loads; the app asks for the
+same thing with `POST /api/session/bootstrap`. Call it right after signing in, and on a cold start
+whenever the session's `activeOrganizationId` is null. **Never call `organization.create()`
+yourself**: the bootstrap is what keeps an invited person out of an organisation of their own.
+
+It runs the web's own rule, in this order, and answers 200 with one of:
+
+```jsonc
+{ "status": "active", "organizationId": "…" }   // already active; or the first organisation
+                                                  // they belong to, now active; or, for someone
+                                                  // with no membership and no invitation, a new
+                                                  // organisation of their own, now active
+{ "status": "invited", "invitationId": "…" }    // a pending invitation is waiting: nothing was made
+{ "status": "unresolved" }                       // no organisation could be made: try again later
+```
+
+- **`invited`:** show the invitation: `GET /api/auth/organization/get-invitation?id=<invitationId>`
+  gives `organizationName`, `role`, and `email`.
+  - To join, send `{ invitationId }` to `POST /api/auth/organization/accept-invitation`, then send
+    the answer's `member.organizationId` to `POST /api/auth/organization/set-active`, as the web
+    invitation page does. Accepting alone doesn't refresh the session's cached copy.
+  - To decline, send `{ invitationId }` to `POST /api/auth/organization/reject-invitation`, then
+    call the bootstrap again: it now gives them an organisation of their own.
+  - Until they choose, every bootstrap answers `invited` again. An invitation sent to another
+    address is refused by Better Auth ("recipient"); an expired one no longer counts, and the
+    bootstrap moves on.
+- **Store the cookies it sets.** Making an organisation active sets new session cookies on the
+  bootstrap's answer, and the session is cached in a cookie for up to a minute. Call it through the
+  auth client so `expoClient` keeps them, with an absolute URL (a relative one resolves under
+  `/api/auth`):
+
+  ```ts
+  await authClient.$fetch(`${server}/api/session/bootstrap`, { method: 'POST', body: {} });
+  ```
+
+  With a plain `fetch`, the app keeps sending the old cookie and can read `403 no_organisation` for
+  up to a minute.
+
+- Errors: `unauthenticated` 401 (no session), `invalid_request` 400 (a body other than `{}`),
+  `unsupported_media_type` 415. On a 500, retry: an invitation lookup that did not answer stops the
+  bootstrap and never falls through to making an organisation.
+- It is safe to call as often as you like: an active session is answered at once, from the session.
 
 ## What exists today (Built)
 
@@ -191,12 +241,13 @@ organisation's is 404 `not_found`. Any member can read; changing settings takes 
 admin. The web console has the same things at `/app/agents/<id>/thinking` (one agent) and
 `/app/settings/thinking` (the overview).
 
-| Method | Path                                     | Body                              | Success                                       |
-| ------ | ---------------------------------------- | --------------------------------- | --------------------------------------------- |
-| GET    | `/api/thinking/agents/<id>/settings`     | —                                 | `AgentThinking`                               |
-| PUT    | `/api/thinking/agents/<id>/settings`     | `{ dailyBudgetMicroUsd, routes }` | `AgentThinking` (as stored)                   |
-| GET    | `/api/thinking/agents/<id>/usage?days=7` | —                                 | `AgentUsage` for today and `days` days (1–31) |
-| GET    | `/api/thinking/usage?days=7`             | —                                 | `Overview`: every agent, one read             |
+| Method | Path                                       | Body                                             | Success                                       |
+| ------ | ------------------------------------------ | ------------------------------------------------ | --------------------------------------------- |
+| GET    | `/api/thinking/agents/<id>/settings`       | —                                                | `AgentThinking`                               |
+| PUT    | `/api/thinking/agents/<id>/settings`       | `{ dailyBudgetMicroUsd, routes, connectionId? }` | `AgentThinking` (as stored)                   |
+| POST   | `/api/thinking/agents/<id>/models/refresh` | `{}`                                             | `AgentThinking`, on the list just read        |
+| GET    | `/api/thinking/agents/<id>/usage?days=7`   | —                                                | `AgentUsage` for today and `days` days (1–31) |
+| GET    | `/api/thinking/usage?days=7`               | —                                                | `Overview`: every agent, one read             |
 
 **Money is whole micro-US-dollars** (`1000000` = $1.00), so sums are exact and a $0.000019 chat reply
 is still visible. Prices are micro-USD **per million tokens**. Days are UTC calendar days; budgets
@@ -209,7 +260,8 @@ reset at midnight UTC.
   "settings": {                       // what this agent stored: overrides only
     "version": 1, "updatedAt": "…",   // version 0 and updatedAt null until first saved
     "dailyBudgetMicroUsd": 1000000,   // 0 pauses this agent's thinking
-    "routes": [{ "task": "plan", "models": ["anthropic/claude-opus-5.5"] }]
+    "routes": [{ "task": "plan", "models": ["anthropic/claude-opus-5.5"] }],
+    "key": { "connectionId": "…", "label": "My OpenRouter key" }  // null: no key chosen
   },
   "routes": [                         // every task, as it will actually run for this agent
     { "task": "reply", "label": "Chat reply", "description": "…",
@@ -219,18 +271,53 @@ reset at midnight UTC.
       "unlisted": [] }                // chosen models the provider no longer offers: skipped
     // … plan, summarise, classify, reason, extract
   ],
-  "models": [{ "id": "anthropic/claude-haiku-5.5", "name": "Claude Haiku 5.5", "maker": "anthropic",
-    "contextWindow": 1000000, "maxOutputTokens": 128000,
-    "capabilities": ["tools", "search", "vision", "reasoning", "structured-output"],
-    "tier": "economy",                // economy (input ≤ $1/M), standard (≤ $3/M), flagship
-    "free": false,
-    "pricing": { "input": 100000, "output": 500000, "cachedInput": 10000, "cacheWrite": 125000,
-                 "longContext": { "aboveInputTokens": 100000, "input": 500000, "…": 0 } } }],
+  "models": [Model],                  // the key's list: see Model below
   "list": { "provider": "openrouter", "listedAt": "…", "stale": false }, // null: no key, or unreadable
-  "keys": [{ "connectionId": "…", "label": "My OpenRouter key" }],
+  "keys": [{ "connectionId": "…", "label": "My OpenRouter key" }],  // active model keys to choose from
   "keyConnected": true,               // this agent has a model key chosen
   "rehearsal": false,                 // dev only: no key, answers are simulated, no model called
   "canChange": true                   // whether this caller may PUT
+}
+
+// Model: everything the web picker shows. A field the provider does not give is absent (never
+// null or guessed); `tools`, `search`, and `reasoning` are always there, with `supported`.
+{
+  "id": "anthropic/claude-haiku-5.5",
+  "version": "anthropic/claude-haiku-5.5-20261001", // the dated id behind an alias
+  "name": "Claude Haiku 5.5", "maker": "anthropic",
+  "description": "…",                 // the provider's words; can be a long paragraph
+  "released": "2026-10-01", "retires": "2027-10-01", "knowledgeCutoff": "2026-06-01", // ISO dates
+  "openWeights": false, "moderated": true,
+  "contextWindow": 1000000,
+  "maxOutputTokens": 128000,          // the context window when the provider gives none
+  "perRequestLimits": { "images": 20 },
+  "capabilities": ["tools", "search", "vision", "reasoning", "structured-output"], // badges
+  "tier": "economy",                  // economy (input ≤ $1/M), standard (≤ $3/M), flagship
+  "free": false,                      // every price zero
+  "modalities": { "input": ["text", "image"], "output": ["text"] },
+  "tools": { "supported": true, "forced": true, "parallel": true, "strict": false },
+  "search": { "supported": true, "options": true },  // native web search; its price is otherPrices.perSearch
+  "reasoning": {
+    "supported": true,
+    "mandatory": true,                // "always reasons": it can't be turned off
+    "efforts": ["low", "medium", "high"], // of none minimal low medium high xhigh max; absent: not said
+    "defaultEffort": "medium", "returnsText": true
+  },
+  "structure": { "schema": true, "json": true },     // `schema` is the structured-output badge
+  "sampling": ["temperature", "stop"],
+  "pricing": { "input": 100000, "output": 500000, "cachedInput": 10000, "cacheWrite": 125000,
+               "longContext": { "aboveInputTokens": 200000, "input": 200000, "output": 1000000,
+                                "cachedInput": 20000, "cacheWrite": 250000 } },
+  "otherPrices": {                    // micro-USD per million tokens, except the two "each" prices
+    "cacheWrite1h": 200000, "reasoning": 500000, "audioIn": 0, "audioOut": 0, "imageIn": 0,
+    "imageOut": 0,
+    "perRequest": 2000,               // micro-USD each call
+    "perSearch": 10000                // micro-USD each web search
+  },
+  "evidence": [                       // what the provider publishes about quality, with its source
+    { "source": "Artificial Analysis", "name": "Intelligence index", "value": 41, "general": true },
+    { "source": "Design Arena", "name": "elo", "value": 1210, "rank": 4, "category": "website" }
+  ]
 }
 
 // AgentUsage: exact, from the agent's own ledger
@@ -267,6 +354,24 @@ reset at midnight UTC.
 - **The model list is the provider's own** (models stage 1, 2026-12-14): read on the agent's key,
   cached about 6 hours, and only models that can call tools and search the web. `models` holds only
   those. Each task's `default` is chosen from it by rule, not named in code.
+- **The provider's own entry is not sent.** The web picker's detail view also shows the provider's
+  raw list entry (`source`). It is the vendor's shape, unversioned, and differs per provider, so
+  nothing in the app could rely on it; everything in it that the product understands is already a
+  field above. There is no per-model endpoint: the list is the whole of what the app gets. Expect
+  `models` to be large (around 100 models, with descriptions); read it once per screen, not per
+  render.
+- **Refresh** (`POST …/models/refresh` with `{}`, admins only) reads the key's list from its provider
+  now, as the web page's "Refresh the list" does: after the provider adds a model, or to see whether
+  a failing list reads again. Every agent on the same key sees the new list. It answers 503
+  `models_unlisted` ("The model provider's list could not be read just now.") when the provider
+  can't be read, and the kept list stays in use; 409 `no_key` when the agent has no key.
+- **`connectionId` chooses the key** the agent thinks on (part of the contract since 2026-12-15): a
+  `connectionId` from `keys` chooses it, `null` removes the agent's key, and leaving it out keeps the
+  one it has. Choosing a key is checked against that key's list, so send the routes you want on the
+  new key (usually `routes: []`, the defaults): a route the new provider does not offer is 400
+  `invalid_settings` and nothing is saved. A key that is not one of the organisation's active model
+  keys is 400 `invalid_settings` ("That key is not an active connection here."). A key whose list
+  can't be read yet can still be chosen with unchanged routes. To add keys, see "Model keys" below.
 - **PUT replaces** the agent's routes and budget. `models` must be ones listed in `models` (1–4 per
   task, no repeats) and have what the task needs (`plan` needs `structured-output`); `task` is a
   known task or any `^[a-z][a-z0-9-]{0,31}$` kind (unrouted kinds borrow `reply`). A route equal to
@@ -278,14 +383,69 @@ reset at midnight UTC.
   exact figure, read that agent's usage.
 - Errors: `invalid_request` 400 (shape, unknown field such as `agents` or `organizationId`),
   `invalid_settings` 400 (a rule, with a message to show, e.g. "\"x/y\" is not offered by this
-  provider."), `forbidden` 403 (not an admin), `not_found` 404 (no such agent here),
-  `ledger_unavailable` 503 (retry), `unsupported_media_type` 415.
+  provider."), `forbidden` 403 (not an admin), `not_found` 404 (no such agent here), `no_key` 409
+  (refresh with no key), `models_unlisted` 503 (refresh: the provider's list can't be read; retry
+  later), `ledger_unavailable` 503 (retry), `unsupported_media_type` 415.
 - A chat message that was not answered for a budget or key reason carries the reason as its
   `refused` status (see Chat below); the same refusal appears in the agent's `recent` with
   `outcome: "refused"` and `refusal` set to one of `no_key`, `key_rejected`, `budget_used`,
   `no_model`, `too_long`, `screened`, `models_failed`, `ledger_unavailable`. `screened` means a
   safety screen in front of the model blocked the prompt or the answer as a likely attempt to
   manipulate the agent; show its message, and don't retry unchanged.
+
+### Model keys: Built (2026-12-15)
+
+An agent thinks on a **model key**: the organisation's connection to a model provider, holding the
+owner's own API key (purpose principle 6). A phone-only admin can connect one, test it, and revoke
+it here, and then choose it for each agent with `connectionId` (Thinking, above). Same auth as the
+other endpoints: 401 `unauthenticated`, 403 `no_organisation`. Any member can list keys and
+providers; connecting, testing, and revoking take an organisation admin (403 `forbidden`).
+
+| Method | Path                                               | Body                                | Success                                 |
+| ------ | -------------------------------------------------- | ----------------------------------- | --------------------------------------- |
+| GET    | `/api/integrations/model-providers`                | —                                   | `{ items: ModelProvider[] }`            |
+| GET    | `/api/integrations/model-keys`                     | —                                   | `{ items: ModelKey[] }`, newest first   |
+| POST   | `/api/integrations/model-keys`                     | `{ provider, credentials, label? }` | 201 `{ key: ModelKey }`                 |
+| POST   | `/api/integrations/model-keys/<connectionId>/test` | `{}`                                | `{ key: ModelKey }`                     |
+| DELETE | `/api/integrations/model-keys/<connectionId>`      | —                                   | `{ key: ModelKey, agents }` (`revoked`) |
+
+```jsonc
+// ModelProvider: a provider whose key can be typed in. Ask for each field in `fields`.
+{ "id": "openrouter", "name": "OpenRouter", "fields": ["apiKey"] }
+// ModelKey. Never carries the key itself, before or after it is stored.
+{ "connectionId": "…", "provider": "openrouter", "providerName": "OpenRouter",
+  "label": "My OpenRouter key",     // what the admin called it; the provider's name if not given
+  "status": "active | expired | error | revoked",
+  "createdAt": "…", "updatedAt": "…" }
+```
+
+- **Connecting** sends the key to the provider to check it before anything is stored:
+  `{ "provider": "openrouter", "label": "My key", "credentials": { "apiKey": "sk-or-…" } }`.
+  `credentials` holds exactly the provider's `fields`, as strings (up to 4,096 characters each).
+  Treat the key as a secret on the phone: send it once, never store it, and never show it again;
+  no answer ever returns it. Then choose it for an agent: `PUT /api/thinking/agents/<id>/settings`
+  with its `connectionId` (it appears in that agent's `keys` at once).
+- **Only providers that take a typed key** are listed and connectable. A provider that signs in
+  through a browser (OAuth) can't be finished from a JSON body, and none of today's model providers
+  needs one; when one does, the app would open the web console for it.
+- **The list** leaves revoked keys out. `status` other than `active` means the provider refused the
+  key at its last test or use: test it again, or connect a new one and revoke the old. There is no
+  "replace the key" here yet (the web console has it).
+- **Testing** asks the provider whether the key still works and records the answer: accepted makes
+  it `active`, refused makes it `error` (400 `key_rejected`). An outage or rate limit changes
+  nothing (503 `provider_unavailable`).
+- **Revoking** destroys the stored key at once, keeps the key's record as `revoked`, and takes it from
+  every agent thinking on it (`agents` is how many): those agents have no key until another is
+  chosen, and their next turn is refused `no_key`. The key's kept model list is forgotten. Revoking
+  twice answers the same. If an agent could not be told, the answer is 503 `agents_unreachable`
+  ("Revoked …, but some agents could not be told and may still use it. Revoke it again to finish."):
+  the key itself is already revoked; send the same DELETE again.
+- Errors: `invalid_request` 400 (shape, an unknown field, a credential field the provider doesn't
+  declare, or no credential field at all), `invalid_key` 400 (an unknown or non-model provider, or a
+  blank field: show `message`), `key_rejected` 400 (the provider refused the key: show `message`),
+  `forbidden` 403, `not_found` 404 (no such key here, another organisation's, or not a model key),
+  `provider_unavailable` 503 (retry), `agents_unreachable` 503 (repeat the DELETE),
+  `unsupported_media_type` 415. Neither list takes a query (400 `invalid_request`).
 
 ## Chat: send, history, and the live socket Built (2026-12-13); push Planned
 
@@ -737,9 +897,15 @@ such agent, another organisation's, or no such item), 503 `home_unavailable`.
    See "Chat" above.
    **Done (2026-12-09).** The unified inbox (search and recall across channels) and the agent's
    signed webhook. See "Inbox" above. Email waits for an agent domain.
-4. Queue, consumer, owner key, and the model reply. This step needs the model-key decision.
+4. **Done (2026-12-09 to 2026-12-14).** Queue, consumer, owner key, and the model reply (agents
+   stage 6), and each agent's models from its key's own list (models stage 1).
 5. **Done (2026-12-13), streaming.** The live socket, token previews, the latest-messages read, and
    strict cursors. See "Chat" above. Push notifications are still to come.
+6. **Done (2026-12-15), phone-only setup.** The organisation bootstrap ("Signing in"), model keys,
+   and the full model picker with refresh and `connectionId` ("Thinking"). An account can now go
+   from sign-up to a thinking agent without the web console.
+7. Next, waiting on Sam's decisions in `questions.md`: push devices (Q11), then the activity feed
+   and its read state (Q3, Q10), then artifacts (Q7–Q9).
 
 ## Things the app should not do
 

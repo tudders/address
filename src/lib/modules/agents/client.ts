@@ -35,7 +35,19 @@ export {
 	type SnippetPart,
 	type Trust
 } from './domain/item';
-export type { ClaimView, ItemExtraction, NodeView, NotExtractedReason } from './domain/recall';
+export {
+	defaultRecallSettings,
+	type CitedRead,
+	type ClaimView,
+	type ItemExtraction,
+	type NodeView,
+	type NotExtractedReason,
+	type ReadPointerView,
+	type RecallChange,
+	type RecallSettings,
+	type RecallStatus,
+	type TurnRecall
+} from './domain/recall';
 export {
 	hookRules,
 	hookTools,

@@ -32,6 +32,11 @@ export interface UsageRecord {
 	readonly outcome: Outcome;
 	readonly refusal: RefusalCode | null;
 	readonly at: Date;
+	/**
+	 * Model calls the record covers (recall R2, ledger migration 6): more than 1 for a thought of
+	 * several steps on one reservation; 1 for every record before it.
+	 */
+	readonly calls: number;
 }
 
 /** A running total for one day, agent, model, and task. The ledger keeps these as it records. */

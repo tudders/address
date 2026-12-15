@@ -5,15 +5,21 @@ import {
 	estimateInputTokens,
 	fitReasoning,
 	noTokens,
+	type Citation,
 	type ModelId,
-	type ModelProfile
+	type ModelProfile,
+	type ToolCall,
+	type ToolDefinition
 } from '../domain/model';
 import {
 	checkPrompt,
 	spotlight,
+	type ContentPart,
+	type InstructionPart,
 	type PromptPart,
 	type ScreenedPart,
-	type Screening
+	type Screening,
+	type ToolResultPart
 } from '../domain/prompt';
 import { refusal, type Refusal } from '../domain/refusal';
 import { chainFor, type StoredSettings } from '../domain/routing';
@@ -49,7 +55,41 @@ export interface ThinkInput {
 	 * `Thought.text` is the answer. A listener that throws is ignored.
 	 */
 	readonly onText?: (delta: string, attempt: number) => void;
+	/**
+	 * Tools the model may call (recall R2). With tools, a thought is a loop of model calls on one
+	 * reservation (`plan.md`, "R2", and `r2-contracts.md`, seam 2). Without, it is one call, as before.
+	 */
+	readonly tools?: readonly ToolDefinition[];
+	/** Runs a step's tool calls. Required with `tools`. Throwing ends the thought (after settling). */
+	readonly onToolCalls?: (calls: readonly ToolCall[], step: StepInfo) => Promise<ToolStep>;
+	/** Model calls that may answer, 1–`thinkRules.maxSteps`. Default 1. */
+	readonly maxSteps?: number;
+	/** The share of the daily cap this thought may reach, (0, 1]; default 1. The backlog asks 0.5. */
+	readonly budgetShare?: number;
+	/**
+	 * Offer native web search on every step; the model decides whether to search (recall R2,
+	 * decision 4). Its cost is reserved (`searchRules`) and recorded like any other.
+	 */
+	readonly webSearch?: boolean;
 }
+
+/** Which step of a thought's loop a tool call came from (recall R2). */
+export interface StepInfo {
+	/** 1-based. */
+	readonly step: number;
+	readonly maxSteps: number;
+}
+
+/** What the caller did with a step's tool calls (recall R2). */
+export type ToolStep =
+	/** One result per call, in the calls' order. `last`: the next step may call no tool. */
+	| {
+			readonly kind: 'continue';
+			readonly results: readonly ToolResultPart[];
+			readonly last?: boolean;
+	  }
+	/** The caller has what it needs (an action): the thought ends with this step's calls. */
+	| { readonly kind: 'stop' };
 
 /**
  * What the thought cost the agent's ledger, summed over every attempt (agents stage 6 meters):
@@ -58,6 +98,11 @@ export interface ThinkInput {
 export interface ThoughtMeter {
 	readonly ledgerRowsWritten: number;
 	readonly ledgerBytes: number;
+	/**
+	 * Ledger requests made: settings reads, reserves, extends, settles (recall R2). The turn's meter
+	 * takes it from here instead of deriving it from `attempts`.
+	 */
+	readonly ledgerCalls: number;
 }
 
 export type Thought = (
@@ -76,6 +121,15 @@ export type Thought = (
 			readonly rehearsed: boolean;
 			/** What the screen said about each screened part, for the caller to record. */
 			readonly screening: readonly ScreenedPart[];
+			/** The last step's calls (recall R2); [] when it answered in text. */
+			readonly toolCalls: readonly ToolCall[];
+			/**
+			 * Every web source any step's answer drew on, by first appearance, one per url (recall R2,
+			 * decision 4). Not empty: the thought read the web, so the turn is tainted.
+			 */
+			readonly citations: readonly Citation[];
+			/** Web searches its calls reported, summed; 0 when none reported any. */
+			readonly searches: number;
 	  }
 	| {
 			readonly ok: false;
@@ -83,7 +137,11 @@ export type Thought = (
 			readonly attempts: number;
 			readonly screening: readonly ScreenedPart[];
 	  }
-) & { readonly meter: ThoughtMeter };
+) & {
+	readonly meter: ThoughtMeter;
+	/** Model calls that answered (recall R2): 1 or 0 for a thought with no tools. */
+	readonly steps: number;
+};
 
 /** Key and guardrail problems are not the model's; trying another model cannot help. */
 function stopsTheChain(failure: ModelFailure): Refusal['code'] | null {
@@ -97,16 +155,20 @@ const unscreened = (model: string): Screening => ({ verdict: 'unknown', model })
 
 export const thinkRules = {
 	/** How many times a thought re-reads settings that changed under it before refusing. */
-	settingsRereads: 2
+	settingsRereads: 2,
+	/** The most model calls any caller may ask one thought for (recall R2). */
+	maxSteps: 16
 } as const;
 
 async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promise<ScreenedPart[]> {
 	const chosen = input.messages
 		.map((part, index) => ({ part, index }))
 		// The agent's own words are never screened: they are not someone else's to inject through.
+		// A tool part's pieces are screened by the step loop (recall R2, workstream A).
 		.filter(
-			({ part }) =>
-				part.trust === 'content' || (input.screen === 'all' && part.trust === 'instruction')
+			(entry): entry is { part: ContentPart | InstructionPart; index: number } =>
+				entry.part.trust === 'content' ||
+				(input.screen === 'all' && entry.part.trust === 'instruction')
 		);
 	return Promise.all(
 		chosen.map(async ({ part, index }) => ({
@@ -138,23 +200,35 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	}
 	const problem = checkPrompt(input.messages);
 	if (problem) throw new InvalidThoughtError(problem);
+	if (
+		input.tools !== undefined ||
+		input.onToolCalls !== undefined ||
+		input.maxSteps !== undefined ||
+		input.budgetShare !== undefined ||
+		input.webSearch !== undefined
+	) {
+		// Recall R2, workstream A: the step loop, `budgetShare`, and web search.
+		throw new Error('R2: not built (workstream A)');
+	}
 
 	const scope = { organizationId: input.organizationId, agent: input.agent };
 	let screening: readonly ScreenedPart[] = [];
 	let ledgerRowsWritten = 0;
 	let ledgerBytes = 0;
+	let ledgerCalls = 0;
 	const metered = (meter: LedgerMeter | undefined) => {
 		if (!meter) return;
 		ledgerRowsWritten += meter.rowsWritten;
 		ledgerBytes = meter.databaseSize;
 	};
-	const meter = (): ThoughtMeter => ({ ledgerRowsWritten, ledgerBytes });
+	const meter = (): ThoughtMeter => ({ ledgerRowsWritten, ledgerBytes, ledgerCalls });
 	const refuse = (code: Refusal['code'], attempts = 0): Thought => ({
 		ok: false,
 		refusal: refusal(code),
 		attempts,
 		screening,
-		meter: meter()
+		meter: meter(),
+		steps: 0
 	});
 
 	// The models the agent can route over: its key's list, read once per thought (again only if the
@@ -179,6 +253,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	// null when the key's list cannot be read and none was kept: nothing can be routed, so nothing is
 	// called.
 	const readRoute = async () => {
+		ledgerCalls++;
 		const settings = await deps.settings.read(scope);
 		const models = await modelsFor(settings);
 		return { settings, chain: models && chainFor(settings, input.task, models, deps.now()) };
@@ -207,6 +282,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	let rereads = 0;
 	for (;;) {
 		let reservation;
+		ledgerCalls++;
 		try {
 			reservation = await deps.ledger.reserve({
 				...scope,
@@ -238,7 +314,14 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			continue;
 		}
 		if (!reservation.ok) {
-			return { ok: false, refusal: reservation.refusal, attempts, screening, meter: meter() };
+			return {
+				ok: false,
+				refusal: reservation.refusal,
+				attempts,
+				screening,
+				meter: meter(),
+				steps: 0
+			};
 		}
 
 		attempts++;
@@ -289,6 +372,7 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 				at: finished
 			};
 			let usage: UsageRecord | null = null;
+			ledgerCalls++;
 			try {
 				const { meter: settled, ...record } = await deps.ledger.settle(scope, settlement);
 				metered(settled);
@@ -306,10 +390,15 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 				attempts,
 				rehearsed: reservation.key === null,
 				screening,
-				meter: meter()
+				meter: meter(),
+				steps: 1,
+				toolCalls: [],
+				citations: [],
+				searches: 0
 			};
 		}
 
+		ledgerCalls++;
 		try {
 			const failed = await deps.ledger.settle(scope, {
 				reservationId: reservation.id,

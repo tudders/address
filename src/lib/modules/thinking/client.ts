@@ -11,6 +11,7 @@ export {
 	modelTiers,
 	reasoningEfforts,
 	tierOf,
+	type Citation,
 	type ModelCapability,
 	type ModelEvidence,
 	type ModelId,
@@ -18,7 +19,10 @@ export {
 	type ModelTier,
 	type ReasoningEffort,
 	type ThinkingMessage,
-	type TokenUsage
+	type TokenUsage,
+	type ToolCall,
+	type ToolChoice,
+	type ToolDefinition
 } from './domain/model';
 export type { ModelList } from './ports/model-catalogue';
 export {
@@ -29,6 +33,7 @@ export {
 	type ScreenedPart,
 	type SelfPart,
 	type Screening,
+	type ToolResultPart,
 	type Trust,
 	type Verdict
 } from './domain/prompt';

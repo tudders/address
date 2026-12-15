@@ -54,16 +54,30 @@ export {
 	isSelectable,
 	modelCapabilities,
 	modelTiers,
+	searchRules,
 	tierOf,
+	type Citation,
 	type ModelCapability,
 	type ModelProfile,
 	type ModelTier,
-	type ReasoningEffort
+	type ReasoningEffort,
+	type ThinkingMessage,
+	type ToolCall,
+	type ToolChoice,
+	type ToolDefinition
 } from './domain/model';
+export type { PromptPart, ToolResultPart } from './domain/prompt';
 export type { ModelList } from './ports/model-catalogue';
 export type { ModelConnections } from './adapters/connection/connections';
 export type { ChangeSettingsInput, RouteView, SettingsView } from './application/settings';
-export type { ThinkInput, Thought, ThoughtMeter } from './application/think';
+export {
+	thinkRules,
+	type StepInfo,
+	type ThinkInput,
+	type Thought,
+	type ThoughtMeter,
+	type ToolStep
+} from './application/think';
 export type {
 	AgentOverview,
 	BudgetView,

@@ -282,19 +282,75 @@ export function worstCaseCost(
 	});
 }
 
-export interface ThinkingMessage {
-	readonly role: 'system' | 'user' | 'assistant';
-	readonly content: string;
+/** A call the model made (recall R2). */
+export interface ToolCall {
+	readonly id: string;
+	readonly name: string;
+	/** JSON text, as the model wrote it. Never parsed by thinking. */
+	readonly arguments: string;
 }
+
+/** A tool the model may call (recall R2). */
+export interface ToolDefinition {
+	readonly name: string;
+	readonly description: string;
+	/** A JSON Schema for the arguments. */
+	readonly parameters: Readonly<Record<string, unknown>>;
+}
+
+/** Whether a step may call a tool. `none`: it must answer in text. */
+export type ToolChoice = 'auto' | 'none';
+
+/** A web source an answer drew on, when the model searched (recall R2, decision 4). */
+export interface Citation {
+	readonly url: string;
+	readonly title?: string;
+}
+
+/**
+ * What a model call that may search the web is reserved for, on top of its prompt and answer
+ * (recall R2, decision 4; workstream A). Each search is held at the model's `otherPrices.perSearch`
+ * plus `inputTokensPerSearch` prompt tokens at its input price. Measured 2026-12-15: one search
+ * call cost $0.04–0.06 and pulled 21–29k prompt tokens.
+ */
+export const searchRules = {
+	/** Searches held per call. A provider that searches more often than this is A's to report. */
+	searchesPerCall: 1,
+	/** Prompt tokens a search's results add, held at the input price. */
+	inputTokensPerSearch: 30_000
+} as const;
+
+export type ThinkingMessage =
+	| { readonly role: 'system' | 'user'; readonly content: string }
+	| {
+			readonly role: 'assistant';
+			/** May be '' when the model only called tools. */
+			readonly content: string;
+			readonly toolCalls?: readonly ToolCall[];
+	  }
+	/** The answer to one tool call, by the call's id. */
+	| { readonly role: 'tool'; readonly toolCallId: string; readonly content: string };
 
 /**
  * A deliberately generous token estimate made without a tokenizer: about three characters a token
  * plus a few tokens of framing per message. Real English runs nearer four characters a token, so
- * this over-reserves rather than under-reserves.
+ * this over-reserves rather than under-reserves. Tool calls' names and arguments count as
+ * characters, and so do the tools' schemas when given (recall R2).
  */
-export function estimateInputTokens(messages: readonly ThinkingMessage[]): number {
+export function estimateInputTokens(
+	messages: readonly ThinkingMessage[],
+	tools: readonly ToolDefinition[] = []
+): number {
 	let characters = 0;
-	for (const message of messages) characters += message.content.length;
+	for (const message of messages) {
+		characters += message.content.length;
+		if (message.role === 'assistant') {
+			for (const call of message.toolCalls ?? []) {
+				characters += call.name.length + call.arguments.length;
+			}
+		}
+	}
+	for (const tool of tools) characters += JSON.stringify(tool).length;
 	return Math.ceil(characters / 3) + messages.length * 4 + 8;
 }
 

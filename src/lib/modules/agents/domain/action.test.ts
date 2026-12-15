@@ -19,7 +19,8 @@ const action: Action = {
 	result: null,
 	receiptId: null,
 	createdAt: new Date(0),
-	updatedAt: new Date(0)
+	updatedAt: new Date(0),
+	cites: []
 };
 
 describe('an action', () => {
