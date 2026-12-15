@@ -384,8 +384,8 @@ the model decides; the only limits are the agent's budget and the turn's 13 mode
   holds the tokens only. A refusal is `budget_used`, as any other. **This is an estimate, not a
   worst case:** the model may search any number of times, so there is none to hold. The settle
   records what the searches really cost, so a thought can overshoot its hold by its searches, as it
-  can by a prompt estimate. The figures (1 search, 30,000 tokens a call) are provisional until E's
-  live run.
+  can by a prompt estimate. The figures (1 search, 30,000 tokens a call) were provisional until E's
+  live run; E set them to 4 searches of 10,000 tokens a call (`plan.md`, "Web search is held").
 - **Recorded:** a step's reported cost includes its searches. When the provider reports no cost,
   the catalogue price adds `searches × perSearch` to the tokens' price. `searches` is summed into
   the settled record's cost only, never a new column.

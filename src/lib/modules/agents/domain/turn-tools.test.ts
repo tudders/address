@@ -50,6 +50,12 @@ describe('the tools a turn offers', () => {
 });
 
 describe('reading a native call', () => {
+	it('drops a one-character tail term rather than refusing the look-up (recall R2 answer eval)', () => {
+		expect(read('tail', { terms: ['COMP2041', 'Lab', '1'] })).toMatchObject({
+			call: { tool: 'tail', terms: ['COMP2041', 'Lab'] }
+		});
+	});
+
 	it('reads each recall tool into its call', () => {
 		expect(read('resolve', { name: ' COMP2041 ' })).toEqual({
 			ok: true,

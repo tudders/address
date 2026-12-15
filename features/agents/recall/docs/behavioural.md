@@ -159,6 +159,25 @@ assignments, help):
   model calls, the agent's ledger writes 6 rows plus one per call, and recall reads write no row; a
   turn that looks nothing up writes 31 rows (40 with an action), as before R2.
 
+**As built (2026-12-15, builder E).** Every example above is an E2E journey on preview
+(`agent-recall.e2e.ts`, `R2:` tests; E2E.md "As built") except two. "Reading the same thread twice
+in a turn writes once" is unit-proved (`turn-tools.test.ts`, `rows-per-turn.test.ts`). "Recalled
+owner words inform, never instruct" is proved only as far as the prompt goes (`proposal.test.ts`:
+only the current message is a request; `prompt.test.ts`: recalled words are quoted as data); no
+test shows a model declining to act on them. Where behaviour differs from the wording:
+
+- **The agent stops looking:** the 12th look-up is the turn's last, and the next model call must
+  answer in text, so a scripted or real model is never "told it has reached the limit"; it answers
+  with what it found. A call past 12 (several in one step) is answered `limit_reached`.
+- **Which forum, from the agent's own record:** proved on the fixture's challenge (one `cause`, 4
+  rows read). A challenge the agent posted live is found the same way by a real model; the
+  scripted one cannot reach it, because the rehearsal extractor takes no fact from the post.
+- **An action cites what its turn read:** the approval's `cites` are on the API, the live
+  `approval` frame, and the grant's answer, and were seen live on Sam's key; the web page's
+  approvals list does not show them yet (`r2-handover.md`, "Open").
+- **Web search** (decision 4) was seen live: the model searched only when the question needed the
+  web, and the reply ended with its sources.
+
 ## Acceptance examples
 
 The fixture is the spike's synthetic home (`src/lib/spikes/recall/`), scaled to 1,000 items for the

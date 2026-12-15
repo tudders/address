@@ -1,0 +1,382 @@
+{
+	"note": "Acceptance question 1 on R1 1,000-item fixture (challengeBy agent), default plan route, 2026-12-15. Run 1 replayed rows read in workerd; run 2 kept each step.",
+	"runs": [
+		{
+			"question": "Which courses was I enrolled in, which of those had an assessment in July that was submitted 3 days late, where the late penalty is being challenged because of something read on one of the forums: which forum?",
+			"reply": "I couldn't finish looking this up in one turn.",
+			"outcome": "answered",
+			"modelCalls": 13,
+			"models": ["meta/muse-spark-1.2-contributor"],
+			"recall": {
+				"steps": 13,
+				"calls": [
+					{
+						"tool": "claims",
+						"rows": 18,
+						"rowsRead": 0,
+						"truncated": true,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "resolve",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 4,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "resolve",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 4,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "resolve",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					}
+				],
+				"reads": []
+			},
+			"rowsReadPerCall": [84, 1, 4, 18, 4, 19, 1, 4, 5, 5, 1, 5],
+			"rowsRead": 151,
+			"replayError": null,
+			"costUsd": 0.001835148,
+			"searches": 0,
+			"promptTokens": 96051
+		},
+		{
+			"question": "Which courses was I enrolled in, which of those had an assessment in July that was submitted 3 days late, where the late penalty is being challenged because of something read on one of the forums: which forum?",
+			"reply": "My first sweep didn't surface the late penalty details — I'll try a broader search for the submission records.",
+			"outcome": "answered",
+			"modelCalls": 5,
+			"models": ["meta/muse-spark-1.2-contributor"],
+			"recall": {
+				"steps": 5,
+				"calls": [
+					{
+						"tool": "claims",
+						"rows": 18,
+						"rowsRead": 0,
+						"truncated": true,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "tail",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "resolve",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "resolve",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 4,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "claims",
+						"rows": 4,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "tail",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "tail",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "tail",
+						"rows": 1,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": null
+					},
+					{
+						"tool": "tail",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": "limit_reached"
+					},
+					{
+						"tool": "reads",
+						"rows": 0,
+						"rowsRead": 0,
+						"truncated": false,
+						"error": "limit_reached"
+					}
+				],
+				"reads": []
+			},
+			"rowsReadPerCall": [],
+			"rowsRead": null,
+			"replayError": null,
+			"steps": [
+				{
+					"model": "meta/muse-spark-1.2-contributor",
+					"text": "Your question ties together courses, a July assessment and a forum challenge — I'll pull the records to pinpoint them.",
+					"truncated": false,
+					"toolCalls": [
+						{
+							"id": "call_01a2795fbef67014a68c2f597389d731",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"enrolled-in\",\"subject\":\"user:owner\"}"
+						}
+					],
+					"usage": {
+						"inputTokens": 3319,
+						"outputTokens": 281,
+						"cachedInputTokens": 2929,
+						"cacheWriteTokens": 0,
+						"costUsd": 0.000101058
+					}
+				},
+				{
+					"model": "meta/muse-spark-1.2-contributor",
+					"text": "",
+					"truncated": false,
+					"toolCalls": [
+						{
+							"id": "call_01a2795fcd1b756d8218d98ae355f2e3",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"submitted\",\"subject\":\"user:owner\"}"
+						},
+						{
+							"id": "call_01a2795fcdc572e1a7c88258d9e9099e",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"penalised\",\"subject\":\"user:owner\"}"
+						},
+						{
+							"id": "call_01a2795fce91773e8ea9b70f79cdda96",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"challenges\",\"subject\":\"user:owner\"}"
+						}
+					],
+					"usage": {
+						"inputTokens": 6194,
+						"outputTokens": 374,
+						"cachedInputTokens": 3313,
+						"cacheWriteTokens": 0,
+						"costUsd": 0.000369526
+					}
+				},
+				{
+					"model": "meta/muse-spark-1.2-contributor",
+					"text": "",
+					"truncated": false,
+					"toolCalls": [
+						{
+							"id": "call_01a2795fdd3177f8a29fe4843983b18b",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"July\",\"assessment\"]}"
+						},
+						{
+							"id": "call_01a2795fde0072a6a32f326f51496a9d",
+							"name": "resolve",
+							"arguments": "{\"name\":\"COMP2041\"}"
+						},
+						{
+							"id": "call_01a2795fdea276d7a525e16efb26462c",
+							"name": "resolve",
+							"arguments": "{\"name\":\"COMP2521\"}"
+						},
+						{
+							"id": "call_01a2795fdf477642830540488f59319c",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"has-assessment\",\"subject\":\"course:comp2041\"}"
+						},
+						{
+							"id": "call_01a2795fe01a726eb705995fe4e9f314",
+							"name": "claims",
+							"arguments": "{\"predicate\":\"has-assessment\",\"subject\":\"course:comp2521\"}"
+						}
+					],
+					"usage": {
+						"inputTokens": 6566,
+						"outputTokens": 533,
+						"cachedInputTokens": 6129,
+						"cacheWriteTokens": 0,
+						"costUsd": 0.000162558
+					}
+				},
+				{
+					"model": "meta/muse-spark-1.2-contributor",
+					"text": "I found your July assessments — now I'll dig into the late submission and penalty dispute.",
+					"truncated": false,
+					"toolCalls": [
+						{
+							"id": "call_01a2795fef3d747c85399a3aa54f57a4",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"submitted\"]}"
+						},
+						{
+							"id": "call_01a2795fefe67682ba2826dff7bf0366",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"late\"]}"
+						},
+						{
+							"id": "call_01a2795ff090766d881afad1d0e0ce64",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"penalty\"]}"
+						},
+						{
+							"id": "call_01a2795ff13876e5a8433546e4487d9e",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"challenge\"]}"
+						},
+						{
+							"id": "call_01a2795ff1e17675a5265eb8df2040b2",
+							"name": "reads",
+							"arguments": "{\"from\":\"2026-06-01\",\"to\":\"2026-12-01\"}"
+						}
+					],
+					"usage": {
+						"inputTokens": 8624,
+						"outputTokens": 500,
+						"cachedInputTokens": 6513,
+						"cacheWriteTokens": 0,
+						"costUsd": 0.000324126
+					}
+				},
+				{
+					"model": "meta/muse-spark-1.2-contributor",
+					"text": "My first sweep didn't surface the late penalty details — I'll try a broader search for the submission records.",
+					"truncated": false,
+					"toolCalls": [
+						{
+							"id": "call_01a279600cac7012a24251a3f760bffd",
+							"name": "reads",
+							"arguments": "{\"from\":\"2026-07-01\",\"to\":\"2026-08-31\"}"
+						},
+						{
+							"id": "call_01a279600d7875fd8c6490ef4d37dadc",
+							"name": "tail",
+							"arguments": "{\"terms\":[\"forum\"]}"
+						},
+						{
+							"id": "call_01a279600df07127816c52168483ad68",
+							"name": "resolve",
+							"arguments": "{\"name\":\"forum\"}"
+						}
+					],
+					"usage": {
+						"inputTokens": 6747,
+						"outputTokens": 752,
+						"cachedInputTokens": 0,
+						"cacheWriteTokens": 0,
+						"costUsd": 0.0008251
+					}
+				}
+			],
+			"costUsd": 0.001782368,
+			"searches": 0,
+			"promptTokens": 31450
+		}
+	]
+}

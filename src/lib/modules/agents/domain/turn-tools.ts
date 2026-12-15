@@ -371,8 +371,12 @@ function callOf(name: TurnToolName, args: Record<string, unknown>): TurnToolCall
 		case 'cause':
 			return { tool: 'cause', item: required(args, 'item', 128) };
 		case 'tail': {
-			const terms = list(args, 'terms', turnToolRules.tailTerms, 1);
-			if (terms.some((term) => term.length < 2 || term.length > 60)) {
+			// A one-character term ("1" of "Lab 1") matches nearly everything, so it is dropped rather
+			// than refusing the call: models split names that way, and a refusal spends a look-up.
+			const terms = list(args, 'terms', turnToolRules.tailTerms, 1).filter(
+				(term) => term.length >= 2
+			);
+			if (terms.length === 0 || terms.some((term) => term.length > 60)) {
 				throw new Invalid('Each term is 2 to 60 characters.');
 			}
 			return { tool: 'tail', terms };
