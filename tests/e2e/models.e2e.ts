@@ -455,11 +455,12 @@ test("an agent keeps thinking on the kept list while the provider's list fails, 
 	const scout = await birth(page);
 	await connect(page, 'test-models-a', 'Models A', 'test-key');
 	await chooseKey(page, scout, 'Models A');
-	await answeredBy(page, scout, 'While the list reads', 1, haiku.id);
+	// Cheapest first (Sam, 2026-12-15): the free Muse Ember 1.1 leads the default route.
+	await answeredBy(page, scout, 'While the list reads', 1, museFree.id);
 
 	// The provider's list starts failing. The kept list still routes Scout's thinking.
 	await reconnect(page, 'Models A', 'test-key fail-list');
-	await answeredBy(page, scout, 'While the list fails', 2, haiku.id);
+	await answeredBy(page, scout, 'While the list fails', 2, museFree.id);
 	await openThinking(page, scout);
 	const status = page.getByTestId('model-list-status');
 	await expect(status).toContainText(`${listA.length} models listed by test-models-a, refreshed`);
