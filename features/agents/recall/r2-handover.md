@@ -26,8 +26,8 @@ build differs from the documents, and what is open.
 | 4   | `recall-store.test.ts`: acceptance questions through the RPC answers                         | **Met.** Claim steps 91 rows read (≤ 100); tier 1 (`cause`) 4 (≤ 10); tier 2 (`reads`) 15 (≤ 1,000); every answer ≤ 20 rows                                                                                                        |
 | 5   | `turns.test.ts`                                                                              | **Met** (C's tests; E replaced the store fakes' last stubs and the hand-edited tool-call recording with a real one)                                                                                                                |
 | 6   | E2E on preview: R2's journeys and the full suite                                             | **Met.** 104 of 104 in one full run (90 before R2); 14 new journeys. One flake seen once before the fixes, `agent-live.e2e.ts:709` (a mail turn's reply took over 45 s under full load); it passed alone and in the later full run |
-| 7   | Live on Sam's key: acceptance question 1, and the answer gate                                | **Answer gate met at its edge** (42 of 52, see "Live"); **acceptance question 1 not met** (no answer within 13 calls)                                                                                                              |
-| 8   | Browser on preview: Memory page 390 px and desktop; a watched recall turn; no console errors | **Met**, with one gap: the web approvals list does not show what an action cites ("Open")                                                                                                                                          |
+| 7   | Live on Sam's key: acceptance question 1, and the answer gate                                | **Answer gate met: 44 of 52 on the strict scorer** after the answer-quality fixes (41 before; see "Answer quality"). **Acceptance question 1 answered, not in full**: the chain to the penalties, but not the forum                |
+| 8   | Browser on preview: Memory page 390 px and desktop; a watched recall turn; no console errors | **Met**; the approvals list now shows what an action cites ("Answer quality")                                                                                                                                                      |
 
 ## Rows (replay, `rows-per-turn.test.ts`)
 
@@ -130,6 +130,64 @@ default run $0.050, two fixture runs $0.004, Muse Ember $0.072, a stopped varian
 such terms (`agents/domain/turn-tools.ts`, the `tail` case; test in `turn-tools.test.ts`). **Not
 committed with `22cb343`.**
 
+## Answer quality (2026-12-15, after `3c7fc3f`)
+
+The gate is judged on the **strict scorer** (a fact counts only from the gold source item under the
+gold predicate). The relaxation E made after the first run (a right-item fact under another
+predicate counted by its words) is withdrawn by the coordinator's ruling: no moving the goalposts
+after seeing results. On the strict rule the run above was 41 of 52.
+
+**What changed** (tests first; unit, check, lint, and E2E 104 of 104 green):
+
+- **The last step is told to answer.** `ThinkInput.finalInstruction` (thinking, generic): before a
+  step that may call no tool, once tools were called, the caller's words go in once as a `user`
+  instruction after the tools' answers (`thinking/application/think.ts`). The turn supplies them:
+  `turnFinalInstruction` (`agents/domain/proposal.ts`), "You can look nothing else up in this turn.
+  Answer the member now … say what you know and where each fact came from … and say what you
+  could not find. Do not describe what you would look up next."
+- **An empty last step still answers.** `unfinishedReply` (`agents/domain/turn-tools.ts`) says
+  plainly there is no answer, then what the look-ups did, from the recall summary only (counts by
+  tool; found, empty, refused), never a tool's words. It replaces "I couldn't finish looking this up
+  in one turn." (`composition/turns.ts`).
+- **Tool descriptions** (`agents/domain/turn-tools.ts`): `claims` states each relation's direction
+  (subject → object) with an example of following one forwards (`subject`) and backwards
+  (`object`); a test in `extract.test.ts` holds it to `extractPredicates`. `resolve` says it matches
+  whole names only and how keys are built (the extractor's own examples, `phys1121`, never the
+  evaluation set's). `read_thread` says "list the forum's threads first … never guess a thread id",
+  and its `not_found` says how to get the id. Taking a title instead was not done: a title is a
+  member's words, and matching one means scanning past the 20-row listing or silently choosing
+  among threads with the same title.
+- **The web approvals list shows `cites`**: "read first:" with each thread linked
+  (`agents/ui/agent-approvals.svelte`, `ui/cited-read.ts`); E2E journey 2 checks it.
+
+**The strict gate, default route (Muse Spark 1.2), one run: 44 of 52. Met.** Model calls max 11,
+mean 4.3; cost max 0.59 cents, mean 0.09 cents a question; $0.047 in all; 4 searches; rows read
+max 200, mean 68 (`eval-answers-muse-spark-1.2-contributor.json`). One run; the earlier strict run
+was 41, so the margin is two questions and run-to-run variance is unmeasured. The eight misses, by
+cause:
+
+- **Breadth before depth, out of look-ups** (`q-acceptance-1`, `q-acceptance-2`): each now answers
+  with what it found and what it could not, but spent its 12 look-ups on enrolments, assessments,
+  and submissions in parallel and never reached `challenges` or `cause`, so no forum.
+- **The owner's claim superseded, an LMS copy current** (`q-supersession-comp2041-a2`,
+  `q-due-mail-due-math1081-a1`, `q-due-chat-due-comp2041-a2`): right date, cited from the LMS copy;
+  the owner's (gold) claim is superseded and not returned without `history` (open item 3).
+- **Cited the LMS mail, not the owner's message** (`q-enrolled-chat-drop-comp3311`): right dates.
+- **The extractor's predicate** (`q-tutor`): Muse Ember filed `tutoring`, not `tutors`; strict.
+- **One look-up, then a generic answer** (`q-asked-outage`).
+
+**Acceptance question 1 on the 1,000-item fixture: answered, not in full.** 5 model calls, 12
+look-ups (2 more refused `limit_reached`), every answer ≤ 18 rows, 192 rows read, $0.0028
+(`eval-answers-fixture-acceptance-1.json`). It followed every relation the right way (enrolments,
+then `has-assessment` per course, `submitted`, `penalised`) and answered: COMP2521 and COMP2041
+Assignment 2, each submitted 3 days late with a 15% penalty, with sources; then "I hit the tool
+limit … and was unable to retrieve any claims about a challenge … Therefore I cannot tell you which
+forum is involved." Before the fixes the same question answered nothing. It spent four look-ups
+calling `penalised` on four submissions in parallel; one `challenges` with `object` then `cause`
+would have finished it.
+
+Spend for this round: the strict evaluation $0.047, acceptance question 1 $0.003: **$0.05**.
+
 ## Browser check (preview, 2026-12-15)
 
 `bun run preview` with `EXTRACT_HANDON_MS=0`, the local origin, and the E2E credential key passed as
@@ -178,22 +236,18 @@ anyway (tainted, so it waited, with no `cites`). Told to list first, it did. See
 
 ## Open
 
-1. **Design question: the forced last step answers nothing.** With no tools on the last step, Muse
-   Spark 1.2 often returns empty text or a progress note, so a question that uses its 12 look-ups
-   gets "I couldn't finish". Recommendation: the last step carries a platform instruction ("You can
-   look nothing else up: answer now from what you found, and say what you could not find"), in
-   `thinking`'s loop (A) or `turns.ts` (C); and the tool descriptions say which way each predicate
-   runs. Re-run `bun scripts/recall-answer-eval.ts` after either. Acceptance question 1 waits on it.
-2. **The answer gate is at its edge** (42 of 52 with the relaxed citation rule, 41 strict). Decide
-   whether the relaxed rule stands; the failures above are the work list.
+1. ~~The forced last step answers nothing~~: fixed ("Answer quality"). **Acceptance question 1
+   still does not name the forum**: the model reads breadth-first and spends its 12 look-ups before
+   `challenges` and `cause`. Not tuned further (no prompt written to the question). Options: count a
+   step's parallel calls as one look-up up to a small cap, or say in the instruction to follow one
+   chain to its end before widening.
+2. **The answer gate is met by two** (44 of 52 strict, one run). Its variance is unmeasured; a
+   second run would say whether 42 holds.
 3. **Superseding misses copies from other sources** (B, `recall-store`): when an owner's fact is
    superseded, the same fact from an LMS mail stays current, so an old date can read as current.
-4. **The web approvals list does not show `cites`.** The API, the live frame, and the grant answer
-   carry them; the agent page's "Waiting for approval" row says "after reading someone else's
-   words" but not which thread. A small UI addition (D's `agent-home.svelte` area).
-5. **Real models and `read_thread`.** Asked to read a thread by title, Muse Spark 1.2 guessed an id
-   instead of listing the forum. Either let `read_thread` take a title (a match in the forum's
-   listing), or say "list the forum first to get a thread id" in the tool's description.
+4. ~~The web approvals list does not show `cites`~~: shown and linked ("Answer quality").
+5. **Real models and `read_thread`**: the description now says to list first and never guess an id;
+   not yet re-checked live in the browser.
 6. **`tool_choice` other than `auto`/`none`** on Muse Spark 1.2 is refused; nothing in R2 uses it.
 7. **Encrypted `reasoning_details`** from Muse Spark are not sent back on later steps; the loop
    worked without them.
