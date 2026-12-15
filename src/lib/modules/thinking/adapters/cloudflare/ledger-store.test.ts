@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { LedgerScope } from '../../domain/agent';
 import type { ModelProfile } from '../../domain/model';
 import { aModel } from '../../domain/model.testing';
-import type { ReservationRequest } from '../../ports/usage-ledger';
+import type { ExtendRequest, ReservationRequest } from '../../ports/usage-ledger';
 import { LedgerStore, ledgerMigrations, reservationTtlMs, schemaVersion } from './ledger-store';
 import { memoryStorage } from './memory-storage';
 import { dayMs, migrate } from './sql';
@@ -404,6 +404,252 @@ describe('reporting to the rollup', () => {
 	});
 });
 
+// --- recall R2: one reservation held across a thought's steps (decision 2, ledger migration 6) ----
+
+/** Extends the reservation by one more call of `fast`: 2,000 prompt tokens and 1,000 answer cost 7,000. */
+function extendBy(reservationId: string, overrides: Partial<ExtendRequest> = {}): ExtendRequest {
+	return {
+		...scope,
+		reservationId,
+		model: fast,
+		spentMicroUsd: 1_200,
+		inputTokens: 2_000,
+		maxOutputTokens: 1_000,
+		settingsVersion: versionNow(),
+		at: at(1),
+		...overrides
+	};
+}
+
+const heldEstimate = (id: string) =>
+	(storage.db.prepare('SELECT estimate FROM reservation WHERE id = ?').get(id) as {
+		estimate: number;
+	}) ?? null;
+
+describe('extending a reservation (recall R2)', () => {
+	beforeEach(() => {
+		store.saveSettings(scope, {
+			settings: { routes: [], dailyBudgetMicroUsd: 20_000 },
+			actor: 'user:alice',
+			at: t0
+		});
+	});
+
+	it('holds what the steps so far cost plus the next step’s worst case, in one row', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		const extended = store.extend(extendBy(reserved.id));
+
+		expect(extended).toMatchObject({ ok: true, estimate: 8_200, meter: { rowsWritten: 1 } });
+		expect(heldEstimate(reserved.id)).toEqual({ estimate: 8_200 });
+	});
+
+	it('counts its own hold once: the extension replaces it', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		// 12,000 spent and 7,000 more is 19,000: fits under 20,000 only if the 7,000 held is not counted twice.
+		expect(store.extend(extendBy(reserved.id, { spentMicroUsd: 12_000 }))).toMatchObject({
+			ok: true,
+			estimate: 19_000
+		});
+	});
+
+	it('refuses the next step when it does not fit, and changes nothing', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		const refused = store.extend(extendBy(reserved.id, { spentMicroUsd: 14_000 }));
+
+		expect(refused).toMatchObject({
+			ok: false,
+			refusal: { code: 'budget_used' },
+			meter: { rowsWritten: 0 }
+		});
+		expect(heldEstimate(reserved.id)).toEqual({ estimate: 7_000 });
+		expect(store.recent(scope, 10)).toEqual([]);
+	});
+
+	it('counts the other live holds of the day against the cap', () => {
+		const other = store.reserve(request());
+		const reserved = store.reserve(request());
+		if (!other.ok || !reserved.ok) throw new Error('expected reservations');
+
+		// 7,000 held by the other thought, 5,000 spent here, 7,000 next: 19,000.
+		expect(store.extend(extendBy(reserved.id, { spentMicroUsd: 5_000 }))).toMatchObject({
+			ok: true
+		});
+		expect(store.extend(extendBy(reserved.id, { spentMicroUsd: 6_500 }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'budget_used' }
+		});
+	});
+
+	it('refuses a step whose prompt no longer fits the model', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		expect(store.extend(extendBy(reserved.id, { inputTokens: fast.contextWindow }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'too_long' }
+		});
+	});
+
+	it('is stale when the settings changed since, and changes nothing', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+		const version = versionNow();
+		store.saveSettings(scope, {
+			settings: { routes: [], dailyBudgetMicroUsd: 0 },
+			actor: 'user:bob',
+			at: at(1)
+		});
+
+		expect(store.extend(extendBy(reserved.id, { settingsVersion: version }))).toMatchObject({
+			ok: false,
+			stale: true
+		});
+		expect(heldEstimate(reserved.id)).toEqual({ estimate: 7_000 });
+	});
+
+	it('keeps a long loop’s hold counted: each extension starts its expiry again', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+		const late = new Date(t0.getTime() + reservationTtlMs - 60_000);
+		store.extend(extendBy(reserved.id, { at: late }));
+
+		// Past the first hold's expiry, the extended one still counts: 8,200 + 7,000 + 7,000 > 20,000.
+		const after = new Date(t0.getTime() + reservationTtlMs + 60_000);
+		expect(store.reserve(request({ at: after }))).toMatchObject({ ok: true });
+		expect(store.reserve(request({ at: after }))).toMatchObject({
+			ok: true,
+			model: { id: 'maker/cheap' }
+		});
+	});
+
+	it('cannot extend a reservation it never made, or one already settled', () => {
+		expect(() => store.extend(extendBy('nope'))).toThrow(/No reservation/);
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+		store.settle(scope, answered(reserved.id, 1_200));
+		expect(() => store.extend(extendBy(reserved.id))).toThrow(/No reservation/);
+	});
+
+	it('holds to its share of the cap when the thought asks for one', () => {
+		const reserved = store.reserve(request({ budgetShare: 0.5 }));
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		// Half of 20,000: 1,200 spent and 7,000 next fits; 3,500 and 7,000 does not.
+		expect(store.extend(extendBy(reserved.id, { budgetShare: 0.5 }))).toMatchObject({ ok: true });
+		expect(
+			store.extend(extendBy(reserved.id, { budgetShare: 0.5, spentMicroUsd: 3_500 }))
+		).toMatchObject({ ok: false, refusal: { code: 'budget_used' } });
+	});
+});
+
+describe('a call that may search the web (recall R2, decision 4)', () => {
+	// $1 in per Mtok and $0.01 a search: `searchRules` holds 4 searches (40,000 µ$) and 40,000
+	// prompt tokens (40,000 µ$) more.
+	const searching = { ...fast, otherPrices: { perSearch: 10_000 } };
+
+	it('holds a provisional search on top of the worst case, and none when search is not offered', () => {
+		const plain = store.reserve(request({ chain: [searching], cap: 1_000_000 }));
+		const searched = store.reserve(
+			request({ chain: [searching], cap: 1_000_000, webSearch: true })
+		);
+
+		expect(plain).toMatchObject({ ok: true, estimate: 7_000 });
+		expect(searched).toMatchObject({ ok: true, estimate: 87_000 });
+	});
+
+	it('holds it again on each extension', () => {
+		store.saveSettings(scope, {
+			settings: { routes: [], dailyBudgetMicroUsd: 1_000_000 },
+			actor: 'user:alice',
+			at: t0
+		});
+		const reserved = store.reserve(
+			request({ chain: [searching], cap: 1_000_000, webSearch: true })
+		);
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		expect(
+			store.extend(extendBy(reserved.id, { model: searching, webSearch: true }))
+		).toMatchObject({ ok: true, estimate: 1_200 + 87_000 });
+	});
+
+	it('refuses a search the budget cannot hold, falling back first', () => {
+		expect(
+			store.reserve(request({ chain: [searching, cheap], cap: 20_000, webSearch: true }))
+		).toMatchObject({ ok: true, model: { id: 'maker/cheap' } });
+	});
+});
+
+describe('a share of the cap (recall R2)', () => {
+	it('routes as if the cap were that share: a cheaper model, then a refusal', () => {
+		// 7,000 for the fast model fits 12,000, not half of it; the cheap one's 700 does. Each on a day
+		// of its own, so no hold counts against another.
+		const day = (days: number) => new Date(t0.getTime() + days * dayMs);
+		expect(store.reserve(request({ cap: 12_000 }))).toMatchObject({ model: { id: 'maker/fast' } });
+		expect(store.reserve(request({ cap: 12_000, budgetShare: 0.5, at: day(1) }))).toMatchObject({
+			ok: true,
+			model: { id: 'maker/cheap' }
+		});
+		expect(store.reserve(request({ cap: 1_000, budgetShare: 0.5, at: day(2) }))).toMatchObject({
+			ok: false,
+			refusal: { code: 'budget_used' }
+		});
+	});
+});
+
+describe('settling several calls at once (recall R2)', () => {
+	it('records how many calls the reservation covered, and counts each in the day’s total', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+
+		const settled = store.settle(scope, { ...answered(reserved.id, 3_600), calls: 3 });
+
+		expect(settled).toMatchObject({ calls: 3, costMicroUsd: 3_600 });
+		// Still the same rows as one call: the usage row, the total, the rollup mark, the hold deleted.
+		expect(settled.meter.rowsWritten).toBe(5);
+		expect(store.recent(scope, 1)).toEqual([expect.objectContaining({ calls: 3 })]);
+		expect(store.totals(scope, '2026-12-09', '2026-12-09')).toEqual([
+			expect.objectContaining({ calls: 3, answered: 1, costMicroUsd: 3_600 })
+		]);
+	});
+
+	it('counts a settle without a count as one call, and a refusal as one', () => {
+		const reserved = store.reserve(request());
+		if (!reserved.ok) throw new Error('expected a reservation');
+		expect(store.settle(scope, answered(reserved.id, 1_000))).toMatchObject({ calls: 1 });
+		store.reserve(request({ cap: 0 }));
+
+		expect(store.recent(scope, 2).map((usage) => usage.calls)).toEqual([1, 1]);
+		expect(store.totals(scope, '2026-12-09', '2026-12-09')).toEqual([
+			expect.objectContaining({ calls: 2, answered: 1, refused: 1 })
+		]);
+	});
+});
+
+describe('migration 6 (recall R2)', () => {
+	it('adds the calls column to usage, every record before it one call', () => {
+		const old = memoryStorage();
+		migrate(old, ledgerMigrations.slice(0, 5));
+		old.db
+			.prepare(
+				`INSERT INTO usage VALUES ('u-1', 'org-1', 1, '2026-12-09', 'agent-1', 'reply',
+				 'maker/fast', 'test', 1800, 300, 600, 0, 2500, 'reported', 850, NULL, 'answered', NULL)`
+			)
+			.run();
+
+		migrate(old, ledgerMigrations);
+
+		expect(old.db.prepare('SELECT id, calls FROM usage').all()).toEqual([{ id: 'u-1', calls: 1 }]);
+		expect(schemaVersion).toBe(6);
+	});
+});
+
 describe('a ledger that was never written to', () => {
 	it('stores nothing when woken, and creates its schema only on the first write', () => {
 		const empty = memoryStorage();
@@ -516,6 +762,8 @@ describe.each([3, 4] as const)('a ledger at migration %i, woken by stage 9', (ve
 		const after = rows(old.db);
 		expect(after).toEqual({
 			...before,
+			// Migration 6 (recall R2): every record before it is one call.
+			usage: before.usage.map((row) => ({ ...(row as object), calls: 1 })),
 			// Migration 4 added the seal column; a ledger from 3 has none to keep.
 			settings: version === 3 ? [{ ...before.settings[0], sealed_key: null }] : before.settings
 		});

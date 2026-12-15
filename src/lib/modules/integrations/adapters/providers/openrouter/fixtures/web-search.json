@@ -1,9 +1,9 @@
 {
-	"id": "gen-recorded",
+	"id": "gen-recorded-2",
 	"object": "chat.completion",
-	"created": 1797252621,
-	"model": "openai/gpt-6.1-terra",
-	"provider": "OpenAI",
+	"created": 1797330000,
+	"model": "meta/muse-spark-1.2-contributor",
+	"provider": "Meta",
 	"system_fingerprint": null,
 	"service_tier": "default",
 	"choices": [
@@ -14,21 +14,40 @@
 			"native_finish_reason": "completed",
 			"message": {
 				"role": "assistant",
-				"content": "[The answer, trimmed: one sentence citing its source.] ([clickmarlow.co.uk](https://clickmarlow.co.uk/ii/about/rss/?q=bbc))",
+				"content": "I'll look up the current stable version of Svelte for you.\n\nThe latest stable version of the Svelte JavaScript framework is 5.61.1, published on 2026-12-15, listed as the Latest version.",
 				"refusal": null,
 				"reasoning": null,
 				"reasoning_details": [
 					{
 						"type": "reasoning.encrypted",
-						"data": "[trimmed]"
+						"data": "[encrypted reasoning, scrubbed]",
+						"format": "unknown",
+						"id": "rs_scrubbed",
+						"index": 0
+					},
+					{
+						"type": "reasoning.encrypted",
+						"data": "[encrypted reasoning, scrubbed]",
+						"format": "unknown",
+						"id": "rs_scrubbed",
+						"index": 1
+					},
+					{
+						"type": "reasoning.encrypted",
+						"data": "[encrypted reasoning, scrubbed]",
+						"format": "unknown",
+						"id": "rs_scrubbed",
+						"index": 2
 					}
 				],
 				"annotations": [
 					{
 						"type": "url_citation",
 						"url_citation": {
-							"url": "https://clickmarlow.co.uk/ii/about/rss/?q=bbc",
-							"title": "Local Headlines | clickmarlow.co.uk"
+							"url": "https://JavaScriptlibraries.com/package/svelte",
+							"title": "svelte npm 5.61.0 — Cybernetically enhanced web apps",
+							"start_index": 0,
+							"end_index": 95
 						}
 					}
 				]
@@ -36,29 +55,29 @@
 		}
 	],
 	"usage": {
-		"prompt_tokens": 29306,
-		"completion_tokens": 317,
-		"total_tokens": 29623,
-		"cost": 0.06200675,
+		"prompt_tokens": 10990,
+		"completion_tokens": 833,
+		"total_tokens": 11823,
+		"cost": 0.010805882,
 		"is_byok": false,
 		"prompt_tokens_details": {
-			"cached_tokens": 0,
-			"cache_write_tokens": 4463,
+			"cached_tokens": 4691,
+			"cache_write_tokens": 0,
 			"audio_tokens": 0,
 			"video_tokens": 0
 		},
 		"cost_details": {
-			"upstream_inference_cost": 0.06200675,
-			"upstream_inference_prompt_cost": 0.03042175,
-			"upstream_inference_completions_cost": 0.001585
+			"upstream_inference_cost": 0.010805882,
+			"upstream_inference_prompt_cost": 0.000639282,
+			"upstream_inference_completions_cost": 0.0001666
 		},
 		"completion_tokens_details": {
-			"reasoning_tokens": 268,
+			"reasoning_tokens": 468,
 			"image_tokens": 0,
 			"audio_tokens": 0
 		},
 		"server_tool_use_details": {
-			"web_search_requests": 3
+			"web_search_requests": 4
 		}
 	}
 }

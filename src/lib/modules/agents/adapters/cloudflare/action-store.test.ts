@@ -491,7 +491,8 @@ describe('an approval', () => {
 						tool: 'create_forum',
 						summary: 'Create the public forum Seed Library',
 						destination: `place:${forumId}`,
-						initiator: 'user:ana'
+						initiator: 'user:ana',
+						cites: []
 					},
 					requestedAt: at(5),
 					resolvedBy: null,

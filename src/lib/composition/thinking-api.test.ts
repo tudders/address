@@ -427,3 +427,37 @@ describe('PUT /settings with connectionId', () => {
 		expect((await errorOf(wrong)).code).toBe('invalid_request');
 	});
 });
+
+describe('usage on the wire', () => {
+	it("shows each thought's model calls, so a turn's loop reads as one thought of k calls", async () => {
+		const { usageView } = await import('./thinking-api');
+		const record = {
+			id: 'u1',
+			at: new Date('2026-12-15T10:00:00Z'),
+			agent: 'scout',
+			task: 'plan',
+			model: 'lab/model',
+			tokens: { inputTokens: 10, outputTokens: 2, cachedInputTokens: 0, cacheWriteTokens: 0 },
+			costMicroUsd: 3,
+			costSource: 'reported',
+			calls: 2,
+			latencyMs: 40,
+			causeId: 'm1',
+			outcome: 'answered',
+			refusal: null
+		};
+		const view = usageView({
+			report: {
+				today: '2026-12-15',
+				days: 7,
+				from: '2026-12-09',
+				totals: {},
+				byDay: [],
+				byModel: []
+			},
+			budget: {},
+			recent: [record]
+		} as unknown as Parameters<typeof usageView>[0]);
+		expect(view.recent[0]).toMatchObject({ calls: 2, outcome: 'answered' });
+	});
+});

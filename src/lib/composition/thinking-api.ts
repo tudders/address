@@ -208,6 +208,8 @@ function usageRecordView(record: UsageRecord) {
 		tokens: record.tokens,
 		costMicroUsd: record.costMicroUsd,
 		costSource: record.costSource,
+		// Model calls on the one reservation: 1, or a turn's loop steps (recall R2).
+		calls: record.calls,
 		latencyMs: record.latencyMs,
 		causeId: record.causeId,
 		outcome: record.outcome,

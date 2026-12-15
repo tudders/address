@@ -59,6 +59,8 @@ function toolCallsOf(calls: OpenRouterChatResponse['choices'][number]['message']
 	for (const [index, call] of (calls ?? []).entries()) {
 		const name = call.function?.name;
 		if (!name) continue;
+		// A server tool's call (web search) is OpenRouter's to run, never the caller's (recall R2).
+		if ((call.type && call.type !== 'function') || name.startsWith('openrouter:')) continue;
 		const args = call.function?.arguments;
 		found.push({
 			id: call.id || `call_${index}`,

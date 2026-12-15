@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
 	advanceWatermark,
 	alwaysHubs,
+	changeRecallSettings,
+	defaultStoredRecallSettings,
 	droppedCount,
 	extractionPolicy,
 	isAlwaysHub,
@@ -12,9 +14,13 @@ import {
 	parseExtractionAnswer,
 	recallRules,
 	recallDateOf,
+	recallOffered,
+	recallSettingsOf,
+	storedRecallSettingsOf,
 	validateExtraction,
 	type ClaimView,
 	type ExtractionBatch,
+	type ExtractionSubject,
 	type ItemWrite,
 	type NodeView
 } from './recall';
@@ -129,27 +135,142 @@ describe('normalising a name into an alias', () => {
 	});
 });
 
-describe('which items R1 extracts', () => {
+describe('which items are extracted', () => {
+	const r1 = defaultStoredRecallSettings;
+	const subject = (
+		trust: ExtractionSubject['trust'],
+		actionId: string | null = null,
+		channel = 'email',
+		n = 50
+	): ExtractionSubject => ({ trust, actionId, channel, n });
+
 	it("extracts an instruction: an owner's chat message, an owner's mail, an instructing webhook", () => {
-		expect(extractionPolicy({ trust: 'instruction', actionId: null })).toEqual({ extract: true });
+		expect(extractionPolicy(subject('instruction', null, 'chat'), r1)).toEqual({ extract: true });
+		expect(extractionPolicy(subject('instruction'), r1)).toEqual({ extract: true });
+		expect(extractionPolicy(subject('instruction', null, 'webhook'), r1)).toEqual({
+			extract: true
+		});
 	});
 
 	it("extracts an action's item, though the agent wrote it", () => {
-		expect(extractionPolicy({ trust: 'self', actionId: 'act-1' })).toEqual({ extract: true });
+		expect(extractionPolicy(subject('self', 'act-1', 'chat'), r1)).toEqual({ extract: true });
 	});
 
-	it("does not extract the agent's own plain reply", () => {
-		expect(extractionPolicy({ trust: 'self', actionId: null })).toEqual({
-			extract: false,
-			reason: 'self'
-		});
+	it("does not extract the agent's own plain reply, whatever the settings", () => {
+		const all = changeRecallSettings(
+			r1,
+			{ content: { email: true, webhook: true } },
+			{ newest: 0, at: 1, by: 'user:sam' }
+		);
+		for (const settings of [r1, all]) {
+			expect(extractionPolicy(subject('self', null, 'chat'), settings)).toEqual({
+				extract: false,
+				reason: 'self'
+			});
+		}
 	});
 
-	it("does not extract a stranger's mail: R1 has no per-channel switch", () => {
-		expect(extractionPolicy({ trust: 'content', actionId: null })).toEqual({
+	it("does not extract a stranger's mail or a content webhook by default (R1)", () => {
+		expect(extractionPolicy(subject('content'), r1)).toEqual({ extract: false, reason: 'content' });
+		expect(extractionPolicy(subject('content', null, 'webhook'), r1)).toEqual({
 			extract: false,
 			reason: 'content'
 		});
+	});
+
+	it('extracts content on a channel the owner turned on, only what arrived after', () => {
+		const mail = changeRecallSettings(
+			r1,
+			{ content: { email: true } },
+			{ newest: 40, at: 1, by: 'user:sam' }
+		);
+		expect(mail.contentSince).toEqual({ email: 40, webhook: null });
+		expect(extractionPolicy(subject('content', null, 'email', 41), mail)).toEqual({
+			extract: true
+		});
+		// Mail that arrived while the switch was off stays unread by any model.
+		expect(extractionPolicy(subject('content', null, 'email', 40), mail).extract).toBe(false);
+		// The other channel is still off.
+		expect(extractionPolicy(subject('content', null, 'webhook', 41), mail).extract).toBe(false);
+		// Turned off: nothing more, and turned on again the mark is renewed.
+		const off = changeRecallSettings(
+			mail,
+			{ content: { email: false } },
+			{
+				newest: 60,
+				at: 2,
+				by: 'user:sam'
+			}
+		);
+		expect(extractionPolicy(subject('content', null, 'email', 61), off).extract).toBe(false);
+		const again = changeRecallSettings(
+			off,
+			{ content: { email: true } },
+			{
+				newest: 70,
+				at: 3,
+				by: 'user:sam'
+			}
+		);
+		expect(again.contentSince.email).toBe(70);
+		expect(extractionPolicy(subject('content', null, 'email', 65), again).extract).toBe(false);
+		expect(extractionPolicy(subject('content', null, 'email', 71), again).extract).toBe(true);
+	});
+});
+
+describe('the owner settings', () => {
+	it('default to R1: recall on, history off, mail from others off, content webhooks off', () => {
+		expect(storedRecallSettingsOf(undefined)).toEqual(defaultStoredRecallSettings);
+		expect(recallSettingsOf(defaultStoredRecallSettings)).toEqual({
+			on: true,
+			history: false,
+			content: { email: false, webhook: false }
+		});
+	});
+
+	it('read back what was stored, and read anything unreadable as the default', () => {
+		const changed = changeRecallSettings(
+			defaultStoredRecallSettings,
+			{ on: false, history: true, content: { webhook: true } },
+			{ newest: 9, at: 1000, by: 'user:sam' }
+		);
+		expect(storedRecallSettingsOf(JSON.stringify(changed))).toEqual(changed);
+		expect(changed).toMatchObject({
+			on: false,
+			history: true,
+			content: { email: false, webhook: true },
+			contentSince: { email: null, webhook: 9 },
+			updatedAt: 1000,
+			updatedBy: 'user:sam'
+		});
+		expect(storedRecallSettingsOf('not json')).toEqual(defaultStoredRecallSettings);
+		expect(storedRecallSettingsOf(7)).toEqual(defaultStoredRecallSettings);
+	});
+
+	it('never read a content channel as on without the mark it starts after', () => {
+		expect(
+			storedRecallSettingsOf(JSON.stringify({ content: { email: true }, contentSince: {} })).content
+				.email
+		).toBe(false);
+	});
+
+	it("offer recall to a member's chat and the owner's mail, never to a hook, and none when off", () => {
+		const on = { on: true };
+		expect(recallOffered(on, { channel: 'chat', trust: 'instruction', author: 'user:sam' })).toBe(
+			true
+		);
+		expect(
+			recallOffered(on, { channel: 'email', trust: 'instruction', author: 'person:sam@x.org' })
+		).toBe(true);
+		expect(
+			recallOffered(on, { channel: 'webhook', trust: 'instruction', author: 'hook:h-1' })
+		).toBe(false);
+		expect(
+			recallOffered(on, { channel: 'email', trust: 'content', author: 'person:eve@x.org' })
+		).toBe(false);
+		expect(
+			recallOffered({ on: false }, { channel: 'chat', trust: 'instruction', author: 'user:sam' })
+		).toBe(false);
 	});
 });
 
@@ -681,6 +802,28 @@ describe("an item's extraction state", () => {
 		expect(
 			itemExtractionOf({ ...before, record: { version: 1, claims: [claim], nodes: [node] } })
 		).toEqual({ state: 'extracted', version: 1, claims: [claim], nodes: [node] });
+	});
+
+	it('is pending in the backlog once history is on, and extracted once written back past it', () => {
+		const before = { policy: instruction, record: null, extractedThrough: 11, recallSince: 4 };
+		expect(itemExtractionOf({ ...before, n: 2, history: { on: true, through: 5 } })).toEqual({
+			state: 'pending',
+			extractedThrough: 11
+		});
+		expect(itemExtractionOf({ ...before, n: 3, history: { on: true, through: 3 } })).toEqual({
+			state: 'extracted',
+			version: 0,
+			claims: [],
+			nodes: []
+		});
+		// Turned off again: what is left is the backlog; what was written back stays extracted.
+		expect(itemExtractionOf({ ...before, n: 2, history: { on: false, through: 3 } })).toEqual({
+			state: 'not_extracted',
+			reason: 'backlog'
+		});
+		expect(itemExtractionOf({ ...before, n: 4, history: { on: false, through: 3 } }).state).toBe(
+			'extracted'
+		);
 	});
 });
 

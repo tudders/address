@@ -276,6 +276,12 @@ describe('keyset pagination', () => {
 		const third = store.thread('t1', second!.posts.next, 2);
 		expect(third?.posts.items.map((p) => p.postId)).toEqual(['r4']);
 		expect(third?.posts.next).toBeNull();
+
+		// Recall R2: an agent reading again starts after the last post it read, by its sequence.
+		const [, read] = first!.posts.items;
+		const again = store.thread('t1', null, 2, read.seq);
+		expect(again?.posts.items.map((p) => p.postId)).toEqual(['r2', 'r3']);
+		expect(store.thread('t1', again!.posts.next, 2, read.seq)?.posts.items).toHaveLength(1);
 	});
 
 	it('treats a malformed cursor as the first page and a missing thread as null', async () => {

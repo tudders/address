@@ -11,8 +11,7 @@ export function createExtractHomes(namespace: Env['AGENT_HOME']): ExtractHomes {
 	return {
 		extractionBatch: async (pointer) => await home(pointer.agentId).extractionBatch(pointer),
 		recordExtraction: async (agentId, write) => await home(agentId).recordExtraction(write),
-		extractionRefused: async () => {
-			throw new Error('R2: not built (workstream B)');
-		}
+		extractionRefused: async (agentId, pointer, reason) =>
+			await home(agentId).extractionRefused(pointer, reason)
 	};
 }

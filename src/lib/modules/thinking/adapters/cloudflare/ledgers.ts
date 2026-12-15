@@ -26,9 +26,7 @@ export function createLedgers(
 	return {
 		ledger: {
 			reserve: async (request) => await ledgerOf(request).reserve(request),
-			extend: async () => {
-				throw new Error('R2: not built (workstream A)');
-			},
+			extend: async (request) => await ledgerOf(request).extend(request),
 			settle: async (scope, settlement) => await ledgerOf(scope).settle(scope, settlement),
 			totals: async (scope, fromDay, toDay) => await ledgerOf(scope).totals(scope, fromDay, toDay),
 			recent: async (scope, limit) => await ledgerOf(scope).recent(scope, limit),

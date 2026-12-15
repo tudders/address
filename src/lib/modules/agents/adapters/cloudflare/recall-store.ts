@@ -7,20 +7,27 @@ import {
 	itemExtractionOf,
 	normaliseAlias,
 	recallRules,
+	storedRecallSettingsOf,
 	type Claim,
 	type ClaimDraft,
 	type ClaimView,
 	type ExtractableItem,
 	type ExtractionBatch,
+	type ExtractionSubject,
 	type ExtractionWrite,
 	type ItemExtraction,
 	type NodeDraft,
 	type NodeView,
+	type StoredRecallSettings,
 	type Window
 } from '../../domain/recall';
 import type { ExtractPointer, RecordedExtraction } from '../../ports/extract-homes';
 import {
+	backlogOf,
 	claimColumns,
+	labelByOf,
+	sameWatermark,
+	type Backlog,
 	dayOf,
 	hubKeys,
 	nodeColumns,
@@ -63,6 +70,8 @@ export interface RecallHost {
 		  }
 		| undefined;
 	meta(key: string): number;
+	/** Rows read through the store so far (the platform's `rowsRead`): a read's cost is the difference. */
+	read(): number;
 	/** A `meta` value as stored: a number, or text (`meta` is not STRICT). */
 	raw(key: string): SqlStorageValue | undefined;
 	setRaw(key: string, value: string | number): void;
@@ -74,7 +83,11 @@ export interface RecallPage<T> {
 	readonly truncated: boolean;
 }
 
-export type RecallNode = NodeView & { readonly hub: boolean };
+export type RecallNode = NodeView & {
+	readonly hub: boolean;
+	/** Who wrote the label's words (`entity.label_by`, home migration 12); null when unknown. */
+	readonly labelBy: string | null;
+};
 
 /** An item past `extracted_through` that matched a `tail` search. */
 export interface TailItem {
@@ -99,6 +112,36 @@ export interface Tail extends RecallPage<TailItem> {
 export interface DayBounds {
 	readonly from: number;
 	readonly to: number | null;
+}
+
+/** What the backlog hands on next (`backlogStep`). `count`: history's items are still being counted. */
+export type BacklogStep =
+	| {
+			readonly kind: 'gap' | 'history';
+			readonly from: number;
+			readonly to: number;
+			readonly count: boolean;
+	  }
+	| { readonly kind: 'none'; readonly due: number | null; readonly count: boolean };
+
+/** A backlog batch out longer than this is taken as lost (its Queue message died), and handed again. */
+const backlogOutMaxMs = 86_400_000;
+/** A gap is re-handed only once its newest item has waited this long: never a batch still in flight. */
+const gapWaitMs = 60 * 60_000;
+
+/** What the policy reads of an item row: its trust, the action it reports, its channel, its `n`. */
+export function subjectOf(row: {
+	readonly n: number;
+	readonly trust: string;
+	readonly channel: string;
+	readonly meta: string | null;
+}): ExtractionSubject {
+	return {
+		trust: row.trust as Trust,
+		actionId: actionIdOf(row.meta),
+		channel: row.channel as Channel,
+		n: row.n
+	};
 }
 
 /** Names a batch looks up at most, one `alias` or key read each. */
@@ -138,7 +181,8 @@ const toNodeView = (row: NodeRow): NodeView => ({
 
 const toRecallNode = (row: NodeRow, hubs: readonly string[]): RecallNode => ({
 	...toNodeView(row),
-	hub: row.hub === 1 || isAlwaysHub(row.key, hubs)
+	hub: row.hub === 1 || isAlwaysHub(row.key, hubs),
+	labelBy: row.label_by ?? null
 });
 
 function toClaim(row: ClaimRow): Claim {
@@ -243,6 +287,15 @@ export function remember(
 }
 
 export class RecallStore {
+	/**
+	 * `extracted_through` as last read or written (recall R2: every answer's header reads it). The
+	 * home is single-threaded and this store is its only writer, so it is kept, and dropped
+	 * (`forget`) on every other write.
+	 */
+	private mark: Watermark | null = null;
+	/** The owner's settings as last read or written, kept the same way. */
+	private kept: StoredRecallSettings | null = null;
+
 	constructor(private readonly host: RecallHost) {}
 
 	private get sql(): Sql {
@@ -269,10 +322,14 @@ export class RecallStore {
 		// A batch already written back costs no model call: a range wholly at or before the watermark,
 		// or inside a range written back ahead of it, at the home's version, is read as empty; and an
 		// item recorded at this version or a later one is left out (one point read each).
+		const mark = this.watermark();
 		const caughtUp =
 			pointer.version <= (this.host.meta(recallMeta.extractorVersion) || 1) &&
-			(pointer.to <= this.watermark().through ||
-				this.ahead().some(([from, to]) => from <= pointer.from && pointer.to <= to));
+			(pointer.range === 'history'
+				? pointer.from >= this.back(mark)
+				: pointer.to <= mark.through ||
+					this.ahead().some(([from, to]) => from <= pointer.from && pointer.to <= to));
+		const settings = this.settings();
 		const span = caughtUp
 			? 0
 			: Math.max(0, Math.min(pointer.to - pointer.from + 1, recallRules.degreeCap));
@@ -297,7 +354,7 @@ export class RecallStore {
 		const items: ExtractableItem[] = rows
 			.filter(
 				(row) =>
-					extractionPolicy({ trust: row.trust as Trust, actionId: actionIdOf(row.meta) }).extract &&
+					extractionPolicy(subjectOf(row), settings).extract &&
 					!this.recordedAt(row.n, pointer.version)
 			)
 			.map((row) => ({
@@ -380,7 +437,8 @@ export class RecallStore {
 	private aliasNodes(norm: string, limit: number): NodeRow[] {
 		return this.sql
 			.exec<NodeRow>(
-				`SELECT e.id, e.key, substr(e.key, 1, instr(e.key, ':') - 1) AS kind, e.label, e.hub
+				`SELECT e.id, e.key, substr(e.key, 1, instr(e.key, ':') - 1) AS kind, e.label, e.hub,
+					e.label_by
 				 FROM alias a JOIN entity e ON e.id = a.entity
 				 WHERE a.norm = ? ORDER BY a.entity LIMIT ?`,
 				norm,
@@ -424,6 +482,7 @@ export class RecallStore {
 			};
 			const range = this.itemTimes(write.from, write.to);
 			const received = new Map(range.map((row) => [row.n, row.received_at]));
+			const labelBy = new Map(range.map((row) => [row.n, labelByOf(row)]));
 
 			for (const item of write.items) {
 				if (item.found !== 'facts') continue;
@@ -438,7 +497,15 @@ export class RecallStore {
 				const idOf = (key: string, draft: NodeDraft | null): number => {
 					const known = ids.get(key);
 					if (known !== undefined && !draft) return known;
-					const { id, created } = this.node(key, draft, item.n, at, hubs, allocate);
+					const { id, created } = this.node(
+						key,
+						draft,
+						item.n,
+						at,
+						hubs,
+						allocate,
+						labelBy.get(item.n) ?? null
+					);
 					if (created) counts.nodes++;
 					ids.set(key, id);
 					return id;
@@ -477,9 +544,14 @@ export class RecallStore {
 				);
 				counts.items++;
 			}
-			const { after: extractedThrough, covered } = this.passed(range, write, before);
+			const passed = this.passed(range, write, before);
+			const extractedThrough = passed.after;
+			// A history batch (at or before `recall_since`) moves the backlog's side of this row instead.
+			const isHistory = write.to <= this.recallSince();
+			const history = isHistory ? this.historyWritten(mark, write) : {};
+			const covered = isHistory ? write.from >= this.back(mark) : passed.covered;
 			// The watermark and the claim counter are one row: a batch writes it once, or not at all.
-			this.setWatermark(mark, { through: extractedThrough, claimId });
+			this.setWatermark(mark, { ...history, through: extractedThrough, claimId });
 			const rowsWritten = this.host.written() - start;
 			return {
 				items: counts.items,
@@ -501,26 +573,259 @@ export class RecallStore {
 	passWithout(range: { readonly from: number; readonly to: number }): number {
 		const mark = this.watermark();
 		const { after } = this.passed(this.itemTimes(range.from, range.to), range, mark.through);
-		this.setWatermark(mark, { through: after, claimId: mark.claimId });
+		this.setWatermark(mark, { ...mark, through: after });
 		return after;
 	}
 
 	/** `extracted_through` and the last claim id given, held in one `meta` row. */
 	watermark(): Watermark {
-		return watermarkOf(this.host.raw(recallMeta.extractedThrough));
+		this.mark ??= watermarkOf(this.host.raw(recallMeta.extractedThrough));
+		return this.mark;
+	}
+
+	/**
+	 * Drops the watermark kept in memory: the home calls it whenever `extracted_through` is written
+	 * by anything but `setWatermark` (a migration, a test's fixture), and when a transaction throws.
+	 */
+	forget(): void {
+		this.mark = null;
+		this.kept = null;
+	}
+
+	// --- the owner's settings and the backlog (recall R2) ---------------------------------------
+
+	/** The owner's settings: one `meta` point read. The defaults (R1) when none were ever written. */
+	settings(): StoredRecallSettings {
+		this.kept ??= storedRecallSettingsOf(this.host.raw(recallMeta.settings));
+		return this.kept;
+	}
+
+	/** Writes the settings (1 row: migration 12 wrote the defaults, so this is an update). */
+	setSettings(settings: StoredRecallSettings): void {
+		this.host.setRaw(recallMeta.settings, JSON.stringify(settings));
+		this.kept = settings;
+	}
+
+	/** The newest `n` when the home gained recall: what is at or before it is the backlog. */
+	recallSince(): number {
+		return this.host.meta(recallMeta.recallSince);
+	}
+
+	/** The lowest `n` the backlog has written back going down; `recall_since + 1` before any. */
+	back(mark: Watermark = this.watermark()): number {
+		return mark.back ?? this.recallSince() + 1;
+	}
+
+	backlog(): Backlog {
+		return backlogOf(this.host.raw(recallMeta.backlog));
+	}
+
+	private setBacklog(backlog: Backlog): void {
+		this.host.setRaw(recallMeta.backlog, JSON.stringify(backlog));
+	}
+
+	/**
+	 * Where a history batch written back moves the backlog's side of the watermark row: down to its
+	 * `from`, counting its extractable items, when it is the batch just below what was written back.
+	 * A redelivery, or a batch from before a re-hand, moves nothing.
+	 */
+	private historyWritten(
+		mark: Watermark,
+		write: ExtractionWrite
+	): Pick<Watermark, 'back' | 'done'> {
+		if (write.to !== this.back(mark) - 1 || write.from > write.to) {
+			return { back: mark.back, done: mark.done };
+		}
+		return { back: write.from, done: (mark.done ?? 0) + write.items.length };
+	}
+
+	/**
+	 * What the backlog hands on next (decision 14), read-only: a gap (a stalled range past
+	 * `recall_since`, newest first, once a day each), else, with history on and not paused, the
+	 * batch just below what was written back. `none` says when to look again: the earliest of a
+	 * pause's end and a gap's turn, or null (a write-back or a settings change wakes it). Never a
+	 * second batch while one is out. `count`: history is on and its items are not counted yet.
+	 */
+	backlogStep(now: number): BacklogStep {
+		const settings = this.settings();
+		if (!settings.on) return { kind: 'none', due: null, count: false };
+		const mark = this.watermark();
+		const backlog = this.backlog();
+		const count = settings.history && (backlog.counted === null || backlog.counted > 0);
+		const historyOut =
+			backlog.handed !== null &&
+			backlog.handedAt !== null &&
+			backlog.handed < this.back(mark) &&
+			now - backlog.handedAt < backlogOutMaxMs;
+		const gapOut =
+			backlog.gap !== null &&
+			now - backlog.gap[2] < backlogOutMaxMs &&
+			!this.covers(mark, backlog.gap[0], backlog.gap[1]);
+		if (historyOut || gapOut) return { kind: 'none', due: null, count };
+
+		const gap = this.nextGap(mark, backlog, now);
+		if (gap && 'from' in gap) return { kind: 'gap', from: gap.from, to: gap.to, count };
+		const paused =
+			backlog.pausedUntil !== null &&
+			now < backlog.pausedUntil &&
+			(backlog.pausedSettings === null || backlog.pausedSettings === (settings.updatedAt ?? 0));
+		const back = this.back(mark);
+		if (settings.history && !paused && back > 1) {
+			return {
+				kind: 'history',
+				from: Math.max(1, back - recallRules.batch),
+				to: back - 1,
+				count
+			};
+		}
+		const dues = [
+			gap?.due ?? null,
+			settings.history && paused && back > 1 ? backlog.pausedUntil : null
+		].filter((due): due is number => due !== null);
+		return { kind: 'none', due: dues.length > 0 ? Math.min(...dues) : null, count };
+	}
+
+	/** Whether `[from, to]` is written back: at or before the watermark, or inside a range ahead of it. */
+	private covers(mark: Watermark, from: number, to: number): boolean {
+		return to <= mark.through || this.ahead().some(([start, end]) => start <= from && to <= end);
+	}
+
+	/**
+	 * The newest stalled range not yet re-handed today: a gap before a range `extracted_ahead` holds
+	 * (a batch refused or failed, then later batches written back past it), cut to the newest
+	 * `recallRules.batch` items. Only once its newest item has waited `gapWaitMs`, so a batch still in
+	 * flight is never handed twice. None today: when tomorrow begins.
+	 */
+	private nextGap(
+		mark: Watermark,
+		backlog: Backlog,
+		now: number
+	): { from: number; to: number } | { due: number } | null {
+		const ahead = this.ahead();
+		if (ahead.length === 0) return null;
+		const today = dayOf(now);
+		const below =
+			backlog.gapDay === today ? (backlog.gapBelow ?? Infinity) : Number.POSITIVE_INFINITY;
+		const gaps: [number, number][] = [];
+		let previous = mark.through;
+		for (const [from, to] of ahead) {
+			if (from > previous + 1) gaps.push([previous + 1, from - 1]);
+			previous = Math.max(previous, to);
+		}
+		for (const [from, to] of gaps.reverse()) {
+			const top = Math.min(to, below - 1);
+			if (top < from) continue;
+			const newest = this.sql
+				.exec<{ received_at: number }>(`SELECT received_at FROM item WHERE n = ?`, top)
+				.toArray()[0];
+			const waited = newest ? newest.received_at + gapWaitMs : 0;
+			if (waited > now) return { due: waited };
+			return { from: Math.max(from, top - recallRules.batch + 1), to: top };
+		}
+		return gaps.length > 0 ? { due: (today + 1) * 86_400_000 } : null;
+	}
+
+	/** Records the batch the alarm just handed on (1 row): it is out until written back or refused. */
+	backlogHanded(step: { kind: 'gap' | 'history'; from: number; to: number }, now: number): void {
+		const backlog = this.backlog();
+		this.setBacklog(
+			step.kind === 'history'
+				? { ...backlog, handed: step.from, handedAt: now }
+				: {
+						...backlog,
+						gap: [step.from, step.to, now],
+						gapDay: dayOf(now),
+						gapBelow: step.from
+					}
+		);
+	}
+
+	/**
+	 * A history range with nothing the policy extracts (replies, strangers' mail): written back as
+	 * passed without a Queue message (1 row, the watermark's backlog side), as R1 passes a new range.
+	 */
+	passBacklog(range: { readonly from: number; readonly to: number }): void {
+		this.host.transaction(() => {
+			const mark = this.watermark();
+			if (range.to !== this.back(mark) - 1) return;
+			this.setWatermark(mark, { ...mark, back: range.from, done: mark.done ?? 0 });
+		});
+	}
+
+	/**
+	 * Counts one page of the backlog (`degreeCap` items, going down from where counting got to) by
+	 * the policy, into the backlog row (1 row). Run by the alarm, never by a page view.
+	 */
+	countBacklog(): void {
+		this.host.transaction(() => {
+			const backlog = this.backlog();
+			const from = backlog.counted ?? this.recallSince();
+			if (from <= 0) {
+				this.setBacklog({ ...backlog, items: backlog.items ?? 0, counted: 0 });
+				return;
+			}
+			const rows = this.sql
+				.exec<{ n: number; trust: string; channel: string; meta: string | null }>(
+					`SELECT n, trust, channel, meta FROM item WHERE n <= ? ORDER BY n DESC LIMIT ?`,
+					from,
+					recallRules.degreeCap
+				)
+				.toArray();
+			const settings = this.settings();
+			const found = rows.filter((row) => extractionPolicy(subjectOf(row), settings).extract).length;
+			const lowest = rows.length > 0 ? rows[rows.length - 1].n : 0;
+			this.setBacklog({
+				...backlog,
+				items: (backlog.items ?? 0) + found,
+				counted: rows.length < recallRules.degreeCap ? 0 : lowest - 1
+			});
+		});
+	}
+
+	/**
+	 * The consumer could not extract a backlog batch (1 row; a `new` batch: nothing, as R1). A
+	 * history batch is no longer out, and the history pauses to the next UTC day (for `no_key`, or
+	 * until the settings change if that is sooner). A gap is no longer out; it waits for the next
+	 * day's re-hand.
+	 */
+	extractionRefused(
+		pointer: { readonly from: number; readonly to: number; readonly range?: string },
+		reason: 'budget_used' | 'no_key' | 'failed',
+		now: number
+	): void {
+		if (pointer.range !== 'history' && pointer.range !== 'gap') return;
+		this.host.transaction(() => {
+			const backlog = this.backlog();
+			if (pointer.range === 'gap') {
+				if (backlog.gap?.[0] !== pointer.from || backlog.gap[1] !== pointer.to) return;
+				this.setBacklog({ ...backlog, gap: null });
+				return;
+			}
+			const settings = this.settings();
+			this.setBacklog({
+				...backlog,
+				handedAt: null,
+				pausedUntil: (dayOf(now) + 1) * 86_400_000,
+				pausedSettings: reason === 'no_key' ? (settings.updatedAt ?? 0) : null
+			});
+		});
 	}
 
 	/** Writes the watermark row (1 row), only when either half changed. */
 	private setWatermark(before: Watermark, after: Watermark): void {
-		if (before.through === after.through && before.claimId === after.claimId) return;
+		if (sameWatermark(before, after)) return;
 		this.host.setRaw(recallMeta.extractedThrough, watermarkValue(after));
+		this.mark = after;
 	}
 
-	private itemTimes(from: number, to: number): { n: number; received_at: number }[] {
+	private itemTimes(
+		from: number,
+		to: number
+	): { n: number; received_at: number; author: string; trust: string }[] {
 		const span = Math.max(0, Math.min(to - from + 1, recallRules.degreeCap));
 		return this.sql
-			.exec<{ n: number; received_at: number }>(
-				`SELECT n, received_at FROM item WHERE n >= ? AND n <= ? ORDER BY n LIMIT ?`,
+			.exec<{ n: number; received_at: number; author: string; trust: string }>(
+				`SELECT n, received_at, author, trust FROM item WHERE n >= ? AND n <= ? ORDER BY n LIMIT ?`,
 				from,
 				to,
 				span
@@ -601,7 +906,9 @@ export class RecallStore {
 		n: number,
 		at: number,
 		hubs: readonly string[],
-		allocate: () => number
+		allocate: () => number,
+		/** Who wrote the item the label comes from (rule 5d): kept with the label. */
+		labelBy: string | null
 	): { id: number; created: boolean } {
 		const known = this.nodeByKey(key);
 		let id: number;
@@ -611,19 +918,25 @@ export class RecallStore {
 				this.sql.exec(`UPDATE entity SET id = ? WHERE key = ?`, id, key);
 			}
 			if (draft?.label && known.label === null) {
-				this.sql.exec(`UPDATE entity SET label = ? WHERE key = ?`, draft.label, key);
+				this.sql.exec(
+					`UPDATE entity SET label = ?, label_by = ? WHERE key = ?`,
+					draft.label,
+					labelBy,
+					key
+				);
 			}
 		} else {
 			id = allocate();
 			this.sql.exec(
-				`INSERT INTO entity (key, label, first_seen, last_seen, items, id, hub)
-				 VALUES (?, ?, ?, ?, 1, ?, ?)`,
+				`INSERT INTO entity (key, label, first_seen, last_seen, items, id, hub, label_by)
+				 VALUES (?, ?, ?, ?, 1, ?, ?, ?)`,
 				key,
 				draft?.label ?? null,
 				at,
 				at,
 				id,
-				isAlwaysHub(key, hubs) ? 1 : 0
+				isAlwaysHub(key, hubs) ? 1 : 0,
+				draft?.label ? labelBy : null
 			);
 		}
 		const exact = exactOf(key);
@@ -720,10 +1033,11 @@ export class RecallStore {
 	itemExtraction(row: {
 		n: number;
 		trust: string;
+		channel: string;
 		meta: string | null;
 		body: string;
 	}): ItemExtraction {
-		const policy = extractionPolicy({ trust: row.trust as Trust, actionId: actionIdOf(row.meta) });
+		const policy = extractionPolicy(subjectOf(row), this.settings());
 		const stored = this.sql
 			.exec<ExtractionRow>(`SELECT version, claims, nodes FROM extraction WHERE n = ?`, row.n)
 			.toArray()[0];
@@ -782,11 +1096,13 @@ export class RecallStore {
 				nodes: named.map((id) => nodes.get(id)).filter((node): node is NodeView => !!node)
 			};
 		}
+		const mark = this.watermark();
 		return itemExtractionOf({
 			policy,
 			record,
-			extractedThrough: this.watermark().through,
-			recallSince: this.host.meta(recallMeta.recallSince),
+			extractedThrough: mark.through,
+			recallSince: this.recallSince(),
+			history: { on: this.settings().history, through: this.back(mark) },
 			n: row.n
 		});
 	}

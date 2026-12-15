@@ -87,10 +87,9 @@ describe('what the relay sends', () => {
 		});
 	});
 
-	it("keeps only the reply's words from a JSON answer: no brace, key, or tool call", async () => {
+	it('relays a whole answer in order, as the reply it is (recall R2: calls never stream as text)', async () => {
 		const { relay, calls, advance, texts } = world();
-		const answer =
-			'{"say":"Creating the forum Allotment Swap.","actions":[{"tool":"create_forum","title":"Allotment Swap","say":"not this"}]}';
+		const answer = 'Creating the forum Allotment Swap, as you asked.';
 
 		for (const piece of answer.match(/.{1,7}/g)!) {
 			relay.onText(piece, 1);
@@ -99,8 +98,7 @@ describe('what the relay sends', () => {
 		}
 		await relay.close();
 
-		expect(texts().join('')).toBe('Creating the forum Allotment Swap.');
-		expect(texts().join('')).not.toMatch(/[{}"]|say|create_forum|not this/);
+		expect(texts().join('')).toBe(answer);
 		expect(calls.map((call) => call.chunk.seq)).toEqual(calls.map((_, index) => index));
 	});
 
@@ -130,8 +128,9 @@ describe('what the relay sends', () => {
 	it('sends nothing for text that carries no words yet', () => {
 		const { relay, calls } = world();
 
-		relay.onText('{"actions":[],', 1);
-		relay.onText(' "sa', 1);
+		// A step that only calls a tool says nothing; leading space waits for a word.
+		relay.onText('', 1);
+		relay.onText(' \n ', 1);
 
 		expect(calls).toEqual([]);
 	});
@@ -235,16 +234,16 @@ describe('a fallback to the next model', () => {
 	it('restarts the preview: a new attempt, seq from 0, and none of the old words', async () => {
 		const { relay, calls, advance } = world();
 
-		relay.onText('{"say":"The first model says ', 1);
+		relay.onText('The first model says ', 1);
 		await calls[0].answer();
 		advance(100);
 		// Still waiting to be sent when the first model fails:
 		relay.onText('something it never finishes', 1);
 		advance(flushMs);
-		relay.onText('{"say":"The second ', 2);
+		relay.onText('The second ', 2);
 		await calls[1].answer();
 		advance(flushMs);
-		relay.onText('model answers."}', 2);
+		relay.onText('model answers.', 2);
 
 		expect(calls.map((call) => [call.chunk.attempt, call.chunk.seq, call.chunk.text])).toEqual([
 			[1, 0, 'The first model says'],
@@ -253,15 +252,19 @@ describe('a fallback to the next model', () => {
 		]);
 	});
 
-	it('reads each attempt as its own answer: JSON after plain text', async () => {
+	it("reads each attempt as its own answer: a loop's next step trims from its start", async () => {
 		const { relay, calls, advance } = world();
 
-		relay.onText('Plain words ', 1);
+		relay.onText('Let me check. ', 1);
 		await calls[0].answer();
 		advance(flushMs);
-		relay.onText('{"say":"Then JSON."}', 2);
+		relay.onText('  You were enrolled in two courses.', 2);
 
-		expect(calls[1].chunk).toMatchObject({ attempt: 2, seq: 0, text: 'Then JSON.' });
+		expect(calls[1].chunk).toMatchObject({
+			attempt: 2,
+			seq: 0,
+			text: 'You were enrolled in two courses.'
+		});
 	});
 
 	it('ignores a late word from an attempt that is over', async () => {
@@ -370,7 +373,7 @@ describe('close', () => {
 		const { relay, calls, advance } = world();
 
 		advance(420);
-		relay.onText('{"say":"', 1);
+		relay.onText('  ', 1);
 		advance(80);
 		relay.onText('Hello', 1);
 		await calls[0].answer();

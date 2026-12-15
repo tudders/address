@@ -73,12 +73,17 @@ rest.
 
 ### Web search (decision 4, reversed)
 
-Nothing in the contract moves: `webSearch`, `citations`, and `usage.searches` are as models stage 1
-shipped. **Before building, A checks that OpenRouter's `web` plug-in with `engine: 'native'` lets the
-model choose whether to search, rather than searching before every answer**, on the default `plan`
-model and on one model of each maker the list offers; a provider or model that can only search on
-every call is reported to the coordinator before anything is built on it (`plan.md`, "Web search is
-in R2"). A step may both search and call a tool: the mapping keeps `annotations` and
+`citations` and `usage.searches` are as models stage 1 shipped. **`webSearch` changes meaning**
+(coordinator, 2026-12-15, after A's check): it now says **search is offered; the model decides
+whether to search and how often**, never a search before every answer, and no cap. A's check of
+OpenRouter's docs found the `web` plug-in (and `:online`) "always runs once per request", while the
+`openrouter:web_search` server tool lets "the model decide whether a web search is needed" and "may
+search multiple times in a single request". So the OpenRouter adapter offers search as that server
+tool, in `tools` beside the function tools, as `{ type: 'openrouter:web_search', parameters: {
+engine: 'native' } }` (`max_results` only when the caller gives `maxResults`; never `max_uses`), and
+the plug-in path is gone. `toolChoice: 'none'` applies to it too, so the forced final step does not
+search. A server tool's own call is never handed back in `toolCalls`. Fixtures are from the docs
+until E records a live one. A step may both search and call a tool: the mapping keeps `annotations` and
 `usage.server_tool_use_details.web_search_requests` from a step that stopped with `tool_calls`.
 
 **OpenRouter** (`adapters/providers/openrouter/`): `OpenRouterRole` gains `tool`; an assistant
@@ -373,10 +378,14 @@ the model decides; the only limits are the agent's budget and the turn's 13 mode
 - **Offered:** `ThinkInput.webSearch: true` puts `webSearch: true` on every step's `ModelRequest`;
   the connection gateway sends `webSearch: {}` (the provider's defaults). Nothing else asks for it:
   `extract` and the backlog never search.
-- **Reserved:** with `webSearch`, `reserve` and `extend` hold, per model, its worst case plus
-  `searchRules.searchesPerCall` × `otherPrices.perSearch` and `searchRules.inputTokensPerSearch` at
-  its input price. A model with no `perSearch` holds the tokens only. A refusal is `budget_used`,
-  as any other.
+- **Reserved (provisional):** with `webSearch`, `reserve` and `extend` hold, per model, its worst
+  case plus `searchRules.searchesPerCall` × `otherPrices.perSearch` and
+  `searchRules.inputTokensPerSearch` at its input price (`searchHold`). A model with no `perSearch`
+  holds the tokens only. A refusal is `budget_used`, as any other. **This is an estimate, not a
+  worst case:** the model may search any number of times, so there is none to hold. The settle
+  records what the searches really cost, so a thought can overshoot its hold by its searches, as it
+  can by a prompt estimate. The figures (1 search, 30,000 tokens a call) are provisional until E's
+  live run.
 - **Recorded:** a step's reported cost includes its searches. When the provider reports no cost,
   the catalogue price adds `searches × perSearch` to the tokens' price. `searches` is summed into
   the settled record's cost only, never a new column.
@@ -551,8 +560,8 @@ export interface ClaimRow {
 	readonly subject: string;
 	readonly predicate: string;
 	readonly object: string | null;
-	readonly objectLabel: string | null;
-	readonly value: string | null;
+	readonly objectLabel: Quote | null; // rule 5d (B, 2026-12-15): whoever wrote the label
+	readonly value: Quote | null; // the claim's own source decides
 	readonly from: string;
 	readonly to: string | null;
 	readonly current: boolean;
@@ -566,7 +575,7 @@ export interface ClaimRow {
 export interface ReadRow {
 	readonly pointer: number;
 	readonly forum: string;
-	readonly forumLabel: string | null;
+	readonly forumLabel: Quote | null; // a member's words: always a content piece
 	/** `place:<id>/thread/<id>`. */
 	readonly thread: string;
 	readonly fromVersion: number;
@@ -581,13 +590,13 @@ export interface TailRow {
 	readonly kind: SourceRef['kind'];
 	readonly at: string;
 	readonly by: string;
-	readonly subject: string | null;
+	readonly subject: Quote | null; // the item's author decides, as for `text`
 	readonly text: Quote;
 }
 export type ToolData =
 	| (AnswerHeader & {
 			readonly tool: 'resolve';
-			readonly rows: readonly ResolveRow[]; // { key, kind, label: string | null, hub: boolean }
+			readonly rows: readonly ResolveRow[]; // { key, kind, label: Quote | null, hub: boolean }
 	  })
 	| (AnswerHeader & { readonly tool: 'claims'; readonly rows: readonly ClaimRow[] })
 	| (AnswerHeader & { readonly tool: 'reads'; readonly rows: readonly ReadRow[] })
@@ -602,8 +611,10 @@ export type ToolData =
 	| {
 			readonly tool: 'read_thread';
 			readonly forum: string;
-			readonly forumLabel: string | null;
-			readonly thread: { readonly id: string; readonly title: string };
+			/** A member chose it: a content piece (rule 5d, below). */
+			readonly forumLabel: Quote | null;
+			/** A member wrote it: a content piece. */
+			readonly thread: { readonly id: string; readonly title: Quote };
 			readonly fromVersion: number;
 			readonly version: number;
 			readonly posts: readonly ThreadPost[]; // { seq, by, at, text: Quote }
@@ -614,8 +625,8 @@ export type ToolData =
 	| {
 			readonly tool: 'read_thread';
 			readonly forum: string;
-			readonly forumLabel: string | null;
-			readonly threads: readonly ListedThread[]; // { id, title, by, lastPostAt, posts }
+			readonly forumLabel: Quote | null;
+			readonly threads: readonly ListedThread[]; // { id, title: Quote, by, lastPostAt, posts }
 			readonly cursor: string | null;
 	  }
 	/** `tool` is null only for `unknown_tool`: a name the agent does not have is never echoed. */
@@ -638,6 +649,24 @@ item authored by a hook (`hook:…`, even an `instruction` hook, rule 5c), and e
 Source labels: `mail from <address>`, `webhook <givenTo>`, `message from <author>`, `post by <author>
 in <forum label>`. An answer is **tainted** when it has any content piece. `quoteOf` is the
 one function that decides, exported from `turn-tools.ts` and used by B and C alike:
+
+**No one else's words in `data` (rule 5d; changed by C, 2026-12-15, a security fix).** `data` holds
+only what the platform wrote: ids, keys, dates, counts, enums, and inline quotes that the quote rule
+allows. Every other free text an answer carries is a content piece, screened and spotlighted, even
+when it is short: a post, a thread's title (`ListedThread.title`, `thread.title`), and a forum's
+label (`forumLabel`), which members choose. Pieces quoting a forum's words name the forum by its key
+(`post by <author> in place:<id>`, `thread title by <author> in place:<id>`, `label of place:<id>`),
+so a member's words never reach a source label either. Labels and titles are cut to one line of 120
+characters. `turn-tools.test.ts` proves an injection in a thread title arrives as a piece, never in
+`data`, and taints the turn. **Done by B (2026-12-15):** the recall answers follow the same rule.
+`ReadRow.forumLabel` (in `reads` and `cause`) is always a piece, `label of place:<id>`.
+`ClaimRow.objectLabel` and `ResolveRow.label` are a node's label, quoted by who wrote the item it
+came from (`entity.label_by`, home migration 12), as `label of <node key>`: inline for an owner's
+or the agent's own words, a piece otherwise, and a piece when nobody is known to have written it.
+`ClaimRow.value` is quoted by the claim's own source, and `TailRow.subject` by its item's, as
+`quote` and `text` are. Each is one line of at most `turnToolRules.labelMax` (120) characters.
+`recall-store.test.ts` proves an injection in a forum label and in a label from a stranger's mail
+arrives as a piece, never in `data`, and taints the answer, while the owner's labels stay inline.
 
 ```ts
 export interface QuoteSource {
@@ -813,8 +842,17 @@ turn root's received_at × 8> AND turn = ? AND address = ? AND version = ?`. Wri
   recall is off (C does not call it then). Publishes nothing.
 - **Taint in `propose`**: ORs `tainted` with "a read pointer exists for this turn" (the same bounded
   read). The caller's `tainted` still ORs in every content piece it saw.
+- **Labels (rule 5d):** no label, title, subject, or literal anyone but the owner or the agent wrote is
+  ever in `data` (seam 3, "No one else's words in `data`"). A node's label carries who wrote it
+  (`entity.label_by`, `<trust> <author>` of the item it came from, written with the label by the
+  structural graph and by extraction; `content place` for a forum named by a read). A forum's label
+  in an answer comes from the pointer's own row and is always a piece.
 - **`cites`**: **home migration 12**, `ALTER TABLE action ADD COLUMN cites TEXT` (JSON `CitedRead[]`,
-  ≤ `citesPerAction`; null for none). Written in `propose`'s insert: 0 extra rows. `Action` gains
+  ≤ `citesPerAction`; null for none). Written in `propose`'s insert: 0 extra rows. Migration 12
+  also adds `entity.label_by` and `read_ptr.meta` (the forum's label and the topics, `[id, key]`, so
+  a pointer answers from its own row), both nullable and written in their rows' own inserts, and
+  writes the `recall_settings` and `recall_backlog` rows once with their defaults, so a settings
+  change and a backlog hand-on each update one row. `Action` gains
   `cites: readonly CitedRead[]`, so `ApprovalView.action.cites` reaches the `approval` frame (stage 8
   difference 5). Update every frame fixture that matches an `ApprovalView` exactly. The input hash
   does not cover `cites`.

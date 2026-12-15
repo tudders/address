@@ -42,9 +42,13 @@ export const tasks: Readonly<Record<KnownTask, TaskProfile>> = {
 	plan: {
 		label: 'Plan and use tools',
 		description: 'Deciding what to do next and which tools to call.',
+		// Per step: a turn is a loop of model calls (recall R2), each answer at most this long.
 		maxOutputTokens: 4_096,
-		// A turn's proposal is JSON in a set shape (agents stage 6).
-		needs: ['structured-output'],
+		// Recall R2, decision 10: a turn acts through native tool calls and answers in plain text, so
+		// it no longer needs a model that answers to a JSON Schema. A little reasoning, not the model's
+		// default, which spent whole answers thinking on some models (`session-handover.md`).
+		reasoning: 'low',
+		needs: [],
 		tiers: everyday
 	},
 	summarise: {

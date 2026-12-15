@@ -1,0 +1,28 @@
+{
+	"model": "meta/muse-spark-1.2-contributor",
+	"messages": [
+		{
+			"role": "system",
+			"content": "You are Scout, an agent working for your owner. Use the tools when they help. Answer briefly."
+		},
+		{
+			"role": "user",
+			"content": "Search the web: what is the latest stable version of the Svelte JavaScript framework? One sentence, with the source."
+		}
+	],
+	"max_tokens": 2048,
+	"reasoning": {
+		"effort": "low"
+	},
+	"tools": [
+		{
+			"type": "openrouter:web_search",
+			"parameters": {
+				"engine": "native"
+			}
+		}
+	],
+	"usage": {
+		"include": true
+	}
+}

@@ -28,6 +28,16 @@ export function admit(spent: MicroUsd, cap: MicroUsd, estimate: MicroUsd): Budge
 	return spent + estimate > cap ? 'budget_used' : null;
 }
 
+/**
+ * The part of the daily cap a thought may reach (recall R2): the whole cap, or the share it asked
+ * for. The backlog asks half, so history never spends the half of a day's budget turns need. A share
+ * outside (0, 1] is read as the whole cap; `think` refuses one before it reaches a ledger.
+ */
+export function capFor(cap: MicroUsd, share: number | undefined): MicroUsd {
+	if (share === undefined || !(share > 0) || share >= 1) return cap;
+	return Math.floor(cap * share);
+}
+
 /** The UTC calendar day an instant falls in, as `YYYY-MM-DD`. */
 export function dayOf(at: Date): string {
 	return at.toISOString().slice(0, 10);

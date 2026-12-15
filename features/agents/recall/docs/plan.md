@@ -883,6 +883,14 @@ with 7 small answers is about 51k input tokens and 1.2k output, **about 0.6 cent
 (13 steps, every answer full) about 225k input tokens, **about 2.5 cents**. One web search call
 ($0.04–0.06) would cost more than the whole question. The proof measures it on Sam's key.
 
+**Web search is held, not bounded.** The model chooses whether and how often to search
+(`openrouter:web_search` server tool, no `max_uses`), so a search has no worst case to reserve. Each
+call that may search holds a provisional estimate (`searchRules`: one search at the model's
+per-search price plus 30,000 prompt tokens at its input price) and the settle records the real cost.
+A thought can therefore overshoot its hold, and the day its cap, by searches beyond the one held,
+the same way it can by a prompt estimate that ran short; the next reservation sees the overshoot
+and refuses sooner. E measures searches per call and tokens per search and corrects `searchRules`.
+
 **Trigger (re-open this design):** a recall question above 13 model calls or 3 cents on the default
 `plan` model; any tool answer above 3,000 rows read; ledger rows above 6 + k for a k-step thought;
 a read above 4 rows; or the relay's 16 calls spent before the final step in most recall turns.

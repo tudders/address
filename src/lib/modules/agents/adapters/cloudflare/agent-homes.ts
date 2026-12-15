@@ -187,16 +187,11 @@ export function createAgentHomes(
 			return resolved;
 		},
 		birthOf: async (agentId) => await home(agentId).birthOf(),
-		// Recall R2, workstream B.
-		recallStatus: async () => {
-			throw new Error('R2: not built (workstream B)');
-		},
-		changeRecall: async () => {
-			throw new Error('R2: not built (workstream B)');
-		},
-		loadRecallFixture: async () => {
-			throw new Error('R2: not built (workstream B)');
-		}
+		recallStatus: (key) => owned(key, async (stub) => await stub.recallStatus(key.organizationId)),
+		changeRecall: (key, change, by) =>
+			owned(key, async (stub) => await stub.changeRecall(key.organizationId, change, by)),
+		loadRecallFixture: (key, options) =>
+			owned(key, async (stub) => await stub.loadRecallFixture(key.organizationId, options))
 	};
 }
 
@@ -210,19 +205,14 @@ export function createTurnHomes(namespace: Env['AGENT_HOME']): TurnHomes {
 		turnContext: async (agentId, messageId, attempt) =>
 			await home(agentId).turnContext(messageId, attempt),
 		actionContext: async (agentId, actionId) => await home(agentId).actionContext(actionId),
-		// Recall R2, workstream B: `recall`, `recordRead`, and `propose`'s `extras`, `complete`'s
-		// `recall`, and `settle`'s `notes` carried to the home.
-		recall: async () => {
-			throw new Error('R2: not built (workstream B)');
-		},
-		recordRead: async () => {
-			throw new Error('R2: not built (workstream B)');
-		},
-		propose: async (agentId, messageId, proposals, tainted) =>
-			await home(agentId).propose(messageId, proposals, tainted),
-		complete: async (agentId, actionId, outcome, say) =>
-			await home(agentId).complete(actionId, outcome, say),
-		settle: async (agentId, messageId, outcome) => await home(agentId).settle(messageId, outcome),
+		recall: async (agentId, turnId, call) => await home(agentId).recall(turnId, call),
+		recordRead: async (agentId, read) => await home(agentId).recordRead(read),
+		propose: async (agentId, messageId, proposals, tainted, extras) =>
+			await home(agentId).propose(messageId, proposals, tainted, extras ?? null),
+		complete: async (agentId, actionId, outcome, say, recall) =>
+			await home(agentId).complete(actionId, outcome, say, recall ?? null),
+		settle: async (agentId, messageId, outcome, notes) =>
+			await home(agentId).settle(messageId, outcome, notes ?? null),
 		stream: async (agentId, chunk) => await home(agentId).stream(chunk)
 	};
 }

@@ -10,11 +10,17 @@
 //   1. Ask the home for the turn's context. A settled message ends here. A message that already has
 //      an action skips the model and resumes at dispatch.
 //   2. Think, on the agent's key and within its budget, outside any Durable Object. A refusal
-//      settles the message `refused`. When someone is watching the agent's page (stage 8), the
-//      reply's words are relayed to the home as the model writes them (`live-relay.ts`): a
-//      preview, never stored, parsed, or acted on. Only the whole answer goes on to step 3.
-//   3. Parse the answer. A plain reply settles the message. Proposals go to `home.propose`, which
-//      gates them (rule 5b) and records the action before anything happens.
+//      settles the message `refused`. Since recall R2 the thought is a bounded loop (seam 5): the
+//      model is offered the turn's tools (`turnTools`: the actions always, the recall tools and
+//      `read_thread` when the home offers recall) and native web search, and each step's calls run
+//      in `turn-tools.ts` (at most 12 look-ups, 13 model calls) until a step answers in text or
+//      calls its one action. When someone is watching the agent's page (stage 8), each step's
+//      words are relayed to the home as the model writes them (`live-relay.ts`), each step a new
+//      attempt: a preview, never stored, parsed, or acted on.
+//   3. The loop's end. An action call goes to `home.propose`, which gates it (rule 5b) and records
+//      it, with the reads it cites, before anything happens; text is the reply, with its web
+//      sources, and settles the message. Either way the turn is tainted when anything the loop
+//      read was outside content: a recall answer's content piece, a thread, or the web.
 //   4. For a `ready` action: re-check the initiator (a member by role, a mail sender by verified
 //      address, both on the D1 primary; a hook by not being revoked) and any approver, then
 //      dispatch to the place with the action id and input hash.
@@ -30,9 +36,12 @@ import {
 	checkAuthority,
 	dispatchOf,
 	gateResultOf,
-	parseAnswer,
 	parseTurnMessage,
+	replyText,
 	turnHomesFor,
+	turnToolRules,
+	turnTools,
+	withSources,
 	type Action,
 	type ActionContext,
 	type ActionOutcome,
@@ -43,9 +52,11 @@ import {
 	type TurnChannel,
 	type ResolvedProposal,
 	type TurnAgent,
+	type TurnContext,
 	type TurnHomes,
 	type TurnMessage,
-	type TurnPart
+	type TurnPart,
+	type TurnRecall
 } from '$lib/modules/agents/server';
 import {
 	createMembershipReader,
@@ -53,18 +64,20 @@ import {
 	roleHasPermission
 } from '$lib/modules/auth/server';
 import { labelFrom, type Post, type Thread } from '$lib/modules/places/client';
-import { createPlaces, type Result } from '$lib/modules/places/server';
+import { createPlaces, type OpenedPlace, type Result } from '$lib/modules/places/server';
 import type { PromptPart } from '$lib/modules/thinking/client';
-import type { AgentRef, ThinkInput, Thought } from '$lib/modules/thinking/server';
+import type { AgentRef, Citation, ThinkInput, Thought } from '$lib/modules/thinking/server';
 import { createLiveRelay } from './live-relay';
 import {
 	estimatePlatformCost,
 	metersFor,
 	type InteractionPoint,
 	type MeterChannel,
-	type Meters
+	type Meters,
+	type RecallPoint
 } from './meters';
 import { thinkingFor } from './thinking';
+import { createTurnToolRun } from './turn-tools';
 
 // --- the place's side (places) -----------------------------------------------------------------
 
@@ -99,8 +112,9 @@ export interface TurnPlaces {
 		readonly action: PlaceActionRef;
 	}): Promise<PlaceAnswer<{ threadId: string; postId: string; receiptId: string }>>;
 	/**
-	 * Recall R2 (`read_thread`, workstream C): up to `limit` posts of a thread after post sequence
-	 * `after` (null: from the start), read as the agent, in the agent's own organisation only.
+	 * Recall R2 (`read_thread`): up to `limit` posts of a thread after post sequence `after` (null:
+	 * from the start), read as the agent, in the agent's own organisation only. `label` is the
+	 * forum's, for the answer and the read pointer; null for a forum reached by id only.
 	 */
 	readThread(input: {
 		readonly organizationId: string;
@@ -109,15 +123,24 @@ export interface TurnPlaces {
 		readonly threadId: string;
 		readonly after: number | null;
 		readonly limit: number;
-	}): Promise<PlaceAnswer<{ thread: Thread; posts: readonly Post[]; more: boolean }>>;
-	/** Recall R2 (`read_thread` without a thread, workstream C): a forum's most recently active threads. */
+	}): Promise<
+		PlaceAnswer<{
+			label: string | null;
+			thread: Thread;
+			posts: readonly Post[];
+			more: boolean;
+		}>
+	>;
+	/** Recall R2 (`read_thread` without a thread): a forum's most recently active threads. */
 	listThreads(input: {
 		readonly organizationId: string;
 		readonly agentId: string;
 		readonly placeId: string;
 		readonly cursor: string | null;
 		readonly limit: number;
-	}): Promise<PlaceAnswer<{ threads: readonly Thread[]; cursor: string | null }>>;
+	}): Promise<
+		PlaceAnswer<{ label: string | null; threads: readonly Thread[]; cursor: string | null }>
+	>;
 }
 
 // --- everything the consumer needs ---------------------------------------------------------------
@@ -167,6 +190,11 @@ class Tally {
 	liveCalls = 0;
 	/** From when the home stored the root to the first `stream` call; null when there was none. */
 	firstTokenMs: number | null = null;
+	/** Recall R2: the loop's model calls that answered, its look-ups, their rows read, pointers. */
+	steps = 0;
+	recallCalls = 0;
+	recallRowsRead = 0;
+	reads = 0;
 
 	constructor(
 		homeRows: number,
@@ -197,11 +225,31 @@ class Tally {
 		if (Number.isFinite(received)) this.firstTokenMs = Math.max(0, relayed.firstAt - received);
 	}
 
+	/**
+	 * What the loop's look-ups did (recall R2). Each recall call is one more home request and each
+	 * `read_thread` one more place request; a pointer's rows are recall's, never the turn's.
+	 */
+	recall(points: readonly RecallPoint[]): void {
+		for (const point of points) {
+			if (point.kind === 'read') {
+				this.reads++;
+				this.homeCalls++;
+				continue;
+			}
+			this.recallCalls++;
+			this.recallRowsRead += point.rowsRead;
+			if (point.outcome === 'invalid' || point.outcome === 'limit') continue;
+			if (point.tool === 'read_thread') this.placeCalls++;
+			else this.homeCalls++;
+		}
+	}
+
 	thought(thought: Thought): void {
 		this.ledgerRows += thought.meter.ledgerRowsWritten;
 		this.ledgerBytes = thought.meter.ledgerBytes || this.ledgerBytes;
-		// A settings read, then a reserve and (when a model was called) a settle per attempt.
-		this.ledgerCalls += 1 + Math.max(1, thought.attempts * 2);
+		// Settings reads, reserves, extends, and settles, as the thought counted them (recall R2).
+		this.ledgerCalls += thought.meter.ledgerCalls;
+		this.steps += thought.steps;
 		this.modelAttempts += thought.attempts;
 		this.suspect += thought.screening.filter((part) => part.screening.verdict === 'suspect').length;
 		if (thought.ok) {
@@ -240,11 +288,10 @@ class Tally {
 			latencyMs: Math.max(0, at.getTime() - this.started),
 			liveCalls: this.liveCalls,
 			firstTokenMs: this.firstTokenMs,
-			// Recall R2, workstream C: the loop's steps, recall calls, rows read, and pointers.
-			steps: 0,
-			recallCalls: 0,
-			recallRowsRead: 0,
-			reads: 0
+			steps: this.steps,
+			recallCalls: this.recallCalls,
+			recallRowsRead: this.recallRowsRead,
+			reads: this.reads
 		};
 	}
 }
@@ -257,6 +304,26 @@ function promptPartOf(part: TurnPart): PromptPart {
 	}
 	if (part.trust === 'self') return { trust: 'self', content: part.text };
 	return { trust: 'content', source: part.source, content: part.text };
+}
+
+/**
+ * The turn's prompt (recall R2): the home's parts, with two platform facts after the constitution
+ * that only the consumer knows when it runs. Today's date, so "in July" and a web search mean the
+ * right year; and, when recall is offered, who is asking, so "I" can be looked up by its key (the
+ * root's author: `user:…` or `person:…`, never a hook's). Instructions the platform writes, so they
+ * are `instruction` and never taint.
+ */
+export function promptPartsOf(context: TurnContext, now: Date): PromptPart[] {
+	const parts = context.parts.map(promptPartOf);
+	const [first] = parts;
+	if (first?.trust !== 'instruction' || first.role !== 'system') return parts;
+	const facts = [`Today is ${now.toISOString().slice(0, 10)} (UTC).`];
+	if (context.recall.offered) {
+		facts.push(
+			`The person asking you is ${context.message.author}: what you remember about them is filed under that key.`
+		);
+	}
+	return [{ ...first, content: `${first.content}\n\n${facts.join(' ')}` }, ...parts.slice(1)];
 }
 
 function agentRefOf(agent: TurnAgent): AgentRef {
@@ -382,47 +449,74 @@ async function runTurn(
 				now: () => ports.now().getTime()
 			})
 		: null;
+	// The loop (recall R2, seam 5): the actions are always offered, the look-ups only when the home
+	// offers recall (never on a hook's turn), and web search on every turn; the model chooses.
+	const run = createTurnToolRun({ ports, context });
 	let thought: Thought;
 	try {
 		thought = await ports.think({
 			organizationId: context.agent.organizationId,
 			agent: agentRefOf(context.agent),
 			task: 'plan',
-			messages: context.parts.map(promptPartOf),
+			messages: promptPartsOf(context, ports.now()),
 			causeId: messageId,
+			tools: turnTools({ recall: context.recall.offered }),
+			onToolCalls: (calls, step) => run.onToolCalls(calls, step),
+			maxSteps: turnToolRules.steps,
+			webSearch: true,
 			...(relay ? { onText: (delta: string, attempt: number) => relay.onText(delta, attempt) } : {})
 		});
 	} finally {
 		// Before anything settles, and also when the thought threw: the last `stream` call has
 		// returned, so no token can reach a socket after the reply does, and the meter counts it.
 		if (relay) tally.live(await relay.close(), context.message.receivedAt);
+		// What the look-ups did, written even when the thought threw: they happened.
+		tally.recall(run.points);
+		for (const recalled of run.points) ports.meters.recall(recalled);
 	}
 	tally.thought(thought);
 
+	// The summary of what the loop looked up, for the reply's `meta.recall`; null when it looked
+	// nothing up.
+	const recall: TurnRecall | null =
+		run.summary.calls.length > 0 ? { ...run.summary, steps: thought.steps } : null;
+	// Rule 5b over the loop: a content piece in a recall answer, a thread, or the web (decision 4)
+	// taints the turn. The home ORs in its own reading; this is what it cannot see.
+	const loopTainted =
+		tainted ||
+		run.tainted ||
+		(thought.ok && (thought.citations.length > 0 || thought.searches > 0));
+	tally.tainted = loopTainted;
+
 	if (!thought.ok) {
 		const outcome = { kind: 'refused', reason: thought.refusal.message } as const;
-		tally.home((await homes.settle(agentId, messageId, outcome))?.meter);
+		const notes = { tainted: loopTainted, recall };
+		tally.home((await homes.settle(agentId, messageId, outcome, notes))?.meter);
 		point('refused', thought.refusal.code);
 		return;
 	}
 
-	const answer = parseAnswer(thought.text);
-	const proposals = answer.actions ?? [];
-	if (proposals.length === 0) {
-		const outcome = { kind: 'answered', body: answer.say } as const;
-		tally.home((await homes.settle(agentId, messageId, outcome))?.meter);
+	const proposal = run.proposal;
+	if (!proposal) {
+		const said = replyText(thought.text) || "I couldn't finish looking this up in one turn.";
+		const outcome = { kind: 'answered', body: withSources(said, thought.citations) } as const;
+		const notes = { tainted: loopTainted, recall };
+		tally.home((await homes.settle(agentId, messageId, outcome, notes))?.meter);
 		point('answered', null);
 		return;
 	}
 
-	const resolved = await Promise.all(
-		proposals.map(async (proposal): Promise<ResolvedProposal> => {
-			if (proposal.tool !== 'post') return proposal;
-			const placeId = await ports.places.resolve(context.agent.organizationId, proposal.place);
-			return { ...proposal, place: placeId };
-		})
-	);
-	const proposed = await homes.propose(agentId, messageId, resolved, tainted);
+	const resolved: ResolvedProposal =
+		proposal.tool === 'post'
+			? {
+					...proposal,
+					place: await ports.places.resolve(context.agent.organizationId, proposal.place)
+				}
+			: proposal;
+	const proposed = await homes.propose(agentId, messageId, [resolved], loopTainted, {
+		cites: run.cites,
+		recall
+	});
 	tally.home(proposed?.meter);
 	if (!proposed) return; // settled meanwhile, with no action
 
@@ -447,7 +541,12 @@ async function runTurn(
 		point('refused', gate.reason, action.id);
 		return;
 	}
-	if (action.status === 'ready') await execute(ports, resumable(action), message, delivery, tally);
+	if (action.status === 'ready') {
+		await execute(ports, resumable(action), message, delivery, tally, {
+			citations: thought.citations,
+			recall
+		});
+	}
 }
 
 async function runAction(
@@ -464,13 +563,21 @@ async function runAction(
 	await execute(ports, context, message, delivery, tally);
 }
 
-/** Steps 4 to 6 for a `ready` action: authority, dispatch, complete, meter. */
+/**
+ * Steps 4 to 6 for a `ready` action: authority, dispatch, complete, meter. `loop` (recall R2): when
+ * the action runs in the turn that proposed it, the web sources its reply carries and the turn's
+ * recall summary for that reply. An action run later (granted, or redelivered) has neither.
+ */
 async function execute(
 	ports: TurnPorts,
 	context: ActionContext,
 	message: TurnMessage,
 	delivery: Delivery,
-	tally: Tally
+	tally: Tally,
+	loop: {
+		readonly citations: readonly Citation[];
+		readonly recall: TurnRecall | null;
+	} | null = null
 ): Promise<void> {
 	const { action, agent } = context;
 	// Whoever asked must still be able to: the action's own initiator, re-read just now.
@@ -483,9 +590,11 @@ async function execute(
 		: await dispatch(ports, agent, action, tally);
 
 	const say = outcome.ok
-		? sayFor(action, outcome.result)
+		? withSources(sayFor(action, outcome.result), loop?.citations ?? [])
 		: actionReasonText(outcome.reason, agent.name);
-	const completed = await ports.homes.complete(agent.id, action.id, outcome, say);
+	const completed = loop
+		? await ports.homes.complete(agent.id, action.id, outcome, say, loop.recall)
+		: await ports.homes.complete(agent.id, action.id, outcome, say);
 	tally.home(completed?.meter);
 
 	if (lost) {
@@ -677,14 +786,47 @@ export function turnPlacesFor(env: Env): TurnPlaces {
 				receiptId: value.receipt.id
 			}));
 		},
-		// Recall R2, workstream C.
-		async readThread() {
-			throw new Error('R2: not built (workstream C)');
+		async readThread(input) {
+			const opened = await openAsAgent(input);
+			if (!opened.ok) return opened;
+			const place = opened.value;
+			const read = await place.thread(input.threadId, null, input.limit, input.after);
+			return placeAnswer(read, (value) => ({
+				label: place.listing.slug,
+				thread: value.thread,
+				posts: value.posts.items,
+				more: value.posts.next !== null
+			}));
 		},
-		async listThreads() {
-			throw new Error('R2: not built (workstream C)');
+		async listThreads(input) {
+			const opened = await openAsAgent(input);
+			if (!opened.ok) return opened;
+			const place = opened.value;
+			const page = await place.threads(input.cursor, input.limit);
+			return {
+				ok: true,
+				value: { label: place.listing.slug, threads: page.items, cursor: page.next }
+			};
 		}
 	};
+
+	/** A forum of the agent's own organisation, opened as the agent (recall R2's reads). */
+	async function openAsAgent(input: {
+		readonly organizationId: string;
+		readonly agentId: string;
+		readonly placeId: string;
+	}): Promise<PlaceAnswer<OpenedPlace>> {
+		const opened = await places.open(
+			{ organizationId: input.organizationId, actor: `agent:${input.agentId}` },
+			input.placeId
+		);
+		if (!opened.ok) return placeAnswer(opened, () => null as never);
+		// As for a post: an agent reads only its own organisation's places, never another's public one.
+		if (opened.value.listing.organizationId !== input.organizationId) {
+			return { ok: false, reason: 'no_place' };
+		}
+		return { ok: true, value: opened.value };
+	}
 }
 
 /**

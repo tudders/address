@@ -1,10 +1,11 @@
-import type {
-	Citation,
-	ConverseInput,
-	ConverseOutput,
-	ListedModel,
-	ModelsListOutput,
-	ToolCall
+import {
+	checkConversation,
+	type Citation,
+	type ConverseInput,
+	type ConverseOutput,
+	type ListedModel,
+	type ModelsListOutput,
+	type ToolCall
 } from '../../../domain/ai-generate';
 import type { IntegrationManifest } from '../../../domain/integration-manifest';
 import type { IntegrationFailure } from '../../../domain/integration-result';
@@ -20,15 +21,27 @@ import type { IntegrationProvider } from '../../../ports/integration-provider';
 //
 //   drop:<model-id>   `models.list` leaves that model out, and `chat.converse` refuses it (any number)
 //   fail-list         `models.list` fails as `unavailable`
+//   call:<tool>       `chat.converse` calls that tool when it is offered (recall R2; any number)
 //
 // `chat.converse` answers `<name> (<id>) answered: "<the last user message>"`, the same every time.
+// With `call:<tool>` in the key, that tool offered, a tool choice other than `none`, and a last
+// message that is not a tool's answer, it answers no text and one call, `{ id: 'call-1', name:
+// <tool>, arguments: '{}' }`. After a tool's answer it says `<name> (<id>) called <tool>: "<the
+// answer>"`, so a test can drive a whole loop and see the answer reach the model. A forced tool choice
+// (`required`, or one by name) is always obeyed, with id `call_test_1`. Asked to search, it cites one
+// source and reports one search.
 
-type Steering = { readonly drops: ReadonlySet<string>; readonly failList: boolean };
+type Steering = {
+	readonly drops: ReadonlySet<string>;
+	readonly failList: boolean;
+	readonly calls: ReadonlySet<string>;
+};
 
 /** What the key asks of the provider. Ids are separated by whitespace, commas, or semicolons. */
 export function steeringOf(apiKey: string): Steering {
 	const drops = new Set([...apiKey.matchAll(/drop:([^\s,;]+)/g)].map((match) => match[1]));
-	return { drops, failList: /(^|[\s,;])fail-list($|[\s,;])/.test(apiKey) };
+	const calls = new Set([...apiKey.matchAll(/call:([^\s,;]+)/g)].map((match) => match[1]));
+	return { drops, failList: /(^|[\s,;])fail-list($|[\s,;])/.test(apiKey), calls };
 }
 
 const refused = (code: IntegrationFailure['code'], message: string, retryable = false) => ({
@@ -83,14 +96,15 @@ export function createTestModelsProvider(
 					return refused('invalid-request', `${model.name} does not answer in text.`);
 				}
 
-				const heard = [...request.messages].reverse().find((message) => message.role === 'user');
-				const said = (heard?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 160);
-				const text = `${model.name} (${model.id}) answered: "${said}"`;
-				if (context.onPartial) {
+				const problem = checkConversation(request.messages);
+				if (problem) return refused('invalid-request', problem);
+
+				const toolCalls = toolCallsFor(request, steering);
+				const text = toolCalls.length > 0 && !forced(request) ? '' : textFor(request, model);
+				if (context.onPartial && text) {
 					for (const word of text.split(/(?<= )/)) context.onPartial(word);
 				}
 
-				const toolCalls = toolCallsFor(request);
 				const citations: Citation[] = request.webSearch
 					? [{ url: 'https://example.com/test-models/search', title: 'A test search result' }]
 					: [];
@@ -121,10 +135,38 @@ export function createTestModelsProvider(
 	};
 }
 
-/** One call, with empty arguments, when the caller requires a tool: the named one, or the first. */
-function toolCallsFor(request: ConverseInput): ToolCall[] {
+const forced = (request: ConverseInput) =>
+	request.toolChoice === 'required' || typeof request.toolChoice === 'object';
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 160);
+
+/** After a tool's answer: the tool it called and what it answered. Otherwise the last user message. */
+function textFor(request: ConverseInput, model: ListedModel): string {
+	const last = request.messages[request.messages.length - 1];
+	if (last?.role === 'tool') {
+		const call = request.messages
+			.flatMap((message) => (message.role === 'assistant' ? (message.toolCalls ?? []) : []))
+			.find((made) => made.id === last.toolCallId);
+		return `${model.name} (${model.id}) called ${call?.name ?? 'a tool'}: "${oneLine(last.content)}"`;
+	}
+	const heard = [...request.messages].reverse().find((message) => message.role === 'user');
+	return `${model.name} (${model.id}) answered: "${oneLine(heard?.content ?? '')}"`;
+}
+
+/**
+ * One call, with empty arguments: the tool a forced choice names (or the first), or, when the key
+ * says `call:<tool>`, that tool is offered, the choice allows it, and the last message is not a tool's
+ * answer, that tool.
+ */
+function toolCallsFor(request: ConverseInput, steering: Steering): ToolCall[] {
 	const choice = request.toolChoice;
-	if (!request.tools?.length || !choice || choice === 'auto' || choice === 'none') return [];
-	const name = typeof choice === 'object' ? choice.name : request.tools[0].name;
-	return [{ id: 'call_test_1', name, arguments: '{}' }];
+	const tools = request.tools ?? [];
+	if (tools.length === 0 || choice === 'none') return [];
+	if (choice === 'required' || typeof choice === 'object') {
+		const name = typeof choice === 'object' ? choice.name : tools[0].name;
+		return [{ id: 'call_test_1', name, arguments: '{}' }];
+	}
+	if (request.messages[request.messages.length - 1]?.role === 'tool') return [];
+	const offered = tools.find((tool) => steering.calls.has(tool.name));
+	return offered ? [{ id: 'call-1', name: offered.name, arguments: '{}' }] : [];
 }

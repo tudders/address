@@ -4,7 +4,9 @@ import { createValidator } from '$lib/shared/validation';
 import {
 	EFFORTS,
 	chatConverse,
+	checkConversation,
 	modelsList,
+	type ConverseMessage,
 	type ConverseOutput,
 	type ListedModel
 } from './ai-generate';
@@ -75,6 +77,75 @@ describe('chat.converse input', () => {
 		expect(converseIn.parse({ model: 'm', messages, webSearch: {} }).ok).toBe(true);
 		expect(converseIn.parse({ model: 'm', messages, webSearch: { maxResults: 3 } }).ok).toBe(true);
 		expect(converseIn.parse({ model: 'm', messages, webSearch: { maxResults: 0 } }).ok).toBe(false);
+	});
+
+	it('takes the calls an assistant made and the tool messages answering them (recall R2)', () => {
+		expect(converseIn.parse({ model: 'm', messages: loop }).ok).toBe(true);
+		const unknownRole = [{ role: 'function', content: 'x' }];
+		expect(converseIn.parse({ model: 'm', messages: unknownRole }).ok).toBe(false);
+		const extra = [{ role: 'tool', toolCallId: 'c1', content: 'x', name: 'lookup' }];
+		expect(converseIn.parse({ model: 'm', messages: extra }).ok).toBe(false);
+		const longId = [{ role: 'tool', toolCallId: 'c'.repeat(129), content: 'x' }];
+		expect(converseIn.parse({ model: 'm', messages: longId }).ok).toBe(false);
+		const badCall = [{ role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'x' }] }];
+		expect(converseIn.parse({ model: 'm', messages: badCall }).ok).toBe(false);
+	});
+});
+
+const call = (id: string, name = 'lookup_course') => ({ id, name, arguments: '{"name":"Maths"}' });
+/** A two-step loop: the user asks, the model calls two tools, both are answered, it replies. */
+const loop: ConverseMessage[] = [
+	{ role: 'system', content: 'You are Scout.' },
+	{ role: 'user', content: 'When is the Maths deadline?' },
+	{ role: 'assistant', content: '', toolCalls: [call('c1'), call('c2', 'claims')] },
+	{ role: 'tool', toolCallId: 'c1', content: '{"key":"course:maths"}' },
+	{ role: 'tool', toolCallId: 'c2', content: '{"rows":[]}' },
+	{ role: 'assistant', content: '30 January.' },
+	{ role: 'user', content: 'Thanks' }
+];
+
+describe('checkConversation (recall R2, seam 1)', () => {
+	it('passes a plain conversation and a loop with every call answered', () => {
+		expect(checkConversation(messages as ConverseMessage[])).toBeNull();
+		expect(checkConversation(loop)).toBeNull();
+	});
+
+	it('passes answers in any order, as long as each call is answered once', () => {
+		const swapped = [loop[0], loop[1], loop[2], loop[4], loop[3]];
+		expect(checkConversation(swapped)).toBeNull();
+	});
+
+	it('refuses a tool message that answers no call', () => {
+		expect(checkConversation([loop[1], { role: 'tool', toolCallId: 'c1', content: 'x' }])).toMatch(
+			/answers no call/
+		);
+		const wrongId = [loop[1], loop[2], { role: 'tool', toolCallId: 'c9', content: 'x' } as const];
+		expect(checkConversation(wrongId)).toMatch(/answers no call/);
+	});
+
+	it('refuses a call answered twice', () => {
+		const twice = [loop[1], loop[2], loop[3], loop[3], loop[4]];
+		expect(checkConversation(twice)).toMatch(/answered once/);
+	});
+
+	it('refuses another message before every call is answered', () => {
+		const early = [loop[1], loop[2], loop[3], { role: 'user', content: 'Well?' } as const, loop[4]];
+		expect(checkConversation(early)).toMatch(/before any other message/);
+		expect(checkConversation([loop[1], loop[2], loop[3]])).toMatch(/before any other message/);
+	});
+
+	it('refuses tool calls on any role but assistant, and a tool message without its id', () => {
+		const onUser = [{ role: 'user', content: 'x', toolCalls: [call('c1')] } as ConverseMessage];
+		expect(checkConversation(onUser)).toMatch(/only an assistant/);
+		const onTool = [{ role: 'user', content: 'x', toolCallId: 'c1' } as ConverseMessage];
+		expect(checkConversation(onTool)).toMatch(/only a tool message/);
+		const noId = [loop[1], loop[2], { role: 'tool', content: 'x' } as unknown as ConverseMessage];
+		expect(checkConversation(noId)).toMatch(/needs the id/);
+	});
+
+	it('refuses two calls with one id', () => {
+		const same = [loop[1], { role: 'assistant', content: '', toolCalls: [call('c1'), call('c1')] }];
+		expect(checkConversation(same as ConverseMessage[])).toMatch(/one id/);
 	});
 });
 

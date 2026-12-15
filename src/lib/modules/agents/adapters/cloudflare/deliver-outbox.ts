@@ -3,7 +3,7 @@ import type { AgentDirectory } from '../../ports/agent-directory';
 import type { Interpreter } from '../../ports/interpreter';
 import type { Turns } from '../../ports/turns';
 import type { AgentStore } from './agent-store';
-import { actionIdOf, handOnDue } from './recall-store';
+import { handOnDue, subjectOf } from './recall-store';
 
 export interface OutboxTargets {
 	readonly directory: Pick<AgentDirectory, 'project'>;
@@ -52,12 +52,18 @@ export async function deliverOutbox(
 	await handOnTurns(store, targets);
 	await handOnArrivals(store, targets);
 	if (!targets.interpreter) return null;
-	return interpretPending(
+	const now = targets.now().getTime();
+	const next = await interpretPending(
 		store,
 		targets.interpreter,
-		targets.now().getTime(),
+		now,
 		targets.handOnDelayMs ?? recallRules.handOnDelayMs
 	);
+	// The backlog (recall R2, decision 14) only when no new batch is due now.
+	if (next !== null && next <= now) return next;
+	const backlog = await handOnBacklog(store, targets.interpreter, now);
+	const dues = [next, backlog].filter((due): due is number => due !== null);
+	return dues.length > 0 ? Math.min(...dues) : null;
 }
 
 /**
@@ -115,6 +121,10 @@ async function interpretPending(
 ): Promise<number | null> {
 	const profile = store.profile();
 	if (!profile) return null;
+	// Recall off (recall R2): nothing is handed on, and the watermarks stay where they are, so
+	// turning it on again resumes from them.
+	const settings = store.recallSettings();
+	if (!settings.on) return null;
 	const version = store.extractorVersion();
 	for (;;) {
 		const items = store.uninterpreted(recallRules.batch);
@@ -123,7 +133,7 @@ async function interpretPending(
 		if (due > now) return due;
 		const range = { from: items[0].n, to: items[items.length - 1].n };
 		const extractable = items.some(
-			(item) => extractionPolicy({ trust: item.trust, actionId: actionIdOf(item.meta) }).extract
+			(item) => extractionPolicy(subjectOf(rowOf(item)), settings).extract
 		);
 		if (!extractable && store.extractionCaughtUp()) {
 			store.interpreted(range.to, range);
@@ -137,6 +147,70 @@ async function interpretPending(
 		});
 		store.interpreted(range.to);
 	}
+}
+
+/** An item as the policy reads it from its stored row. */
+function rowOf(item: { n: number; trust: string; channel: string; meta: unknown }) {
+	return {
+		n: item.n,
+		trust: item.trust,
+		channel: item.channel,
+		meta: item.meta ? JSON.stringify(item.meta) : null
+	};
+}
+
+/** Backlog ranges the alarm may pass over (nothing to extract) in one pass, before it stops. */
+const backlogPassesMax = 50;
+
+/**
+ * The backlog (recall R2, decision 14), after new items: one gap (a range R1 left stalled past
+ * `recall_since`, re-handed newest first, once a day) or, with history on, one history batch, the
+ * items just below what was written back. Never more than one out at a time: the next is handed when
+ * this one is written back or refused (the home re-arms the alarm then). A history range with
+ * nothing to extract is passed over without a Queue message. While history's items are still being
+ * counted, one page is counted per pass. Answers when to look again, or null.
+ */
+async function handOnBacklog(
+	store: AgentStore,
+	interpreter: Interpreter,
+	now: number
+): Promise<number | null> {
+	const profile = store.profile();
+	if (!profile) return null;
+	const settings = store.recallSettings();
+	let counted = false;
+	for (let pass = 0; pass < backlogPassesMax; pass++) {
+		const step = store.backlogStep(now);
+		if (step.count && !counted) {
+			store.countBacklog();
+			counted = true;
+			continue;
+		}
+		if (step.kind === 'none') return step.count ? now : step.due;
+		const items = store.itemsBetween(step.from, step.to);
+		const extractable = items.some(
+			(item) => extractionPolicy(subjectOf(rowOf(item)), settings).extract
+		);
+		if (step.kind === 'history' && !extractable) {
+			store.passBacklog(step);
+			continue;
+		}
+		if (items.length === 0) {
+			if (step.kind === 'history') store.passBacklog(step);
+			else store.backlogHanded(step, now);
+			continue;
+		}
+		await interpreter.interpret({
+			agentId: profile.agentId,
+			agent: profile.address,
+			items,
+			version: store.extractorVersion(),
+			range: step.kind
+		});
+		store.backlogHanded(step, now);
+		return step.count ? now : null;
+	}
+	return now;
 }
 
 /**

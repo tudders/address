@@ -462,19 +462,22 @@ export class PlaceStore {
 		return paginate(rows, size, toThread, (row) => [row.last_post_at, row.id]);
 	}
 
+	/** `after` (recall R2): only posts past this sequence, the same range a cursor starts. */
 	thread(
 		threadId: string,
 		cursor: string | null,
-		limit: number
+		limit: number,
+		after: number | null = null
 	): { thread: Thread; posts: Page<Post> } | null {
 		const thread = this.threadRow(threadId);
 		if (!thread) return null;
 		const size = pageLimit(limit);
+		const from = Math.max(postCursor(cursor) ?? 0, Number.isSafeInteger(after) ? after! : 0);
 		const rows = this.storage.sql
 			.exec<PostRow>(
 				`SELECT ${postColumns} FROM post WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?`,
 				threadId,
-				postCursor(cursor) ?? 0,
+				from,
 				size + 1
 			)
 			.toArray();

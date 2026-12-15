@@ -13,8 +13,9 @@
 //
 // A fifth, `recall` (agents recall R1): one point per extraction batch the `address-extract`
 // consumer finishes with, written, refused, or given up. Recall's rows are counted here and never on
-// the turn's `interaction` point, so the turn's 31 and 40 do not move. R2 adds the kinds `read` and
-// `tool`.
+// the turn's `interaction` point, so the turn's 31 and 40 do not move. R2 adds the kinds `backlog`,
+// `tool` (one point per recall call a turn makes, with the tool as a sixth blob), and `read` (one
+// per read pointer a turn writes), and the turn's loop on four more `interaction` doubles.
 //
 // Telemetry is fire-and-forget. Nothing is written to D1 or SQLite for it, and a meter that cannot
 // write never fails the turn it measures. Without the binding (`bun run dev`, unit tests) the writer
@@ -307,17 +308,31 @@ const liveOutcomes: readonly string[] = [
 	'refused_too_many'
 ] satisfies readonly LiveOutcome[];
 
-const recallKinds: readonly string[] = ['extract'] satisfies readonly RecallKind[];
+const recallKinds: readonly string[] = [
+	'extract',
+	'backlog',
+	'tool',
+	'read'
+] satisfies readonly RecallKind[];
 
 const recallOutcomes: readonly string[] = [
 	'extracted',
 	'duplicate',
 	'empty',
 	'refused',
-	'failed'
+	'failed',
+	'answered',
+	'truncated',
+	'invalid',
+	'limit',
+	'over_trigger',
+	'written'
 ] satisfies readonly RecallOutcome[];
 
-/** Only the reasons the consumer gives: anything else is `unknown`, so no text reaches a blob. */
+/**
+ * Only the reasons the consumers give: an extraction's refusal, or a tool call's error (recall R2).
+ * Anything else is `unknown`, so no text reaches a blob.
+ */
 const recallReasons: readonly string[] = [
 	'no_model',
 	'no_key',
@@ -327,13 +342,29 @@ const recallReasons: readonly string[] = [
 	'screened',
 	'models_failed',
 	'ledger_unavailable',
-	'unreadable'
+	'unreadable',
+	'unknown_tool',
+	'invalid_arguments',
+	'limit_reached',
+	'not_found',
+	'not_allowed',
+	'recall_off'
+];
+
+/** The turn's tools a `tool` point may name (recall R2): the recall tools and `read_thread`. */
+const recallTools: readonly string[] = [
+	'resolve',
+	'claims',
+	'reads',
+	'cause',
+	'tail',
+	'read_thread'
 ];
 
 /** A tool name from anywhere but the catalogue becomes `unknown`: blobs never carry model text. */
-function toolBlob(tool: string | null): string {
+function toolBlob(tool: string | null, known: readonly string[] = knownTools): string {
 	if (tool === null) return '';
-	return knownTools.includes(tool) ? tool : 'unknown';
+	return known.includes(tool) ? tool : 'unknown';
 }
 
 /** The Analytics Engine row for a point, in the column order `models.md` fixes. */
@@ -368,7 +399,13 @@ export function dataPointOf(point: MeterPoint): AnalyticsEngineDataPoint {
 				// Stage 8, appended so stage 6's columns keep their numbers. Analytics Engine has no
 				// null: `firstTokenMs` is 0 exactly when `liveCalls` is 0.
 				point.liveCalls,
-				point.firstTokenMs ?? 0
+				point.firstTokenMs ?? 0,
+				// Recall R2, appended after stage 8's: the loop's model calls, its recall calls, the
+				// rows they read, and the read pointers it wrote. 0 for a turn that never thought.
+				point.steps,
+				point.recallCalls,
+				point.recallRowsRead,
+				point.reads
 			]
 		};
 	}
@@ -382,7 +419,9 @@ export function dataPointOf(point: MeterPoint): AnalyticsEngineDataPoint {
 				known(point.kind, recallKinds),
 				known(point.outcome, recallOutcomes),
 				point.reason === null ? '' : known(point.reason, recallReasons),
-				point.model ?? ''
+				point.model ?? '',
+				// Recall R2: the tool a `tool` point answered; empty for every other kind.
+				toolBlob(point.tool, recallTools)
 			],
 			doubles: [
 				point.items,

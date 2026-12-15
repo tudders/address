@@ -41,11 +41,15 @@ export interface OpenedPlace {
 	readonly canPost: boolean;
 	profile(): Promise<PlaceProfile | null>;
 	threads(cursor: string | null, limit?: number): Promise<Page<Thread>>;
-	/** `not_found` when the thread does not exist. */
+	/**
+	 * `not_found` when the thread does not exist. `after` (recall R2): only posts past that sequence,
+	 * so an agent reading a thread again reads only what is new.
+	 */
 	thread(
 		threadId: string,
 		cursor: string | null,
-		limit?: number
+		limit?: number,
+		after?: number | null
 	): Promise<Result<{ thread: Thread; posts: Page<Post> }>>;
 	receipts(limit?: number): Promise<readonly PlaceReceipt[]>;
 	/**
@@ -136,9 +140,15 @@ export async function openPlace(
 
 		threads: (cursor, limit) => reach(() => deps.homes.threads(placeId, cursor, pageLimit(limit))),
 
-		async thread(threadId, cursor, limit) {
+		async thread(threadId, cursor, limit, after) {
 			try {
-				const found = await deps.homes.thread(placeId, threadId, cursor, pageLimit(limit));
+				const found = await deps.homes.thread(
+					placeId,
+					threadId,
+					cursor,
+					pageLimit(limit),
+					after ?? null
+				);
 				if (!found) return { ok: false, error: new PlaceNotFoundError('thread') };
 				return { ok: true, value: found };
 			} catch (error) {

@@ -3,9 +3,9 @@
 // reply's words travel from here to there: batched, through `AgentHome.stream`, which runs no SQL
 // and writes no row.
 //
-// What it relays is a preview. It is made by `sayStream()`, which keeps only the reply's words out
-// of the model's JSON answer; it is never parsed, stored, or acted on, and the settled reply (the
-// whole answer, validated and parsed) replaces it.
+// What it relays is a preview. It is made by `sayStream()`, which passes the model's words through
+// as `replyText` will settle them (since recall R2 an action is a native call, never text); it is
+// never parsed, stored, or acted on, and the settled reply replaces it.
 //
 // Bounds, all from `liveRules` (stage 8 plan, decision 1):
 //
@@ -18,11 +18,10 @@
 // What is still waiting when the turn settles is left to the settled reply.
 //
 // The relay is per turn, not per thought: the budget and the frame's `attempt` belong to the turn
-// root. In stage 8 a turn has one thought, so `attempt` is `think()`'s.
+// root. A turn has one thought, so `attempt` is `think()`'s, which counts every model call of the
+// loop (recall R2): each step's words replace the last step's preview (decision 6).
 
-import { liveRules, type TurnContext, type TurnHomes } from '$lib/modules/agents/server';
-// Not yet on the agents entry point (`server.ts`); once it is, import it from there with the rest.
-import { sayStream } from '$lib/modules/agents/server';
+import { liveRules, sayStream, type TurnContext, type TurnHomes } from '$lib/modules/agents/server';
 
 type StreamChunk = Parameters<TurnHomes['stream']>[1];
 

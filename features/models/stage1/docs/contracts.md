@@ -131,12 +131,15 @@ Everything it takes and returns today, unchanged, plus:
 - `reasoning` accepts `xhigh` and `max` as well.
 - Input `tools?: { name: string; description?: string; parameters: object }[]` (parameters is a
   JSON Schema), `toolChoice?: 'auto' | 'none' | 'required' | { name: string }`, and
-  `webSearch?: { maxResults?: integer }` (search the web natively before answering).
+  `webSearch?: { maxResults?: integer }` (search offered; recall R2 changed its meaning to "the
+  model decides whether to search and how often", sent by OpenRouter as the `openrouter:web_search`
+  server tool rather than the `web` plug-in, which searched before every answer).
 - Output `toolCalls?: { id: string; name: string; arguments: string }[]`,
   `citations?: { url: string; title?: string }[]`, and `usage.searches?: integer`.
 
 Nothing in the app sends `tools` or `webSearch` yet except the live proof (below). Tool-result
-messages (a `tool` role) are R2's change to this contract.
+messages (a `tool` role) are R2's change to this contract, with `webSearch`'s new meaning
+(`features/agents/recall/docs/r2-contracts.md`, seam 1).
 
 The hard-coded retry ("Muse refuses `none`, ask again with `minimal`") is removed from the OpenRouter
 plug-in: thinking now asks for an effort the model accepts (seam 2).

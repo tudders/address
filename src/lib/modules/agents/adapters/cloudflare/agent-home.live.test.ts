@@ -480,3 +480,72 @@ describe('AgentHome live sockets, in workerd', () => {
 		});
 	});
 });
+
+describe('AgentHome recall RPCs (recall R2), in workerd', () => {
+	it('answers a recall call, reads and changes the settings, and leaves a read pointer once', async () => {
+		const scout = await agent();
+		await scout.born();
+		const posted = await scout.post('What do you remember about COMP2041?', 'c-recall');
+		const turn = posted.message.id;
+
+		const answered = await scout.call<{
+			answer: { data: unknown };
+			tainted: boolean;
+			meter: object;
+		}>('turns', 'recall', scout.agentId, turn, { tool: 'resolve', name: 'COMP2041' });
+		expect(answered).toMatchObject({
+			answer: { data: { tool: 'resolve', rows: [], truncated: false } },
+			tainted: false,
+			meter: { rowsWritten: 0, rows: 0 }
+		});
+		// workerd reports what the answer read.
+		expect((answered.meter as { rowsRead: number }).rowsRead).toBeGreaterThan(0);
+
+		const read = {
+			turn,
+			place: 'place:00000000-0000-4000-8000-0000000000cc',
+			label: 'comp2041-assignments',
+			thread: 'outage',
+			fromVersion: 1,
+			version: 4,
+			hash: '0123456789abcdef0123456789abcdef',
+			topics: [],
+			at: day(Date.now())
+		};
+		const first = await scout.call<{ written: boolean; pointer: { address: string } }>(
+			'turns',
+			'recordRead',
+			scout.agentId,
+			read
+		);
+		expect(first).toMatchObject({
+			written: true,
+			pointer: { address: 'place:00000000-0000-4000-8000-0000000000cc/thread/outage' }
+		});
+		expect(await scout.call('turns', 'recordRead', scout.agentId, read)).toMatchObject({
+			written: false
+		});
+
+		expect(await scout.call('homes', 'recallStatus', scout.key)).toMatchObject({
+			settings: { on: true, history: false, content: { email: false, webhook: false } }
+		});
+		const off = await scout.call('homes', 'changeRecall', scout.key, { on: false }, 'user:sam');
+		expect(off).toMatchObject({ settings: { on: false }, updatedBy: 'user:sam' });
+		expect(
+			await scout.call('turns', 'recall', scout.agentId, turn, { tool: 'tail', terms: ['x'] })
+		).toMatchObject({ answer: { data: { error: 'recall_off' } } });
+		// Another organisation's caller sees no home.
+		await expect(
+			scout.call('homes', 'recallStatus', { ...scout.key, organizationId: 'org-b' })
+		).rejects.toMatchObject({ name: 'AgentNotFoundError' });
+	});
+
+	it('refuses to load the recall fixture outside APP_ENV=test', async () => {
+		const scout = await agent();
+		await scout.born();
+		await expect(scout.call('homes', 'loadRecallFixture', scout.key, {})).rejects.toBeTruthy();
+		expect(await scout.call('homes', 'recallStatus', scout.key)).toMatchObject({
+			remembered: { waiting: 0 }
+		});
+	});
+});

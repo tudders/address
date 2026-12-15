@@ -5,6 +5,7 @@ import {
 	type GatewayExtras,
 	type OpenRouterChatRequest,
 	type OpenRouterMessage,
+	type OpenRouterTool,
 	type OpenRouterToolChoice
 } from './client';
 import { manifest } from './manifest';
@@ -14,11 +15,12 @@ import {
 	toIntegrationFailure,
 	toListedModels
 } from './mapper';
-import type {
-	ConverseInput,
-	ConverseMessage,
-	ModelsListOutput,
-	ToolChoice
+import {
+	checkConversation,
+	type ConverseInput,
+	type ConverseMessage,
+	type ModelsListOutput,
+	type ToolChoice
 } from '../../../domain/ai-generate';
 import type { AppSettingReader, IntegrationProvider } from '../../../ports/integration-provider';
 
@@ -75,6 +77,15 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 					toolChoice,
 					webSearch
 				} = input as ConverseInput;
+				// The schema cannot say which fields go with which role; a conversation OpenRouter would
+				// refuse is refused here, before any call is paid for (recall R2, seam 1).
+				const problem = checkConversation(messages);
+				if (problem) {
+					return {
+						ok: false,
+						error: { code: 'invalid-request', message: problem, retryable: false }
+					};
+				}
 				const extras: GatewayExtras = {
 					metadata: {
 						org: context.organizationId,
@@ -91,6 +102,35 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 							}
 						: {})
 				};
+				// Function tools, and search as the server tool beside them (recall R2): the model decides
+				// whether and how often to search. The deprecated `web` plug-in searched before every call.
+				const offered: OpenRouterTool[] = [
+					...(tools ?? []).map((tool) => ({
+						type: 'function' as const,
+						function: {
+							name: tool.name,
+							...(tool.description ? { description: tool.description } : {}),
+							parameters: tool.parameters
+						}
+					})),
+					...(webSearch
+						? [
+								{
+									type: 'openrouter:web_search' as const,
+									parameters: {
+										engine: 'native' as const,
+										...(webSearch.maxResults ? { max_results: webSearch.maxResults } : {})
+									}
+								}
+							]
+						: [])
+				];
+				// `none` (the loop's last step must answer in text, and not search) is sent as no tools at
+				// all. Muse Spark 1.2, the default `plan` model on 2026-12-15, refuses every `tool_choice`
+				// but `auto` with a 400 although its listing names `tool_choice`, while every model on
+				// the default routes answers a conversation that holds earlier calls with no tools offered
+				// (builder E's live check). No tools means no call and no search, which is what `none` says.
+				const answerInText = toolChoice === 'none';
 				// The effort is sent as given: the caller fits it to what the model accepts (models
 				// stage 1), so a refusal is the caller's to see, not something to retry here.
 				const request: OpenRouterChatRequest = {
@@ -98,32 +138,8 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 					messages: messages.map(toOpenRouterMessage),
 					max_tokens: maxTokens,
 					...(reasoning ? { reasoning: { effort: reasoning } } : {}),
-					...(tools && tools.length > 0
-						? {
-								tools: tools.map((tool) => ({
-									type: 'function' as const,
-									function: {
-										name: tool.name,
-										...(tool.description ? { description: tool.description } : {}),
-										parameters: tool.parameters
-									}
-								}))
-							}
-						: {}),
-					...(toolChoice ? { tool_choice: toolChoiceOf(toolChoice) } : {}),
-					// The model's own search, never a substitute engine: a model without native search
-					// answers without searching.
-					...(webSearch
-						? {
-								plugins: [
-									{
-										id: 'web' as const,
-										engine: 'native' as const,
-										...(webSearch.maxResults ? { max_results: webSearch.maxResults } : {})
-									}
-								]
-							}
-						: {}),
+					...(offered.length > 0 && !answerInText ? { tools: offered } : {}),
+					...(toolChoice && !answerInText ? { tool_choice: toolChoiceOf(toolChoice) } : {}),
 					usage: { include: true }
 				};
 				try {
@@ -154,13 +170,24 @@ export function createProvider(settings: AppSettingReader = () => undefined): In
 }
 
 /**
- * A message as OpenRouter takes it. Recall R2 (seam 1, workstream A) maps an assistant message's
- * `toolCalls` to `tool_calls` and a `tool` message to `{ role: 'tool', tool_call_id, content }`;
- * until then the contract's schema refuses both before a provider sees them.
+ * A message as OpenRouter takes it (recall R2, seam 1). An assistant message's calls go as
+ * `tool_calls` in the function shape, its content `null` when it said nothing; a `tool` message
+ * answers its call by `tool_call_id`. `parallel_tool_calls` is never sent: the model's default.
  */
 function toOpenRouterMessage(message: ConverseMessage): OpenRouterMessage {
-	if (message.role === 'tool' || (message.role === 'assistant' && message.toolCalls)) {
-		throw new Error('R2: not built (workstream A)');
+	if (message.role === 'tool') {
+		return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+	}
+	if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
+		return {
+			role: 'assistant',
+			content: message.content || null,
+			tool_calls: message.toolCalls.map((call) => ({
+				id: call.id,
+				type: 'function' as const,
+				function: { name: call.name, arguments: call.arguments }
+			}))
+		};
 	}
 	return { role: message.role, content: message.content };
 }

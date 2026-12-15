@@ -19,4 +19,8 @@ The list (`../_test-models/models.ts`, `testModelsA`):
 The API key steers it: `drop:<model-id>` leaves a model out of the list (and refuses it in
 `chat.converse`); `fail-list` makes `models.list` fail as `unavailable`. `chat.converse` answers
 `<name> (<id>) answered: "<last user message>"`, streams it word by word when asked, calls the
-required tool with `{}` arguments, and cites one source when asked to search.
+required tool with `{}` arguments, and cites one source when asked to search. For a tool loop
+(recall R2), `call:<tool>` in the key makes it call that tool when it is offered (and the choice is
+not `none`, and the last message is not a tool's answer): no text and one call `{ id: 'call-1',
+name, arguments: '{}' }`. After a tool's answer it says `<name> (<id>) called <tool>: "<the
+answer>"`. A conversation `checkConversation` refuses is `invalid-request`.

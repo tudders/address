@@ -1,0 +1,14 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded-9","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"[encrypted reasoning, scrubbed]","format":"unknown","id":"rs_scrubbed","index":0}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-9","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"Your COMP2041 Assignment 2 is due on ","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-9","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"2026-07-14.","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-9","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null},"finish_reason":"stop","native_finish_reason":"completed"}]}
+
+data: {"id":"gen-recorded-9","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","service_tier":"default","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"stop","native_finish_reason":"completed"}],"usage":{"prompt_tokens":721,"completion_tokens":144,"total_tokens":865,"cost":0.000052194,"is_byok":false,"prompt_tokens_details":{"cached_tokens":497,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.000052194,"upstream_inference_prompt_cost":0.000023394,"upstream_inference_completions_cost":0.0000288},"completion_tokens_details":{"reasoning_tokens":117,"image_tokens":0,"audio_tokens":0}}}
+
+data: [DONE]
+

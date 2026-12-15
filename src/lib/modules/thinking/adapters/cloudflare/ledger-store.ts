@@ -1,9 +1,10 @@
 import type { LedgerScope } from '../../domain/agent';
-import { dayOf } from '../../domain/budget';
+import { capFor, dayOf } from '../../domain/budget';
 import type { ModelProfile } from '../../domain/model';
 import { isRefusalCode, type Refusal } from '../../domain/refusal';
 import {
 	defaultSettings,
+	extension,
 	route,
 	type AgentKey,
 	type KeyChoice,
@@ -13,6 +14,8 @@ import {
 import type { DailyTotal, Outcome, UsageRecord } from '../../domain/usage';
 import type { SettingsChange } from '../../ports/settings-store';
 import type {
+	ExtendRequest,
+	Extension,
 	LedgerMeter,
 	Reservation,
 	ReservationRequest,
@@ -184,6 +187,12 @@ export const ledgerMigrations: readonly (readonly string[])[] = [
 		`INSERT INTO pending_report_new SELECT day, mark FROM pending_report`,
 		`DROP TABLE pending_report`,
 		`ALTER TABLE pending_report_new RENAME TO pending_report`
+	],
+	[
+		// Recall R2 (decision 2): a thought with tools is several model calls on one reservation, settled
+		// once, so a usage record says how many calls it covered. Every record before it is one. A
+		// column with a default rewrites no row and adds no index, so no write moves.
+		`ALTER TABLE usage ADD COLUMN calls INTEGER NOT NULL DEFAULT 1`
 	]
 ];
 
@@ -242,6 +251,7 @@ type UsageRow = {
 	cause_id: string | null;
 	outcome: string;
 	refusal: string | null;
+	calls: number;
 };
 
 type TotalRow = {
@@ -263,7 +273,7 @@ type OwnerRow = { organization_id: string; agent_id: string; name: string; seq: 
 
 const usageColumns = `id, organization_id, at, day, agent, task, model, host, input_tokens,
 	output_tokens, cached_input_tokens, cache_write_tokens, cost, cost_source, latency_ms, cause_id,
-	outcome, refusal`;
+	outcome, refusal, calls`;
 
 const totalColumns = `day, agent, model, task, calls, answered, failed, refused, input_tokens,
 	output_tokens, cached_input_tokens, cost`;
@@ -289,8 +299,7 @@ function toUsage(row: UsageRow): UsageRecord {
 		outcome: row.outcome as Outcome,
 		refusal: row.refusal && isRefusalCode(row.refusal) ? row.refusal : null,
 		at: new Date(row.at),
-		// Recall R2, workstream A: `usage.calls` (ledger migration 6). Every record before it is one call.
-		calls: 1
+		calls: row.calls
 	};
 }
 
@@ -511,17 +520,22 @@ export class LedgerStore {
 
 	// --- spending -----------------------------------------------------------------------------
 
-	/** Settled cost plus live reservations for the day. Everything in this ledger is one agent's. */
-	private spent(day: string, at: number): number {
+	/**
+	 * Settled cost plus live reservations for the day, but for `except` (a reservation being extended,
+	 * whose hold is about to be replaced). Everything in this ledger is one agent's.
+	 */
+	private spent(day: string, at: number, except = ''): number {
 		const sql = this.storage.sql;
 		const sum = (query: string, ...bindings: SqlValue[]) =>
 			sql.exec<{ total: number }>(query, ...bindings).toArray()[0]?.total ?? 0;
 		return (
 			sum('SELECT COALESCE(SUM(cost), 0) AS total FROM daily_total WHERE day = ?', day) +
 			sum(
-				'SELECT COALESCE(SUM(estimate), 0) AS total FROM reservation WHERE day = ? AND created_at > ?',
+				`SELECT COALESCE(SUM(estimate), 0) AS total FROM reservation
+				 WHERE day = ? AND created_at > ? AND id != ?`,
 				day,
-				at - reservationTtlMs
+				at - reservationTtlMs,
+				except
 			)
 		);
 	}
@@ -529,7 +543,8 @@ export class LedgerStore {
 	private record(row: UsageRow): void {
 		const sql = this.storage.sql;
 		sql.exec(
-			`INSERT INTO usage (${usageColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO usage (${usageColumns})
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			row.id,
 			row.organization_id,
 			row.at,
@@ -547,13 +562,14 @@ export class LedgerStore {
 			row.latency_ms,
 			row.cause_id,
 			row.outcome,
-			row.refusal
+			row.refusal,
+			row.calls
 		);
 		sql.exec(
 			`INSERT INTO daily_total (${totalColumns})
-			 VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (day, agent, model, task) DO UPDATE SET
-				calls = calls + 1,
+				calls = calls + excluded.calls,
 				answered = answered + excluded.answered,
 				failed = failed + excluded.failed,
 				refused = refused + excluded.refused,
@@ -565,6 +581,7 @@ export class LedgerStore {
 			row.agent,
 			row.model,
 			row.task,
+			row.calls,
 			row.outcome === 'answered' ? 1 : 0,
 			row.outcome === 'failed' ? 1 : 0,
 			row.outcome === 'refused' ? 1 : 0,
@@ -601,9 +618,10 @@ export class LedgerStore {
 				chain: request.chain,
 				keyConnected: key !== null || request.rehearsal,
 				spent: this.spent(day, at),
-				cap: request.cap,
+				cap: capFor(request.cap, request.budgetShare),
 				inputTokens: request.inputTokens,
-				maxOutputTokens: request.maxOutputTokens
+				maxOutputTokens: request.maxOutputTokens,
+				webSearch: request.webSearch === true
 			});
 
 			if (!decision.ok) {
@@ -638,6 +656,50 @@ export class LedgerStore {
 		});
 	}
 
+	/**
+	 * Holds one more model call on an open reservation (recall R2, decision 2): its estimate becomes
+	 * what the calls so far cost plus the next call's worst case, if that, today's spend, and every
+	 * other live hold fit under the cap (or the thought's share of it). One row: the reservation,
+	 * whose expiry starts again so a long loop's hold keeps counting. A refusal changes nothing and is
+	 * not recorded: the thought settles what it spent. Answers with the rows it wrote.
+	 */
+	extend(request: ExtendRequest): Extension & { meter: LedgerMeter } {
+		const { result, meter } = this.writes.measure(() => this.extendOnce(request));
+		return { ...result, meter };
+	}
+
+	private extendOnce(request: ExtendRequest): Extension {
+		return this.storage.transactionSync((): Extension => {
+			this.claim(request);
+			const settings = this.storedSettings();
+			if (settings.version !== request.settingsVersion) return { ok: false, stale: true };
+			const held = this.storage.sql
+				.exec<{ day: string }>('SELECT day FROM reservation WHERE id = ?', request.reservationId)
+				.toArray()[0];
+			if (!held) throw new Error(`No reservation ${request.reservationId} to extend.`);
+
+			const at = request.at.getTime();
+			const decision = extension({
+				model: request.model,
+				spent: this.spent(held.day, at, request.reservationId),
+				spentSoFar: request.spentMicroUsd,
+				// The version matches, so this is the cap the thought reserved against.
+				cap: capFor(settings.dailyBudgetMicroUsd, request.budgetShare),
+				inputTokens: request.inputTokens,
+				maxOutputTokens: request.maxOutputTokens,
+				webSearch: request.webSearch === true
+			});
+			if (!decision.ok) return { ok: false, refusal: decision.refusal };
+			this.storage.sql.exec(
+				'UPDATE reservation SET estimate = ?, created_at = ? WHERE id = ?',
+				decision.estimate,
+				at,
+				request.reservationId
+			);
+			return { ok: true, estimate: decision.estimate };
+		});
+	}
+
 	private refuse(request: ReservationRequest, refusal: Refusal, day: string, at: number): void {
 		const first: ModelProfile | undefined = request.chain[0];
 		this.record({
@@ -659,7 +721,8 @@ export class LedgerStore {
 			latency_ms: 0,
 			cause_id: request.causeId,
 			outcome: 'refused',
-			refusal: refusal.code
+			refusal: refusal.code,
+			calls: 1
 		});
 	}
 
@@ -711,7 +774,8 @@ export class LedgerStore {
 				latency_ms: Math.max(0, Math.round(settlement.latencyMs)),
 				cause_id: reservation.cause_id,
 				outcome: settlement.outcome,
-				refusal: null
+				refusal: null,
+				calls: Math.max(1, Math.round(settlement.calls ?? 1))
 			};
 			this.record(row);
 			sql.exec('DELETE FROM reservation WHERE id = ?', reservation.id);

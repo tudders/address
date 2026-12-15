@@ -40,7 +40,19 @@ export const recallRules = {
 	/** Aliases kept per node: its label and what the extractor proposed, normalised and deduplicated. */
 	aliasesPerNode: 4,
 	/** Longest label, alias, or literal value kept, in characters. */
-	textMax: 200
+	textMax: 200,
+	/**
+	 * What extracting one backlog item costs in tokens, for the Memory page's estimate (recall R2,
+	 * seam 6), from R1's evaluation runs (`features/agents/recall/eval-*.json`: all 200 sources, 10
+	 * batches of 20, 2026-12-14). Input: the extraction prompt over those batches as thinking counts
+	 * it (`estimateInputTokens`), 35,272 tokens, 3,527 a batch, the instruction's 1,398 shared by
+	 * 20 items: 177 an item. Output: what the dearer run paid (Muse Ember, 14,081 µUSD, 70.4 an
+	 * item; Haiku 5.5 paid 57.8) less that input at the list price both share ($0.10 in, $0.50 out
+	 * per million): 106 an item, reasoning included. A conservative figure: a page shows at most it.
+	 */
+	historyTokensPerItem: { input: 177, output: 106 },
+	/** Share of a day's budget the backlog may reach (decision 9): turns keep the other half. */
+	backlogBudgetShare: 0.5
 } as const;
 
 // The stored shapes.
@@ -300,26 +312,134 @@ export type ExtractionPolicy =
 export interface ExtractionSubject {
 	readonly trust: Trust;
 	readonly actionId: string | null;
+	/** The item's channel: `content` is extracted per channel (recall R2). */
+	readonly channel: Channel;
+	/** The item's arrival number: `content` is extracted only past `contentSince`. */
+	readonly n: number;
 }
 
 /**
- * R1 extracts every `instruction` item (an owner's chat message, an owner's mail, an instructing
- * webhook) and every action's item. The agent's plain replies are `self`: they restate what the
- * turn read. `content` (mail from anyone else, a content webhook) waits for the owner's per-channel
- * switch, which is R2; until then it is never sent to a model.
- *
- * Recall R2 (workstream B): with `settings`, a `content` email or webhook item is extracted when its
- * channel is on and its `n` is past `contentSince` (`ExtractionSubject` gains what that needs).
- * Absent: R1's policy, as here.
+ * Every `instruction` item (an owner's chat message, an owner's mail, an instructing webhook) and
+ * every action's item is extracted. The agent's plain replies are `self`: they restate what the
+ * turn read. `content` (mail from anyone else, a content webhook) is extracted only on a channel
+ * the owner turned on (recall R2, decision 9), and only what arrived after it was turned on
+ * (`contentSince`): what arrived before is never sent to a model.
  */
 export function extractionPolicy(
 	item: ExtractionSubject,
-	// eslint-disable-next-line @typescript-eslint/no-unused-vars -- recall R2: B reads it
-	settings?: StoredRecallSettings
+	settings: StoredRecallSettings
 ): ExtractionPolicy {
 	if (item.actionId !== null) return { extract: true };
 	if (item.trust === 'instruction') return { extract: true };
-	return { extract: false, reason: item.trust };
+	if (item.trust === 'content' && contentChannelOn(item, settings)) return { extract: true };
+	return { extract: false, reason: item.trust === 'self' ? 'self' : 'content' };
+}
+
+function contentChannelOn(item: ExtractionSubject, settings: StoredRecallSettings): boolean {
+	const channel =
+		item.channel === 'email' ? 'email' : item.channel === 'webhook' ? 'webhook' : null;
+	if (!channel || !settings.content[channel]) return false;
+	const since = settings.contentSince[channel];
+	return since !== null && item.n > since;
+}
+
+/** R1's behaviour, as stored before any admin changed anything. */
+export const defaultStoredRecallSettings: StoredRecallSettings = {
+	...defaultRecallSettings,
+	contentSince: { email: null, webhook: null },
+	updatedAt: null,
+	updatedBy: null
+};
+
+const flagOf = (value: unknown, fallback: boolean) =>
+	typeof value === 'boolean' ? value : fallback;
+const markOf = (value: unknown) =>
+	typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+/**
+ * Reads the stored settings (`meta` `recall_settings`, JSON). Anything missing or unreadable is the
+ * default, so a home that never changed them reads as R1, and a `content` channel with no mark
+ * reads as off: a bad value never sends more to a model.
+ */
+export function storedRecallSettingsOf(raw: unknown): StoredRecallSettings {
+	let value: unknown = raw;
+	if (typeof raw === 'string') {
+		try {
+			value = JSON.parse(raw);
+		} catch {
+			value = null;
+		}
+	}
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		return defaultStoredRecallSettings;
+	}
+	const stored = value as Record<string, unknown>;
+	const content = (stored.content ?? {}) as Record<string, unknown>;
+	const marks = (stored.contentSince ?? {}) as Record<string, unknown>;
+	const email = markOf(marks.email);
+	const webhook = markOf(marks.webhook);
+	return {
+		on: flagOf(stored.on, defaultRecallSettings.on),
+		history: flagOf(stored.history, defaultRecallSettings.history),
+		content: {
+			email: flagOf(content.email, false) && email !== null,
+			webhook: flagOf(content.webhook, false) && webhook !== null
+		},
+		contentSince: { email, webhook },
+		updatedAt: markOf(stored.updatedAt),
+		updatedBy: typeof stored.updatedBy === 'string' ? stored.updatedBy : null
+	};
+}
+
+/**
+ * An admin's change applied. A `content` channel turned on starts after `newest`, the newest item
+ * now, so mail that arrived while it was off is never sent to a model; one turned off keeps its
+ * mark until it is turned on again, which renews it. Fields not in the change stay as they were.
+ */
+export function changeRecallSettings(
+	stored: StoredRecallSettings,
+	change: RecallChange,
+	at: { readonly newest: number; readonly at: number; readonly by: string }
+): StoredRecallSettings {
+	const turnedOn = (channel: 'email' | 'webhook') =>
+		change.content?.[channel] === true && !stored.content[channel];
+	return {
+		on: change.on ?? stored.on,
+		history: change.history ?? stored.history,
+		content: {
+			email: change.content?.email ?? stored.content.email,
+			webhook: change.content?.webhook ?? stored.content.webhook
+		},
+		contentSince: {
+			email: turnedOn('email') ? at.newest : stored.contentSince.email,
+			webhook: turnedOn('webhook') ? at.newest : stored.contentSince.webhook
+		},
+		updatedAt: at.at,
+		updatedBy: at.by
+	};
+}
+
+/** The settings as an owner sees them: no marks. */
+export function recallSettingsOf(stored: StoredRecallSettings): RecallSettings {
+	return {
+		on: stored.on,
+		history: stored.history,
+		content: { email: stored.content.email, webhook: stored.content.webhook }
+	};
+}
+
+/**
+ * Whether a turn is offered the recall tools (plan, "The loop", 1): recall is on, and its root is a
+ * member's chat message or the owner's mail. Never a hook's turn (ADR 0005 rule 5c: a hook reads
+ * only the constitution and its delivery, and recall is the owner's whole history).
+ */
+export function recallOffered(
+	settings: Pick<RecallSettings, 'on'>,
+	root: { readonly channel: Channel; readonly trust: Trust; readonly author: string }
+): boolean {
+	if (!settings.on) return false;
+	if (root.channel === 'chat') return root.author.startsWith('user:');
+	return root.channel === 'email' && root.trust === 'instruction';
 }
 
 // What the consumer is handed, and what the extractor answers.
@@ -486,12 +606,22 @@ export function itemExtractionOf(input: {
 	readonly extractedThrough: number;
 	/** The newest `n` when the home gained recall (home migration 11): the backlog's end. */
 	readonly recallSince: number;
+	/**
+	 * The backlog (recall R2): whether the owner has history on, and the lowest `n` it has written
+	 * back going down (`recallSince + 1` before any). Absent: off, nothing written back.
+	 */
+	readonly history?: { readonly on: boolean; readonly through: number };
 	readonly n: number;
 }): ItemExtraction {
 	const { policy, record, extractedThrough, recallSince, n } = input;
 	if (record) return { state: 'extracted', ...record };
 	if (!policy.extract) return { state: 'not_extracted', reason: policy.reason };
-	if (n <= recallSince) return { state: 'not_extracted', reason: 'backlog' };
+	if (n <= recallSince) {
+		const history = input.history ?? { on: false, through: recallSince + 1 };
+		if (n >= history.through) return { state: 'extracted', version: 0, claims: [], nodes: [] };
+		if (history.on) return { state: 'pending', extractedThrough };
+		return { state: 'not_extracted', reason: 'backlog' };
+	}
 	if (n > extractedThrough) return { state: 'pending', extractedThrough };
 	return { state: 'extracted', version: 0, claims: [], nodes: [] };
 }

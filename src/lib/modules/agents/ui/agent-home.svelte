@@ -12,6 +12,7 @@
 	import {
 		ArrowLeft,
 		AtSign,
+		BookOpen,
 		Bot,
 		Brain,
 		Inbox,
@@ -128,6 +129,17 @@
 						</span>
 					{/if}
 				{/await}
+			</a>
+			<!-- Recall R2: what the agent remembers. The label folds into the icon on a phone. -->
+			<a
+				href={resolve('/app/agents/[agent]/memory', { agent: agent.agentId })}
+				class="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+				title="Memory"
+				data-testid="memory-link"
+			>
+				<BookOpen class="size-4" aria-hidden="true" /><span class="sr-only sm:not-sr-only"
+					>Memory</span
+				>
 			</a>
 		</div>
 	</div>

@@ -8,11 +8,15 @@ import {
 	type Citation,
 	type ModelId,
 	type ModelProfile,
+	type TokenUsage,
 	type ToolCall,
+	type ToolChoice,
 	type ToolDefinition
 } from '../domain/model';
+import type { MicroUsd } from '../domain/money';
 import {
 	checkPrompt,
+	pieceKey,
 	spotlight,
 	type ContentPart,
 	type InstructionPart,
@@ -22,10 +26,10 @@ import {
 	type ToolResultPart
 } from '../domain/prompt';
 import { refusal, type Refusal } from '../domain/refusal';
-import { chainFor, type StoredSettings } from '../domain/routing';
+import { chainFor, type AgentKey, type StoredSettings } from '../domain/routing';
 import { isTaskKind, profileOf, type TaskKind } from '../domain/task';
-import type { UsageRecord } from '../domain/usage';
-import type { ModelFailure } from '../ports/model-gateway';
+import type { CostSource, UsageRecord } from '../domain/usage';
+import type { ModelAnswer, ModelFailure } from '../ports/model-gateway';
 import type { LedgerMeter, Settlement } from '../ports/usage-ledger';
 import type { ThinkingDependencies } from './dependencies';
 import { listOf } from './model-list';
@@ -160,26 +164,106 @@ export const thinkRules = {
 	maxSteps: 16
 } as const;
 
-async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promise<ScreenedPart[]> {
-	const chosen = input.messages
-		.map((part, index) => ({ part, index }))
-		// The agent's own words are never screened: they are not someone else's to inject through.
-		// A tool part's pieces are screened by the step loop (recall R2, workstream A).
-		.filter(
-			(entry): entry is { part: ContentPart | InstructionPart; index: number } =>
-				entry.part.trust === 'content' ||
-				(input.screen === 'all' && entry.part.trust === 'instruction')
-		);
-	return Promise.all(
-		chosen.map(async ({ part, index }) => ({
-			index,
-			trust: part.trust,
-			source: part.trust === 'content' ? part.source : 'instruction',
-			// The port promises not to throw; this keeps a broken screen from losing the thought.
-			screening: await deps.screen
-				.screen(part.content, input.signal)
-				.catch(() => unscreened('screen-failed'))
-		}))
+/** Where a step's words came from when it read the web: they are the web's, not the agent's. */
+const webSource = 'web search';
+
+function checkLoop(input: ThinkInput): void {
+	if (input.tools !== undefined && !input.onToolCalls) {
+		throw new InvalidThoughtError('A thought with tools needs onToolCalls to run their calls.');
+	}
+	const steps = input.maxSteps;
+	if (
+		steps !== undefined &&
+		(!Number.isInteger(steps) || steps < 1 || steps > thinkRules.maxSteps)
+	) {
+		throw new InvalidThoughtError(`A thought takes 1 to ${thinkRules.maxSteps} steps.`);
+	}
+	const share = input.budgetShare;
+	if (share !== undefined && !(share > 0 && share <= 1)) {
+		throw new InvalidThoughtError('A share of the budget is more than 0 and at most 1.');
+	}
+}
+
+/** What the screen says about one text. The port promises not to throw; this keeps a broken one from losing the thought. */
+function screenText(deps: ThinkingDependencies, text: string, signal?: AbortSignal) {
+	return deps.screen.screen(text, signal).catch(() => unscreened('screen-failed'));
+}
+
+/**
+ * Screens the parts from `from` on, once each: content (and, when asked, instructions) as before,
+ * and each outside piece of a tool's answer (recall R2). The agent's own words are never screened:
+ * they are not someone else's to inject through.
+ */
+async function screenParts(
+	deps: ThinkingDependencies,
+	input: ThinkInput,
+	parts: readonly PromptPart[],
+	from: number
+): Promise<ScreenedPart[]> {
+	const jobs: Promise<ScreenedPart>[] = [];
+	for (let index = from; index < parts.length; index++) {
+		const part = parts[index];
+		if (part.trust === 'content' || (input.screen === 'all' && part.trust === 'instruction')) {
+			const chosen = part as ContentPart | InstructionPart;
+			jobs.push(
+				screenText(deps, chosen.content, input.signal).then((screening) => ({
+					index,
+					trust: chosen.trust,
+					source: chosen.trust === 'content' ? chosen.source : 'instruction',
+					screening
+				}))
+			);
+		} else if (part.trust === 'tool') {
+			for (const [piece, { source, text }] of part.content.entries()) {
+				jobs.push(
+					screenText(deps, text, input.signal).then((screening) => ({
+						index,
+						trust: 'content' as const,
+						source,
+						screening,
+						piece
+					}))
+				);
+			}
+		}
+	}
+	return Promise.all(jobs);
+}
+
+/** One reservation and the model calls made on it so far (recall R2: one hold, extended per step). */
+interface Open {
+	readonly id: string;
+	readonly model: ModelProfile;
+	readonly key: AgentKey | null;
+	readonly fallbacks: readonly ModelProfile[];
+	calls: number;
+	tokens: TokenUsage;
+	cost: MicroUsd;
+	sources: Set<CostSource>;
+	latencyMs: number;
+	outcome: 'answered' | 'failed';
+}
+
+const addTokens = (a: TokenUsage, b: TokenUsage): TokenUsage => ({
+	inputTokens: a.inputTokens + b.inputTokens,
+	outputTokens: a.outputTokens + b.outputTokens,
+	cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
+	cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens
+});
+
+/** `reported` only if every call reported; any call priced from the list makes it `catalogue`. */
+function costSourceOf(sources: ReadonlySet<CostSource>): CostSource {
+	if (sources.has('catalogue')) return 'catalogue';
+	if (sources.has('reported')) return 'reported';
+	return 'none';
+}
+
+/** What an answered call cost: what the provider said, else its tokens and searches at list prices. */
+function answeredCost(model: ModelProfile, answer: ModelAnswer): MicroUsd {
+	if (answer.reportedCostMicroUsd !== null) return answer.reportedCostMicroUsd;
+	return (
+		costOf(model.pricing, answer.tokens) +
+		(answer.searches ?? 0) * (model.otherPrices.perSearch ?? 0)
 	);
 }
 
@@ -187,8 +271,13 @@ async function screenParts(deps: ThinkingDependencies, input: ThinkInput): Promi
  * The brain's one entry point. Screens untrusted content and wraps it so the model reads it as
  * data, routes the task to one of the agent's models, reserves the worst-case cost against the
  * agent's budget, calls the model on the owner's key, and records what it actually cost. A model
- * that is down or rate-limited hands over to the next in the route, each attempt reserved and
- * recorded on its own.
+ * that is down or rate-limited hands over to the next in the route, each model's calls reserved and
+ * recorded on their own.
+ *
+ * With tools (recall R2) a thought is a loop of steps on one reservation: each step calls the model
+ * with the tools; calls go to `onToolCalls`, whose answers come back as tool parts for the next
+ * step; the reservation is extended before each later step and settled once. It ends when a step
+ * answers in text, when the caller stops it, or at `maxSteps`, whose step may call no tool.
  *
  * It never spends without a reservation: if the ledger cannot be reached, nothing is called. A
  * refusal is a normal answer, not an error.
@@ -200,35 +289,30 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 	}
 	const problem = checkPrompt(input.messages);
 	if (problem) throw new InvalidThoughtError(problem);
-	if (
-		input.tools !== undefined ||
-		input.onToolCalls !== undefined ||
-		input.maxSteps !== undefined ||
-		input.budgetShare !== undefined ||
-		input.webSearch !== undefined
-	) {
-		// Recall R2, workstream A: the step loop, `budgetShare`, and web search.
-		throw new Error('R2: not built (workstream A)');
-	}
+	checkLoop(input);
 
+	const tools = input.tools && input.tools.length > 0 ? input.tools : undefined;
+	const maxSteps = input.maxSteps ?? 1;
 	const scope = { organizationId: input.organizationId, agent: input.agent };
-	let screening: readonly ScreenedPart[] = [];
+	let screening: ScreenedPart[] = [];
 	let ledgerRowsWritten = 0;
 	let ledgerBytes = 0;
 	let ledgerCalls = 0;
+	let attempts = 0;
+	let steps = 0;
 	const metered = (meter: LedgerMeter | undefined) => {
 		if (!meter) return;
 		ledgerRowsWritten += meter.rowsWritten;
 		ledgerBytes = meter.databaseSize;
 	};
 	const meter = (): ThoughtMeter => ({ ledgerRowsWritten, ledgerBytes, ledgerCalls });
-	const refuse = (code: Refusal['code'], attempts = 0): Thought => ({
+	const refuse = (code: Refusal['code'] | Refusal): Thought => ({
 		ok: false,
-		refusal: refusal(code),
+		refusal: typeof code === 'string' ? refusal(code) : code,
 		attempts,
 		screening,
 		meter: meter(),
-		steps: 0
+		steps
 	});
 
 	// The models the agent can route over: its key's list, read once per thought (again only if the
@@ -265,70 +349,167 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 		return refuse('ledger_unavailable');
 	}
 	if (!routed.chain) return refuse('models_unlisted');
+	let rereads = 0;
+	/** Settings changed under the thought: read them again, within bounds. A refusal, or null. */
+	const reroute = async (): Promise<Thought | null> => {
+		// Two saves landing between a read and a reserve, twice over, is an owner editing in a loop;
+		// refusing then is safer than chasing them.
+		if (++rereads > thinkRules.settingsRereads) return refuse('ledger_unavailable');
+		try {
+			routed = await readRoute();
+		} catch {
+			return refuse('ledger_unavailable');
+		}
+		if (!routed.chain) return refuse('models_unlisted');
+		candidates = routed.chain;
+		return null;
+	};
 
-	screening = await screenParts(deps, input);
-	const messages = spotlight(
-		input.messages,
-		new Map(screening.map((part) => [part.index, part.screening])),
-		deps.newBoundary()
-	);
+	// The prompt grows by each step's calls and their answers. The boundary is fixed for the thought,
+	// and every part is screened once, when it arrives.
+	const parts: PromptPart[] = [...input.messages];
+	screening = await screenParts(deps, input, parts, 0);
+	const boundary = deps.newBoundary();
+	const prompt = () => {
+		const contents = new Map<number, Screening>();
+		const pieces = new Map<string, Screening>();
+		for (const part of screening) {
+			if (part.piece === undefined) contents.set(part.index, part.screening);
+			else pieces.set(pieceKey(part.index, part.piece), part.screening);
+		}
+		// With tools the reading guidance is there from step 1, so the prefix never changes.
+		return spotlight(parts, contents, boundary, { pieces, guide: tools !== undefined });
+	};
 
-	const inputTokens = estimateInputTokens(messages);
 	const { maxOutputTokens, reasoning } = profileOf(input.task);
 	const causeId = input.causeId ?? null;
+	const citations = new Map<string, Citation>();
+	let searches = 0;
 
 	let candidates: readonly ModelProfile[] = routed.chain;
-	let attempts = 0;
-	let rereads = 0;
-	for (;;) {
-		let reservation;
+	let open: Open | null = null;
+	let usage: UsageRecord | null = null;
+
+	/** Settles the open reservation: everything its calls cost, in one record. */
+	const settleOpen = async (): Promise<void> => {
+		const held = open;
+		if (!held) return;
+		open = null;
+		const settlement: Settlement = {
+			reservationId: held.id,
+			outcome: held.outcome,
+			tokens: held.tokens,
+			costMicroUsd: held.cost,
+			costSource: costSourceOf(held.sources),
+			latencyMs: held.latencyMs,
+			at: deps.now(),
+			...(held.calls > 1 ? { calls: held.calls } : {})
+		};
 		ledgerCalls++;
+		// The record is this settlement's, or none: never an earlier reservation's.
+		usage = null;
 		try {
-			reservation = await deps.ledger.reserve({
-				...scope,
-				task: input.task,
-				causeId,
-				chain: candidates,
-				settingsVersion: routed.settings.version,
-				rehearsal: deps.rehearsal,
-				cap: routed.settings.dailyBudgetMicroUsd,
-				inputTokens,
-				maxOutputTokens,
-				at: deps.now()
-			});
-		} catch {
-			return refuse('ledger_unavailable', attempts);
+			const { meter: settled, ...record } = await deps.ledger.settle(scope, settlement);
+			metered(settled);
+			usage = record;
+		} catch (cause) {
+			// The calls were paid for and are real; losing the record must not lose the answer. The
+			// reservation stays counted until it expires, so the budget errs on the safe side.
+			console.error('thinking: could not settle a reservation', cause);
 		}
-		metered(reservation.meter);
-		if (!reservation.ok && reservation.stale) {
-			// Two saves landing between a read and a reserve, twice over, is an owner editing in a
-			// loop; refusing then is safer than chasing them.
-			if (++rereads > thinkRules.settingsRereads) return refuse('ledger_unavailable', attempts);
+	};
+
+	let step = 1;
+	let lastStep = false;
+	for (;;) {
+		const messages = prompt();
+		const inputTokens = estimateInputTokens(messages, tools);
+		const toolChoice: ToolChoice | undefined = tools
+			? step >= maxSteps || lastStep
+				? 'none'
+				: 'auto'
+			: undefined;
+
+		// Hold the step's worst case: a new reservation for the first step and after a fallback or a
+		// settings change; otherwise the open one, extended by one more call.
+		if (open) {
+			const held: Open = open;
+			let extended;
+			ledgerCalls++;
 			try {
-				routed = await readRoute();
+				extended = await deps.ledger.extend({
+					...scope,
+					reservationId: held.id,
+					model: held.model,
+					spentMicroUsd: held.cost,
+					inputTokens,
+					maxOutputTokens,
+					settingsVersion: routed.settings.version,
+					...(input.budgetShare === undefined ? {} : { budgetShare: input.budgetShare }),
+					...(input.webSearch ? { webSearch: true } : {}),
+					at: deps.now()
+				});
 			} catch {
-				return refuse('ledger_unavailable', attempts);
+				await settleOpen();
+				return refuse('ledger_unavailable');
 			}
-			if (!routed.chain) return refuse('models_unlisted', attempts);
-			candidates = routed.chain;
-			continue;
-		}
-		if (!reservation.ok) {
-			return {
-				ok: false,
-				refusal: reservation.refusal,
-				attempts,
-				screening,
-				meter: meter(),
-				steps: 0
+			metered(extended.meter);
+			if (!extended.ok) {
+				await settleOpen();
+				if (!extended.stale) return refuse(extended.refusal);
+				const refused = await reroute();
+				if (refused) return refused;
+				continue;
+			}
+		} else {
+			let reservation;
+			ledgerCalls++;
+			try {
+				reservation = await deps.ledger.reserve({
+					...scope,
+					task: input.task,
+					causeId,
+					chain: candidates,
+					settingsVersion: routed.settings.version,
+					rehearsal: deps.rehearsal,
+					cap: routed.settings.dailyBudgetMicroUsd,
+					inputTokens,
+					maxOutputTokens,
+					...(input.budgetShare === undefined ? {} : { budgetShare: input.budgetShare }),
+					...(input.webSearch ? { webSearch: true } : {}),
+					at: deps.now()
+				});
+			} catch {
+				return refuse('ledger_unavailable');
+			}
+			metered(reservation.meter);
+			if (!reservation.ok && reservation.stale) {
+				const refused = await reroute();
+				if (refused) return refused;
+				continue;
+			}
+			if (!reservation.ok) return refuse(reservation.refusal);
+			open = {
+				id: reservation.id,
+				model: reservation.model,
+				key: reservation.key,
+				fallbacks: reservation.fallbacks,
+				calls: 0,
+				tokens: noTokens,
+				cost: 0,
+				sources: new Set(),
+				latencyMs: 0,
+				outcome: 'answered'
 			};
 		}
 
+		const held: Open = open;
 		attempts++;
-		const model = reservation.model;
+		const model = held.model;
 		const started = deps.now().getTime();
-		// Each model tried streams under its own attempt number. Once this attempt has answered or
-		// failed it says nothing more, so a slow delta can never land in the next attempt's preview.
+		// Each model call streams under its own attempt number, across steps and fallbacks. Once this
+		// call has answered or failed it says nothing more, so a slow delta can never land in the next
+		// attempt's preview.
 		const attempt = attempts;
 		const listener = input.onText;
 		let listening = true;
@@ -348,75 +529,116 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 			organizationId: input.organizationId,
 			trace: { agent: input.agent.id, task: input.task, causeId },
 			model,
-			key: reservation.key,
+			key: held.key,
 			messages,
+			...(tools ? { tools, toolChoice } : {}),
+			// Offered on every step; the model decides whether to search (recall R2, decision 4).
+			...(input.webSearch ? { webSearch: true } : {}),
 			maxOutputTokens: Math.min(maxOutputTokens, model.maxOutputTokens),
 			...(effort ? { reasoning: effort } : {}),
-			requestId: reservation.id,
+			// The first call on a reservation keeps its id, as before; later ones say which step.
+			requestId: held.calls === 0 ? held.id : `${held.id}:${held.calls + 1}`,
 			signal: input.signal,
 			onText
 		});
 		listening = false;
-		const finished = deps.now();
-		const latencyMs = Math.max(0, finished.getTime() - started);
+		held.calls++;
+		held.latencyMs += Math.max(0, deps.now().getTime() - started);
 
-		if (answer.ok) {
-			const reported = answer.reportedCostMicroUsd;
-			const settlement: Settlement = {
-				reservationId: reservation.id,
-				outcome: 'answered',
-				tokens: answer.tokens,
-				costMicroUsd: reported ?? costOf(model.pricing, answer.tokens),
-				costSource: reported === null ? 'catalogue' : 'reported',
-				latencyMs,
-				at: finished
-			};
-			let usage: UsageRecord | null = null;
-			ledgerCalls++;
-			try {
-				const { meter: settled, ...record } = await deps.ledger.settle(scope, settlement);
-				metered(settled);
-				usage = record;
-			} catch (cause) {
-				// The answer was paid for and is real; losing the record must not lose the answer. The
-				// reservation stays counted until it expires, so the budget errs on the safe side.
-				console.error('thinking: could not settle a reservation', cause);
+		if (!answer.ok) {
+			// A failed call adds what it was charged, if anything, to the open reservation.
+			held.outcome = 'failed';
+			if (answer.reportedCostMicroUsd !== undefined) {
+				held.cost += answer.reportedCostMicroUsd;
+				held.sources.add('reported');
+			} else {
+				held.sources.add('none');
 			}
-			return {
-				ok: true,
-				text: answer.text,
-				model: answer.servedBy,
-				usage,
-				attempts,
-				rehearsed: reservation.key === null,
-				screening,
-				meter: meter(),
-				steps: 1,
-				toolCalls: [],
-				citations: [],
-				searches: 0
-			};
+			await settleOpen();
+			const stop = stopsTheChain(answer);
+			if (stop) return refuse(stop);
+			if (held.fallbacks.length === 0) return refuse('models_failed');
+			// The next model takes the same step, with the conversation so far.
+			candidates = held.fallbacks;
+			continue;
 		}
 
-		ledgerCalls++;
+		held.outcome = 'answered';
+		held.tokens = addTokens(held.tokens, answer.tokens);
+		held.cost += answeredCost(model, answer);
+		held.sources.add(answer.reportedCostMicroUsd === null ? 'catalogue' : 'reported');
+		steps++;
+		for (const cited of answer.citations) {
+			if (!citations.has(cited.url)) citations.set(cited.url, cited);
+		}
+		searches += answer.searches ?? 0;
+
+		const answered = (calls: readonly ToolCall[]): Thought => ({
+			ok: true,
+			text: answer.text,
+			model: answer.servedBy,
+			usage,
+			attempts,
+			rehearsed: held.key === null,
+			screening,
+			meter: meter(),
+			steps,
+			toolCalls: calls,
+			citations: [...citations.values()],
+			searches
+		});
+
+		if (toolChoice !== 'auto' || answer.toolCalls.length === 0) {
+			// Text, or calls the model made though it was told it could not: the thought ends here.
+			await settleOpen();
+			return answered(tools ? answer.toolCalls : []);
+		}
+
+		// The step's own words go back as the agent's, with its calls; words written after reading
+		// the web are the web's, so they go back as content (ADR 0005 rule 5d).
+		const searched = answer.citations.length > 0 || (answer.searches ?? 0) > 0;
+		const from = parts.length;
+		if (searched && answer.text.trim()) {
+			parts.push({ trust: 'content', source: webSource, content: answer.text });
+		}
+		parts.push({
+			trust: 'self',
+			content: searched ? '' : answer.text,
+			toolCalls: answer.toolCalls
+		});
+		let next: ToolStep;
 		try {
-			const failed = await deps.ledger.settle(scope, {
-				reservationId: reservation.id,
-				outcome: 'failed',
-				tokens: noTokens,
-				costMicroUsd: answer.reportedCostMicroUsd ?? 0,
-				costSource: answer.reportedCostMicroUsd === undefined ? 'none' : 'reported',
-				latencyMs,
-				at: finished
-			});
-			metered(failed.meter);
-		} catch (cause) {
-			console.error('thinking: could not record a failed call', cause);
+			next = await input.onToolCalls!(answer.toolCalls, { step, maxSteps });
+		} catch (error) {
+			await settleOpen();
+			throw error;
 		}
-
-		const stop = stopsTheChain(answer);
-		if (stop) return refuse(stop, attempts);
-		if (reservation.fallbacks.length === 0) return refuse('models_failed', attempts);
-		candidates = reservation.fallbacks;
+		if (next.kind === 'stop') {
+			await settleOpen();
+			return answered(answer.toolCalls);
+		}
+		const misfit = misfitOf(answer.toolCalls, next.results);
+		if (misfit) {
+			await settleOpen();
+			throw new InvalidThoughtError(misfit);
+		}
+		parts.push(...next.results);
+		screening = [...screening, ...(await screenParts(deps, input, parts, from))];
+		lastStep = next.last === true;
+		step++;
 	}
+}
+
+/** Why a step's results do not answer its calls (one each, in order), or null. */
+function misfitOf(calls: readonly ToolCall[], results: readonly ToolResultPart[]): string | null {
+	if (results.length !== calls.length) {
+		return `A step made ${calls.length} calls; each needs one result, in order.`;
+	}
+	for (const [index, result] of results.entries()) {
+		if (result?.trust !== 'tool' || result.callId !== calls[index].id) {
+			return `Result ${index + 1} does not answer call "${calls[index].id}".`;
+		}
+	}
+	const problem = checkPrompt([{ trust: 'self', content: '', toolCalls: calls }, ...results]);
+	return problem;
 }

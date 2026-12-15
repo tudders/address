@@ -149,7 +149,7 @@ describe('home migration 8, from production (migration 5)', () => {
 		expect(store.wake()).toBe(true);
 
 		expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-		expect(schemaVersion).toBe(11);
+		expect(schemaVersion).toBe(12);
 		expect(snapshot(db)).toEqual({
 			...before,
 			// Migration 7: the agent's own words are `self`.
@@ -679,7 +679,7 @@ describe('home migration 10 (the scan budget)', () => {
 			new AgentStore(storage).wake();
 
 			expect(metaValue(db, 'schema_version')).toBe(schemaVersion);
-			expect(schemaVersion).toBe(11);
+			expect(schemaVersion).toBe(12);
 			expect(indexColumns(db, 'approval_requested_idx')).toEqual(['requested_at', 'id']);
 			expect(indexColumns(db, 'edge_to_idx')).toEqual(['to_key', 'kind', 'created_at']);
 			const after = snapshot(db);
@@ -691,17 +691,30 @@ describe('home migration 10 (the scan budget)', () => {
 	);
 
 	it('lists the same approvals, every page and status, before and after', async () => {
-		const { storage } = await stage6Home();
+		const { storage, db } = await stage6Home();
 		const store = new AgentStore(storage);
 		store.migrate(9);
-		const pages = () =>
-			[null, 'pending', 'granted'].map((status) =>
-				store.approvals(status as 'pending' | 'granted' | null, null, 10)
-			);
-		const before = pages();
+		// Before: the approvals as the table holds them, newest first (the listing reads columns
+		// that later migrations add, so it is read after them).
+		const listed = (status: string | null) =>
+			(
+				db
+					.prepare(
+						`SELECT id, status FROM approval WHERE ? IS NULL OR status = ?
+						 ORDER BY requested_at DESC, id DESC`
+					)
+					.all(status, status) as { id: string; status: string }[]
+			).map((row) => [row.id, row.status]);
+		const before = [null, 'pending', 'granted'].map(listed);
 
 		store.migrate();
-		expect(pages()).toEqual(before);
+		expect(
+			[null, 'pending', 'granted'].map((status) =>
+				store
+					.approvals(status as 'pending' | 'granted' | null, null, 10)
+					.items.map((view) => [view.id, view.status])
+			)
+		).toEqual(before);
 	});
 
 	it('keeps nothing when it fails partway, and the next wake runs it again', async () => {
@@ -767,7 +780,7 @@ describe('home migration 11 (recall)', () => {
 			newest: (db.prepare(`SELECT MAX(n) AS n FROM item`).get() as { n: number }).n
 		};
 
-		new AgentStore(storage).wake();
+		new AgentStore(storage).migrate(11);
 
 		expect(metaValue(db, 'schema_version')).toBe(11);
 		expect(tableRows(db, 'entity', kept)).toEqual(before.entity);
@@ -875,7 +888,50 @@ describe('home migration 11 (recall)', () => {
 
 		fail = false;
 		new AgentStore(flaky).wake();
-		expect(metaValue(db, 'schema_version')).toBe(11);
+		expect(metaValue(db, 'schema_version')).toBe(12);
 		expect(tableRows(db, 'alias')).toEqual([]);
 	});
+});
+
+// Home migration 12 (recall R2, decision 8): `action.cites` and `read_ptr.topics`, two nullable
+// columns. No row is rewritten and no index added, so an action stored before it reads `cites: []`.
+
+describe('home migration 12 (recall R2)', () => {
+	it.each([
+		['production, adopted (migration 5)', productionHome],
+		['stage 6, with an action (migration 7)', stage6Home]
+	])(
+		'adds cites to action, meta to read_ptr, and label_by to entity, keeping every row: %s',
+		async (_, home) => {
+			const { storage, db } = await home();
+			const store = new AgentStore(storage);
+			store.migrate(11);
+			const before = untouched(db);
+			const indexes = db
+				.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name`)
+				.all();
+
+			store.migrate();
+
+			expect(metaValue(db, 'schema_version')).toBe(12);
+			const columnsOf = (table: string) =>
+				(
+					db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]
+				).map((column) => column.name);
+			expect(columnsOf('action').at(-1)).toBe('cites');
+			expect(columnsOf('read_ptr').at(-1)).toBe('meta');
+			expect(columnsOf('entity').at(-1)).toBe('label_by');
+			const after = untouched(db);
+			expect({ ...after, action: undefined }).toEqual({ ...before, action: undefined });
+			expect(after.action ?? []).toEqual(
+				((before.action ?? []) as object[]).map((row) => ({ ...row, cites: null }))
+			);
+			expect(
+				db.prepare(`SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name`).all()
+			).toEqual(indexes);
+			for (const row of (before.action ?? []) as { id: string }[]) {
+				expect(store.actionContext(row.id)?.action.cites).toEqual([]);
+			}
+		}
+	);
 });

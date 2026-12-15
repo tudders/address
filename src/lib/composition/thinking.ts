@@ -148,6 +148,9 @@ export function modelKeysFrom(parts: {
 				sealed,
 				model,
 				messages,
+				tools,
+				toolChoice,
+				webSearch,
 				maxTokens,
 				reasoning,
 				requestId,
@@ -159,7 +162,19 @@ export function modelKeysFrom(parts: {
 				executeSealed(run, sealed, {
 					organizationId,
 					operationId: 'chat.converse',
-					input: { model, messages, maxTokens, ...(reasoning ? { reasoning } : {}), trace, price },
+					// Recall R2: the messages carry a loop's calls and `tool` answers as `chat.converse`
+					// takes them; tools, the step's choice, and web search go down only when given.
+					input: {
+						model,
+						messages,
+						...(tools && tools.length > 0 ? { tools } : {}),
+						...(toolChoice ? { toolChoice } : {}),
+						...(webSearch ? { webSearch } : {}),
+						maxTokens,
+						...(reasoning ? { reasoning } : {}),
+						trace,
+						price
+					},
 					idempotencyKey: requestId,
 					signal,
 					// `chat.converse` declares `streams: 'text'`: with a listener, the executor streams the

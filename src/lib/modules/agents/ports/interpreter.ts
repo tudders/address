@@ -32,4 +32,9 @@ export interface InterpretBatch {
 	readonly items: readonly (Item & { readonly n: number })[];
 	/** The home's `extractor_version` (recall R1): an item is extracted once per version. */
 	readonly version: number;
+	/**
+	 * Recall R2 (decision 14): which range the batch is. Absent: `new`, past `interpreted_through`.
+	 * A `gap` (a stalled range re-handed) or `history` (the backlog) batch moves no hand-on mark.
+	 */
+	readonly range?: 'new' | 'gap' | 'history';
 }

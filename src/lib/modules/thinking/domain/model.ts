@@ -308,17 +308,36 @@ export interface Citation {
 }
 
 /**
- * What a model call that may search the web is reserved for, on top of its prompt and answer
- * (recall R2, decision 4; workstream A). Each search is held at the model's `otherPrices.perSearch`
- * plus `inputTokensPerSearch` prompt tokens at its input price. Measured 2026-12-15: one search
- * call cost $0.04–0.06 and pulled 21–29k prompt tokens.
+ * What a model call that may search the web is held for, on top of its prompt and answer (recall R2,
+ * decision 4). **An estimate, not a worst case:** the model decides whether to search and how often,
+ * with no cap (Sam, 2026-12-15), so there is no worst case to hold. Each call holds
+ * `searchesPerCall` searches at the model's `otherPrices.perSearch` and `inputTokensPerSearch` prompt
+ * tokens per search at its input price; the settle records what the searches really cost, so a
+ * thought can overshoot its hold by its searches as it can by a prompt estimate.
+ *
+ * Measured by builder E on Sam's key (2026-12-15, the provider's native web search): on the
+ * default `plan` model, Muse Spark 1.2, 8 calls that searched made 2–6 searches (mean 3.25) and the
+ * search results added 2,500–8,000 prompt tokens a search (mean 4,500; 48k in one call of 6
+ * searches), $0.005–0.017 a call; Haiku 5.5 searched once a call, 11,000–15,000 tokens a search,
+ * $0.012 a call; models stage 1's recorded call (gpt-6.1-terra) made 3 searches for about 29,000
+ * tokens. Held: 4 searches of 10,000 tokens, which covers 7 of the 8 default-model calls in full.
+ * A call that did not search cost $0.00014.
  */
 export const searchRules = {
-	/** Searches held per call. A provider that searches more often than this is A's to report. */
-	searchesPerCall: 1,
+	/** Searches held per call. */
+	searchesPerCall: 4,
 	/** Prompt tokens a search's results add, held at the input price. */
-	inputTokensPerSearch: 30_000
+	inputTokensPerSearch: 10_000
 } as const;
+
+/** What `searchRules` holds for one call on this model that may search: a search and its tokens. */
+export function searchHold(model: ModelProfile): MicroUsd {
+	const searches = searchRules.searchesPerCall;
+	const tokens = Math.ceil(
+		(searches * searchRules.inputTokensPerSearch * model.pricing.input) / tokensPerPriceUnit
+	);
+	return tokens + searches * (model.otherPrices.perSearch ?? 0);
+}
 
 export type ThinkingMessage =
 	| { readonly role: 'system' | 'user'; readonly content: string }

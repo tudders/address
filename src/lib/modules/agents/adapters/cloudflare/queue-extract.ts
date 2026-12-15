@@ -27,7 +27,8 @@ export function queueExtract(queue: ExtractQueue): Interpreter {
 				agentId: batch.agentId,
 				from: batch.items[0].n,
 				to: batch.items[batch.items.length - 1].n,
-				version: batch.version
+				version: batch.version,
+				...(batch.range && batch.range !== 'new' ? { range: batch.range } : {})
 			});
 		}
 	};
@@ -60,8 +61,9 @@ const isCount = (value: unknown): value is number =>
  */
 export function parseExtractPointer(body: unknown): ExtractPointer | null {
 	if (typeof body !== 'object' || body === null) return null;
-	const { agentId, from, to, version } = body as Record<string, unknown>;
+	const { agentId, from, to, version, range } = body as Record<string, unknown>;
 	if (typeof agentId !== 'string' || !agentId) return null;
 	if (!isCount(from) || !isCount(to) || from > to || !isCount(version) || version < 1) return null;
-	return { agentId, from, to, version };
+	if (range !== undefined && range !== 'new' && range !== 'gap' && range !== 'history') return null;
+	return { agentId, from, to, version, ...(range && range !== 'new' ? { range } : {}) };
 }

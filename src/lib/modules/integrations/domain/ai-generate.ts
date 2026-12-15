@@ -60,9 +60,9 @@ export type ConverseInput = {
 	tools?: readonly ConverseTool[];
 	toolChoice?: ToolChoice;
 	/**
-	 * Offer the model native web search. Recall R2 (decision 4) needs the model to choose whether to
-	 * search, not a search before every answer; a provider that can only do the latter is reported by
-	 * workstream A before it is used.
+	 * Search is offered: the model decides whether to search, and how often (recall R2, decision 4).
+	 * A provider never searches before every answer on its own account, and sets no cap on searches.
+	 * `maxResults` bounds the results of each search when given; absent, the provider's default.
 	 */
 	webSearch?: { maxResults?: number };
 };
@@ -71,15 +71,46 @@ export type ToolCall = { id: string; name: string; arguments: string };
 export type Citation = { url: string; title?: string };
 
 /**
- * Why a conversation cannot be sent, or null (recall R2, seam 1; workstream A builds it).
- * `toolCalls` only on `assistant`; `toolCallId` only, and always, on `tool`. The tool messages right
- * after an assistant message with calls answer those calls, each once, before any other role; no
- * tool message answers anything else. Cabidela cannot say "required when role is tool", so a
- * provider runs this first and answers `invalid-request` (never a network call) when it fails.
+ * Why a conversation cannot be sent, or null (recall R2, seam 1). `toolCalls` only on `assistant`;
+ * `toolCallId` only, and always, on `tool`. The tool messages right after an assistant message with
+ * calls answer those calls, each once, before any other role; no tool message answers anything
+ * else. Cabidela cannot say "required when role is tool", so a provider runs this first and answers
+ * `invalid-request` (never a network call) when it fails.
  */
-export const checkConversation: (messages: readonly ConverseMessage[]) => string | null = () => {
-	throw new Error('R2: not built (workstream A)');
-};
+export function checkConversation(messages: readonly ConverseMessage[]): string | null {
+	// The calls of the last assistant message that made some, not yet answered.
+	let waiting: Set<string> | null = null;
+	for (const message of messages) {
+		const loose = message as { toolCalls?: unknown; toolCallId?: unknown };
+		if (message.role !== 'assistant' && loose.toolCalls !== undefined) {
+			return 'Tool calls belong to only an assistant message.';
+		}
+		if (message.role !== 'tool' && loose.toolCallId !== undefined) {
+			return 'A tool call id belongs to only a tool message.';
+		}
+		if (message.role === 'tool') {
+			if (typeof message.toolCallId !== 'string' || !message.toolCallId) {
+				return 'A tool message needs the id of the call it answers.';
+			}
+			if (!waiting?.has(message.toolCallId)) {
+				return `The tool message for "${message.toolCallId}" answers no call waiting for one; each call is answered once.`;
+			}
+			waiting.delete(message.toolCallId);
+			continue;
+		}
+		if (waiting && waiting.size > 0) {
+			return 'Every tool call is answered before any other message.';
+		}
+		waiting = null;
+		if (message.role === 'assistant' && message.toolCalls && message.toolCalls.length > 0) {
+			const ids = message.toolCalls.map((call) => call.id);
+			waiting = new Set(ids);
+			if (waiting.size !== ids.length) return 'Each tool call in a message has one id of its own.';
+		}
+	}
+	if (waiting && waiting.size > 0) return 'Every tool call is answered before any other message.';
+	return null;
+}
 
 export type ConverseOutput = {
 	text: string;
@@ -98,6 +129,19 @@ export type ConverseOutput = {
 		/** Web searches the call made, when the host reports them. */
 		searches?: number;
 	};
+};
+
+/** One call the model made: in the output, and on an assistant message sent back (recall R2). */
+const toolCallSchema: JsonSchema = {
+	type: 'object',
+	required: ['id', 'name', 'arguments'],
+	additionalProperties: false,
+	properties: {
+		id: { type: 'string' },
+		name: { type: 'string' },
+		// The arguments as the model wrote them: a JSON string, not yet checked.
+		arguments: { type: 'string' }
+	}
 };
 
 const toolSchema: JsonSchema = {
@@ -134,6 +178,8 @@ export const chatConverse = defineOperation({
 		additionalProperties: false,
 		properties: {
 			model: { type: 'string', minLength: 1 },
+			// Recall R2: an assistant message may carry its calls, and a `tool` message answers one by
+			// id. Which fields go with which role is `checkConversation`'s, which each provider runs.
 			messages: {
 				type: 'array',
 				items: {
@@ -141,8 +187,10 @@ export const chatConverse = defineOperation({
 					required: ['role', 'content'],
 					additionalProperties: false,
 					properties: {
-						role: { type: 'string', enum: ['system', 'user', 'assistant'] },
-						content: { type: 'string' }
+						role: { type: 'string', enum: ['system', 'user', 'assistant', 'tool'] },
+						content: { type: 'string' },
+						toolCalls: { type: 'array', items: toolCallSchema },
+						toolCallId: { type: 'string', minLength: 1, maxLength: 128 }
 					}
 				}
 			},
@@ -170,8 +218,8 @@ export const chatConverse = defineOperation({
 					outputUsdPerToken: { type: 'number', minimum: 0 }
 				}
 			},
-			// Tools the model may call; its calls come back as `toolCalls`. Tool results (a `tool`
-			// message role) are not part of this contract yet.
+			// Tools the model may call; its calls come back as `toolCalls`, and their answers go back as
+			// `tool` messages (recall R2).
 			tools: { type: 'array', items: toolSchema },
 			toolChoice: {
 				oneOf: [
@@ -205,20 +253,7 @@ export const chatConverse = defineOperation({
 			model: { type: 'string' },
 			// True when the answer stopped at `maxTokens`: incomplete, or empty when reasoning used it all.
 			truncated: { type: 'boolean' },
-			toolCalls: {
-				type: 'array',
-				items: {
-					type: 'object',
-					required: ['id', 'name', 'arguments'],
-					additionalProperties: false,
-					properties: {
-						id: { type: 'string' },
-						name: { type: 'string' },
-						// The arguments as the model wrote them: a JSON string, not yet checked.
-						arguments: { type: 'string' }
-					}
-				}
-			},
+			toolCalls: { type: 'array', items: toolCallSchema },
 			citations: {
 				type: 'array',
 				items: {

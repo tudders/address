@@ -106,6 +106,8 @@ import type {
 	HookReceived,
 	ItemView,
 	LatestMessages,
+	LoadedRecallFixture,
+	RecallFixtureOptions,
 	LegacyHook,
 	ListedHook,
 	MailSeen,
@@ -114,12 +116,30 @@ import type {
 import type { ListingProjection } from '../../ports/agent-directory';
 import type { ExtractPointer, RecordedExtraction } from '../../ports/extract-homes';
 import {
+	changeRecallSettings,
+	recallOffered,
 	recallRules,
+	recallSettingsOf,
+	type CitedRead,
 	type ExtractionBatch,
 	type ExtractionWrite,
+	type RecallChange,
+	type RecallStatus,
+	type StoredRecallSettings,
+	type TurnRecall,
 	type Window
 } from '../../domain/recall';
-import type { ActionContext, Completed, Proposed, Settled } from '../../ports/turn-homes';
+import { turnToolRules, type RecallCall } from '../../domain/turn-tools';
+import type {
+	ActionContext,
+	Completed,
+	Proposed,
+	ReadRecord,
+	RecallReply,
+	RecordedRead,
+	Settled,
+	TurnNotes
+} from '../../ports/turn-homes';
 import type { Turn } from '../../ports/turns';
 import { verifyDelivery } from './hook-signature';
 import {
@@ -145,10 +165,20 @@ import {
 	type EntryRow,
 	type ItemRow
 } from './inbox-schema';
-import { recallMeta, recallMigration } from './recall-schema';
+import { RecallAnswers } from './recall-answers';
+import type { FixtureHome } from './recall-fixture.testing';
+import {
+	emptyBacklog,
+	recallMeta,
+	recallMigration,
+	labelByOf,
+	recallMigration12,
+	watermarkValue
+} from './recall-schema';
 import {
 	handOnDue,
 	RecallStore,
+	type BacklogStep,
 	type DayBounds,
 	type RecallNode,
 	type RecallPage,
@@ -386,7 +416,11 @@ const migrations: readonly (readonly MigrationStep[])[] = [
 	// writes back to (`alias`, `claim`, `extraction`, `day_n`) or R2 will (`read_ptr`, `mention`).
 	// Both watermarks and `recall_since` start at the newest item: what is stored before recall is
 	// the backlog (R2's), never handed on by the alarm. See `recall-schema.ts`.
-	recallMigration
+	recallMigration,
+	// 12. Recall R2 (decision 8): `action.cites`, the reads an action's turn used, and
+	// `read_ptr.meta`, a pointer's forum label and topics, so it answers from its own row. Nullable columns: no row is rewritten and
+	// no index added, so no write moves. See `recall-schema.ts`.
+	recallMigration12
 ];
 
 /** Who records the owner of a home born before stage 4, from the directory's listing. */
@@ -406,7 +440,7 @@ export interface AgentStorage {
 		exec<T extends Record<string, SqlStorageValue>>(
 			query: string,
 			...bindings: SqlValue[]
-		): { toArray(): T[]; readonly rowsWritten?: number };
+		): { toArray(): T[]; readonly rowsWritten?: number; readonly rowsRead?: number };
 		readonly databaseSize?: number;
 	};
 	transactionSync<T>(closure: () => T): T;
@@ -465,6 +499,8 @@ type ActionRow = {
 	receipt_id: string | null;
 	created_at: number;
 	updated_at: number;
+	/** Home migration 12 (recall R2): JSON `CitedRead[]`, null for none. Absent before it. */
+	cites?: string | null;
 };
 
 type ApprovalRow = {
@@ -609,8 +645,52 @@ function toAction(row: ActionRow): Action {
 		receiptId: row.receipt_id,
 		createdAt: new Date(row.created_at),
 		updatedAt: new Date(row.updated_at),
-		// Recall R2, workstream B: from `action.cites` (home migration 12).
-		cites: []
+		cites: citesOf(row.cites ?? null)
+	};
+}
+
+/** An action's `cites` as stored (home migration 12): at most `citesPerAction`, [] for none. */
+function citesOf(text: string | null): CitedRead[] {
+	if (!text) return [];
+	try {
+		const list = JSON.parse(text) as unknown;
+		if (!Array.isArray(list)) return [];
+		return list
+			.filter(
+				(read): read is CitedRead =>
+					typeof read === 'object' &&
+					read !== null &&
+					Number.isSafeInteger((read as CitedRead).id) &&
+					typeof (read as CitedRead).address === 'string' &&
+					Number.isSafeInteger((read as CitedRead).version) &&
+					typeof (read as CitedRead).readAt === 'string'
+			)
+			.slice(0, turnToolRules.citesPerAction);
+	} catch {
+		return [];
+	}
+}
+
+/** What `propose` stores in `cites`: the newest `citesPerAction` reads, or null for none. */
+function citesValue(cites: readonly CitedRead[] | undefined): string | null {
+	if (!cites || cites.length === 0) return null;
+	return JSON.stringify(
+		cites.slice(0, turnToolRules.citesPerAction).map(({ id, address, version, readAt }) => ({
+			id,
+			address,
+			version,
+			readAt
+		}))
+	);
+}
+
+/** A turn's recall summary as a reply's `meta.recall` keeps it: at most 12 calls and 12 reads. */
+function recallMetaOf(recall: TurnRecall | null | undefined): TurnRecall | null {
+	if (!recall) return null;
+	return {
+		steps: recall.steps,
+		calls: recall.calls.slice(0, turnToolRules.recallCalls),
+		reads: recall.reads.slice(0, turnToolRules.recallCalls)
 	};
 }
 
@@ -630,7 +710,10 @@ function toApproval(row: ApprovalRow): Approval {
 /** An approval as the activity shows it, from its row and its action's: no read of its own. */
 function toApprovalView(
 	row: ApprovalRow,
-	action: Pick<ActionRow, 'id' | 'tool' | 'destination' | 'initiator' | 'input' | 'tainted'>
+	action: Pick<
+		ActionRow,
+		'id' | 'tool' | 'destination' | 'initiator' | 'input' | 'tainted' | 'cites'
+	>
 ): ApprovalView {
 	const input = JSON.parse(action.input) as ActionInput;
 	return {
@@ -643,7 +726,8 @@ function toApprovalView(
 			tool: action.tool as RecordedTool,
 			summary: actionSummary({ input, destination: action.destination as PlaceKey | null }),
 			destination: action.destination,
-			initiator: action.initiator
+			initiator: action.initiator,
+			cites: citesOf(action.cites ?? null)
 		},
 		requestedAt: new Date(row.requested_at),
 		resolvedBy: row.resolved_by,
@@ -730,13 +814,16 @@ function chatDraft(
 	contentHash: string,
 	tainted = false,
 	answering: MessageAnswering | null = null,
-	actionId: string | null = null
+	actionId: string | null = null,
+	recall: TurnRecall | null = null
 ): ItemDraft {
 	// `actionId` marks an action's reply (recall R1): the item extraction reads as the action's own.
+	// `recall` is the turn's recall summary (R2): what its loop looked up, in the reply's own row.
 	const meta = {
 		...(tainted ? { tainted: true } : {}),
 		...(answering ? { answering } : {}),
-		...(actionId ? { actionId } : {})
+		...(actionId ? { actionId } : {}),
+		...(recall ? { recall } : {})
 	};
 	return {
 		channel: 'chat',
@@ -790,6 +877,13 @@ export class AgentStore {
 	/** Every statement goes through here, so the rows it wrote are counted for the meters. */
 	private readonly sql: Sql;
 	private written = 0;
+	/** Rows read through this store (the platform's `rowsRead`; 0 where a stand-in has none). */
+	private readCount = 0;
+	/**
+	 * The newest item `n` (recall R2: every answer's lag). Every item is stored by `insertItem`, which
+	 * sets it; null until first read, and again after a transaction that threw or a migration.
+	 */
+	private newestN: number | null = null;
 	/** `legacy_items_through`, read once. Null until read, and again after a migration. */
 	private legacyThrough: number | null = null;
 	/**
@@ -837,6 +931,8 @@ export class AgentStore {
 	private knownAgentId: string | null = null;
 	/** Recall's SQL (R1): the extraction consumer's read and write, and the recall reads. */
 	private readonly recall: RecallStore;
+	/** The recall tools' answers, read pointers, and the cause chain (R2). */
+	private readonly answers: RecallAnswers;
 	private readonly storage: AgentStorage;
 
 	constructor(
@@ -853,6 +949,7 @@ export class AgentStore {
 			const cursor = storage.sql.exec<T>(query, ...bindings);
 			const rows = cursor.toArray();
 			this.written += cursor.rowsWritten ?? 0;
+			this.readCount += cursor.rowsRead ?? 0;
 			return { toArray: () => rows };
 		};
 		this.sql = { exec };
@@ -866,6 +963,10 @@ export class AgentStore {
 				let result: T;
 				try {
 					result = storage.transactionSync(closure);
+				} catch (error) {
+					this.newestN = null;
+					this.recall.forget();
+					throw error;
 				} finally {
 					this.staged = null;
 				}
@@ -877,6 +978,7 @@ export class AgentStore {
 			sql: this.sql,
 			transaction: (closure) => this.storage.transactionSync(closure),
 			written: () => this.written,
+			read: () => this.readCount,
 			profile: () => this.profileRow(),
 			meta: (key) => this.metaValue(key),
 			raw: (key) =>
@@ -885,6 +987,24 @@ export class AgentStore {
 					.toArray()[0]?.value,
 			setRaw: (key, value) => this.setMeta(key, value)
 		});
+		this.answers = new RecallAnswers(
+			{
+				sql: this.sql,
+				transaction: (closure) => this.storage.transactionSync(closure),
+				written: () => this.written,
+				read: () => this.readCount,
+				profile: () => this.profileRow(),
+				meta: (key) => this.metaValue(key),
+				raw: () => undefined,
+				setRaw: () => {}
+			},
+			this.recall,
+			{
+				hookLabel: (author) => this.hookOf(author)?.given_to ?? null,
+				agentId: () => this.agentId(),
+				newest: () => this.newestItem()
+			}
+		);
 	}
 
 	private enqueue(staged: Published): void {
@@ -955,6 +1075,19 @@ export class AgentStore {
 			});
 		}
 		this.legacyThrough = null;
+		this.newestN = null;
+		this.recall.forget();
+	}
+
+	/** The newest item `n`: one read of the end of the rowid, then kept. */
+	private newestItem(): number {
+		if (this.newestN === null) {
+			const [{ newest }] = this.sql
+				.exec<{ newest: number | null }>(`SELECT MAX(n) AS newest FROM item`)
+				.toArray();
+			this.newestN = Number(newest ?? 0);
+		}
+		return this.newestN;
 	}
 
 	private metaValue(key: string): number {
@@ -965,6 +1098,7 @@ export class AgentStore {
 	}
 
 	private setMeta(key: string, value: number | string): void {
+		if (key === recallMeta.extractedThrough || key === recallMeta.settings) this.recall?.forget();
 		this.sql.exec(
 			`INSERT INTO meta (key, value) VALUES (?, ?)
 			 ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
@@ -1474,16 +1608,20 @@ export class AgentStore {
 		// sight here still writes 1 row.
 		for (const [key, label] of entityLabels(draft, edges)) {
 			sql.exec(
-				`INSERT INTO entity (key, label, first_seen, last_seen, items) VALUES (?, ?, ?, ?, 1)
-				 ON CONFLICT (key) DO UPDATE SET label = excluded.label
+				`INSERT INTO entity (key, label, first_seen, last_seen, items, label_by)
+				 VALUES (?, ?, ?, ?, 1, ?)
+				 ON CONFLICT (key) DO UPDATE SET label = excluded.label, label_by = excluded.label_by
 				 WHERE excluded.label IS NOT NULL AND excluded.label IS NOT label`,
 				key,
 				label,
 				row.received_at,
-				row.received_at
+				row.received_at,
+				// Rule 5d: who wrote the label (recall R2 quotes it as theirs).
+				label === null ? null : labelByOf(row)
 			);
 		}
 		const stored = { ...row, n };
+		this.newestN = n;
 		this.stageMessage(stored);
 		return stored;
 	}
@@ -2001,7 +2139,12 @@ export class AgentStore {
 	 * the message answered and then the answer; an arrival's writes its status alone. Settling a
 	 * settled root changes nothing. Null when there is no such root.
 	 */
-	async settle(messageId: string, outcome: TurnOutcome, at: Date): Promise<Settled | null> {
+	async settle(
+		messageId: string,
+		outcome: TurnOutcome,
+		at: Date,
+		notes: TurnNotes | null = null
+	): Promise<Settled | null> {
 		const from = this.written;
 		const profile = this.profileRow();
 		if (!profile || !this.turnRoot(messageId)) return null;
@@ -2026,8 +2169,14 @@ export class AgentStore {
 			const reason = outcome.kind === 'answered' ? null : outcome.reason;
 			const settled = this.markSettled(current, status, reason);
 			const message = toMessage({ ...current, status, reason, seq: settled.seq }, agentId);
-			// The home decides whether the turn was tainted, from what it gave the turn to read.
-			const tainted = () => turnTaint(current, this.turnParts(current, profile));
+			// The home decides whether the turn was tainted, from what it gave the turn to read, ORed
+			// with the consumer's word for what its loop read (recall R2: a content piece, a thread, the
+			// web) and with a read pointer this turn left: a wrong `false` never removes taint.
+			const tainted = () =>
+				notes?.tainted === true ||
+				turnTaint(current, this.turnParts(current, profile)) ||
+				this.answers.turnRead(current.id, current.received_at, at.getTime());
+			const recall = notes?.recall ?? null;
 
 			if (outcome.kind !== 'answered') {
 				const refusal = chainReceipt(
@@ -2052,7 +2201,8 @@ export class AgentStore {
 								cause: refusal,
 								at,
 								seq: settled.replySeq,
-								tainted: tainted()
+								tainted: tainted(),
+								recall
 							});
 				return { message, reply, meter: this.meterSince(from) };
 			}
@@ -2061,7 +2211,8 @@ export class AgentStore {
 				cause: causeReceipt,
 				at,
 				seq: settled.replySeq,
-				tainted: tainted()
+				tainted: tainted(),
+				recall
 			});
 			return { message, reply, meter: this.meterSince(from) };
 		});
@@ -2132,7 +2283,15 @@ export class AgentStore {
 		root: ItemRow,
 		body: string,
 		contentHash: string,
-		stamp: { cause: Receipt; at: Date; seq: number; tainted: boolean; actionId?: string }
+		stamp: {
+			cause: Receipt;
+			at: Date;
+			seq: number;
+			tainted: boolean;
+			actionId?: string;
+			/** The turn's recall summary (R2), into the reply's `meta.recall`: no extra row. */
+			recall?: TurnRecall | null;
+		}
 	): Message {
 		const replyId = this.newId();
 		const receipt = chainReceipt(
@@ -2156,7 +2315,8 @@ export class AgentStore {
 				contentHash,
 				stamp.tainted,
 				this.answeringOf(root),
-				stamp.actionId ?? null
+				stamp.actionId ?? null,
+				recallMetaOf(stamp.recall)
 			),
 			externalId: null,
 			receivedAt: stamp.at.getTime(),
@@ -2201,12 +2361,16 @@ export class AgentStore {
 	 * - Webhook: the constitution and the delivery, as `instruction`. Never the owner's chat, so no
 	 *   prompt a hook starts holds the owner's conversation.
 	 */
-	private turnParts(message: ItemRow, profile: ProfileRow): TurnPart[] {
+	private turnParts(
+		message: ItemRow,
+		profile: ProfileRow,
+		offer: { readonly recall: boolean } = { recall: false }
+	): TurnPart[] {
 		const agent = addressOf(profile.agent_id);
 		const constitution: TurnPart = {
 			trust: 'instruction',
 			role: 'system',
-			text: turnInstructions({ name: profile.name, purpose: profile.purpose })
+			text: turnInstructions({ name: profile.name, purpose: profile.purpose }, offer)
 		};
 		const partOf = (row: ItemRow): TurnPart => {
 			if (row.author === agent || row.trust === 'self') {
@@ -2342,7 +2506,10 @@ export class AgentStore {
 			this.turnClaims.set(messageId, attempt);
 			if (this.turnClaims.size > 256) this.turnClaims.delete(this.turnClaims.keys().next().value!);
 		}
-		const parts = this.turnParts(row, profile);
+		// Recall R2: the owner's settings decide whether this turn is offered the recall tools.
+		const settings = this.recall.settings();
+		const offered = recallOffered(settings, { ...row, trust: row.trust as Trust });
+		const parts = this.turnParts(row, profile, { recall: offered });
 		const action = this.actionFor(messageId);
 		// Reads only, but the first context for a message reports what the alarm wrote handing it on.
 		const handedOn = this.alarmRows.get(messageId) ?? 0;
@@ -2365,9 +2532,7 @@ export class AgentStore {
 			action: action ? toAction(action) : null,
 			meter: this.meterSince(this.written - handedOn),
 			answering: this.answeringOf(row, hook),
-			// Recall R2, workstream B: from the owner's settings and the root. Until then recall is
-			// R1's (on) and no tool is offered.
-			recall: { on: true, offered: false }
+			recall: { on: settings.on, offered }
 		};
 	}
 
@@ -2426,7 +2591,11 @@ export class AgentStore {
 		messageId: string,
 		proposals: readonly ResolvedProposal[],
 		tainted: boolean,
-		at: Date
+		at: Date,
+		extras: {
+			readonly cites: readonly CitedRead[];
+			readonly recall: TurnRecall | null;
+		} | null = null
 	): Promise<Proposed | null> {
 		const from = this.written;
 		const profile = this.profileRow();
@@ -2484,7 +2653,12 @@ export class AgentStore {
 			const current = this.turnRoot(messageId);
 			if (!current || isSettled(current.status as MessageStatus)) return null;
 
-			const taint = tainted || turnTaint(current, this.turnParts(current, profile));
+			// Recall R2: a read pointer this turn left taints it too (the posts were other people's).
+			const taint =
+				tainted ||
+				turnTaint(current, this.turnParts(current, profile)) ||
+				this.answers.turnRead(current.id, current.received_at, at.getTime());
+			const recall = extras?.recall ?? null;
 			const gate = gateFor({
 				root: current.trust as Trust,
 				count: proposals.length,
@@ -2508,7 +2682,7 @@ export class AgentStore {
 			this.sql.exec(
 				`INSERT INTO action (id, message_id, cause_receipt_id, initiator, tool, destination,
 				 visibility, input, input_hash, tainted, status, reason, result, receipt_id, created_at,
-				 updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+				 updated_at, cites) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
 				id,
 				messageId,
 				cause.id,
@@ -2522,7 +2696,8 @@ export class AgentStore {
 				status,
 				gate.decision === 'refused' ? gate.reason : null,
 				time,
-				time
+				time,
+				citesValue(extras?.cites)
 			);
 
 			let approval: Approval | null = null;
@@ -2550,7 +2725,8 @@ export class AgentStore {
 						cause,
 						at,
 						seq: settled.replySeq,
-						tainted: taint
+						tainted: taint,
+						recall
 					}
 				);
 			} else if (gate.decision === 'refused') {
@@ -2576,7 +2752,8 @@ export class AgentStore {
 						cause: receipt,
 						at,
 						seq: settled.replySeq,
-						tainted: taint
+						tainted: taint,
+						recall
 					});
 				}
 			}
@@ -2645,7 +2822,8 @@ export class AgentStore {
 		actionId: string,
 		outcome: ActionOutcome,
 		say: string,
-		at: Date
+		at: Date,
+		recall: TurnRecall | null = null
 	): Promise<Completed | null> {
 		const from = this.written;
 		const profile = this.profileRow();
@@ -2739,7 +2917,8 @@ export class AgentStore {
 				at,
 				seq,
 				tainted: current.tainted === 1,
-				actionId
+				actionId,
+				recall
 			});
 			const completed = this.actionRow(actionId)!;
 			// An action an admin granted: its card now shows where it went, and that it ran.
@@ -2863,10 +3042,12 @@ export class AgentStore {
 					a_initiator: string;
 					a_input: string;
 					a_tainted: number;
+					a_cites: string | null;
 				}
 			>(
 				`SELECT p.*, a.tool AS a_tool, a.destination AS a_destination,
-				 a.initiator AS a_initiator, a.input AS a_input, a.tainted AS a_tainted
+				 a.initiator AS a_initiator, a.input AS a_input, a.tainted AS a_tainted,
+				 a.cites AS a_cites
 				 FROM approval p JOIN action a ON a.id = p.action_id
 				 ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
 				 ORDER BY p.requested_at DESC, p.id DESC LIMIT ?`,
@@ -2881,7 +3062,8 @@ export class AgentStore {
 				destination: row.a_destination,
 				initiator: row.a_initiator,
 				input: row.a_input,
-				tainted: row.a_tainted
+				tainted: row.a_tainted,
+				cites: row.a_cites
 			})
 		);
 		return pageFrom(views, limit, (view) => ({ at: view.requestedAt, id: view.id }));
@@ -3606,8 +3788,7 @@ export class AgentStore {
 			edges,
 			entities,
 			extraction: this.recall.itemExtraction(row),
-			// Recall R2, workstream B: the reply's `meta.recall`, its pointers read by id.
-			recall: null,
+			recall: this.itemRecall(row),
 			thread: this.entries(`WHERE i.locale = ? ORDER BY i.n DESC LIMIT ?`, row.locale, limit),
 			causedBy: row.cause_id ? (this.entries(`WHERE i.id = ?`, row.cause_id)[0] ?? null) : null,
 			replies,
@@ -3729,6 +3910,254 @@ export class AgentStore {
 
 	delivered(id: string): void {
 		this.sql.exec('DELETE FROM outbox WHERE id = ?', id);
+	}
+
+	// --- recall R2 ---------------------------------------------------------------------------------
+
+	/** A reply's `meta.recall` with its pointers read by id (point reads, at most 12). */
+	private itemRecall(row: ItemRow): ItemView['recall'] {
+		const meta = row.meta ? (JSON.parse(row.meta) as { recall?: TurnRecall }) : null;
+		const recall = meta?.recall;
+		if (!recall || !Array.isArray(recall.calls)) return null;
+		const ids = Array.isArray(recall.reads)
+			? recall.reads.filter(Number.isSafeInteger).slice(0, turnToolRules.recallCalls)
+			: [];
+		return {
+			steps: recall.steps,
+			calls: recall.calls,
+			reads: ids.length > 0 ? this.answers.pointerViews(ids) : []
+		};
+	}
+
+	/**
+	 * One recall call of a turn (seam 4): the answer, with what it read. Read-only: it writes no
+	 * row. `recall_off` when the owner turned recall off. Null when the home has no owner.
+	 */
+	recallAnswer(call: RecallCall): RecallReply | null {
+		if (!this.agentId()) return null;
+		const read = this.readCount;
+		const written = this.written;
+		const answered = this.answers.answer(call);
+		return {
+			answer: answered.answer,
+			tainted: answered.tainted,
+			meter: {
+				...this.meterSince(written),
+				rowsRead: this.readCount - read,
+				rows: answered.rows
+			}
+		};
+	}
+
+	/**
+	 * A thread a turn read (decision 6): its pointer and topics, once per (turn, address, version),
+	 * in one transaction. Writes nothing and answers null when recall is off, or when the home has no
+	 * owner. Publishes nothing: no chat row changes.
+	 */
+	recordRead(read: ReadRecord): RecordedRead | null {
+		const profile = this.profileRow();
+		if (!profile || !this.recall.settings().on) return null;
+		return this.storage.transactionSync(() => {
+			const from = this.written;
+			const root = this.itemRow(read.turn);
+			let nodeId = 0;
+			const allocate = () => {
+				if (nodeId === 0) {
+					const [{ id }] = this.sql
+						.exec<{ id: number }>(
+							`SELECT COALESCE(MAX(id), 0) AS id FROM entity WHERE id IS NOT NULL`
+						)
+						.toArray();
+					nodeId = Number(id);
+				}
+				return ++nodeId;
+			};
+			const recorded = this.answers.recordRead(
+				read,
+				root?.received_at ?? read.at.getTime(),
+				allocate
+			);
+			if (!recorded) return null;
+			return { ...recorded, meter: this.meterSince(from) };
+		});
+	}
+
+	/** The owner's recall settings, and how far remembering has got (the Memory page). Reads only. */
+	recallStatus(now: Date = new Date()): RecallStatus {
+		const stored = this.recall.settings();
+		const mark = this.recall.watermark();
+		const backlog = this.recall.backlog();
+		const timeOf = (n: number) =>
+			n > 0
+				? this.sql
+						.exec<{ received_at: number }>(`SELECT received_at FROM item WHERE n = ?`, n)
+						.toArray()[0]?.received_at
+				: undefined;
+		const through = timeOf(mark.through);
+		const [{ newest }] = this.sql
+			.exec<{ newest: number | null }>(`SELECT MAX(n) AS newest FROM item`)
+			.toArray();
+		const items = backlog.items ?? 0;
+		const paused =
+			backlog.pausedUntil !== null &&
+			backlog.pausedUntil > now.getTime() &&
+			(backlog.pausedSettings === null || backlog.pausedSettings === (stored.updatedAt ?? 0));
+		return {
+			settings: recallSettingsOf(stored),
+			updatedAt: stored.updatedAt === null ? null : new Date(stored.updatedAt).toISOString(),
+			updatedBy: stored.updatedBy,
+			remembered: {
+				through: through === undefined ? null : new Date(through).toISOString(),
+				waiting: Math.max(0, Number(newest ?? 0) - mark.through)
+			},
+			history: {
+				items,
+				remaining: this.recall.back(mark) <= 1 ? 0 : Math.max(0, items - (mark.done ?? 0)),
+				pausedUntil: paused ? new Date(backlog.pausedUntil!).toISOString() : null
+			}
+		};
+	}
+
+	/** The settings as stored, for the policy's callers (the alarm, the item view). One point read. */
+	recallSettings(): StoredRecallSettings {
+		return this.recall.settings();
+	}
+
+	/**
+	 * An admin's change to the recall settings (the route checked `agent: manage`): 1 row. A `content`
+	 * channel turned on starts after the newest item now. Null when the home has no owner.
+	 */
+	changeRecall(change: RecallChange, by: string, at: Date): RecallStatus | null {
+		if (!this.profileRow()) return null;
+		this.storage.transactionSync(() => {
+			const [{ newest }] = this.sql
+				.exec<{ newest: number | null }>(`SELECT MAX(n) AS newest FROM item`)
+				.toArray();
+			this.recall.setSettings(
+				changeRecallSettings(this.recall.settings(), change, {
+					newest: Number(newest ?? 0),
+					at: at.getTime(),
+					by
+				})
+			);
+		});
+		return this.recallStatus(at);
+	}
+
+	/** What the backlog hands on next (decision 14). Reads only. */
+	backlogStep(now: number): BacklogStep {
+		return this.recall.backlogStep(now);
+	}
+
+	/** The items of a backlog range, oldest first, at most a batch, as the interpreter takes them. */
+	itemsBetween(from: number, to: number): (Item & { n: number })[] {
+		const profile = this.profileRow();
+		if (!profile) return [];
+		return this.sql
+			.exec<ItemRow>(
+				`SELECT ${itemColumns} FROM item WHERE n >= ? AND n <= ? ORDER BY n LIMIT ?`,
+				from,
+				to,
+				recallRules.batch
+			)
+			.toArray()
+			.map((row) => ({ ...toItem(row, profile.agent_id), n: row.n }));
+	}
+
+	backlogHanded(step: { kind: 'gap' | 'history'; from: number; to: number }, now: number): void {
+		this.storage.transactionSync(() => this.recall.backlogHanded(step, now));
+	}
+
+	passBacklog(range: { readonly from: number; readonly to: number }): void {
+		this.recall.passBacklog(range);
+	}
+
+	countBacklog(): void {
+		this.recall.countBacklog();
+	}
+
+	/**
+	 * Test only (`loadRecallFixture`; the home refuses it unless `APP_ENV` is `test`): runs the
+	 * fixture's loader against this home's real write paths. `load` is the fixture's
+	 * (`recall-fixture.testing.ts`), handed in so no production path imports it.
+	 */
+	async loadRecallFixture(
+		options: RecallFixtureOptions,
+		load: (home: FixtureHome, options: RecallFixtureOptions) => Promise<LoadedRecallFixture>
+	): Promise<LoadedRecallFixture | null> {
+		const profile = this.profileRow();
+		if (!profile) return null;
+		const newest = () =>
+			Number(
+				this.sql.exec<{ newest: number | null }>(`SELECT MAX(n) AS newest FROM item`).toArray()[0]
+					.newest ?? 0
+			);
+		const home: FixtureHome = {
+			agentId: profile.agent_id,
+			version: this.extractorVersion(),
+			arrive: async (draft, at) => {
+				const arrived = await this.arrive({ draft, at });
+				if (!arrived) throw new Error('The fixture home was never born.');
+				const row = this.itemRow(arrived.item.id)!;
+				return { id: row.id, n: row.n, receiptId: row.receipt_id };
+			},
+			extractionBatch: (pointer) => this.extractionBatch(pointer),
+			recordExtraction: (write) => this.recordExtraction(write),
+			recordRead: (read) => this.recordRead(read),
+			newest,
+			mark: (marks) =>
+				this.storage.transactionSync(() => {
+					this.setMeta(recallMeta.interpretedThrough, marks.through);
+					if (marks.extractedThrough !== undefined) {
+						const mark = this.recall.watermark();
+						this.setMeta(
+							recallMeta.extractedThrough,
+							watermarkValue({ ...mark, through: marks.extractedThrough })
+						);
+					}
+					if (marks.recallSince !== undefined) {
+						this.setMeta(recallMeta.recallSince, marks.recallSince);
+					}
+				}),
+			countedHistory: (items) =>
+				this.setMeta(recallMeta.backlog, JSON.stringify({ ...emptyBacklog, items, counted: 0 })),
+			challengeAction: async (action) => {
+				const input: ActionInput = {
+					tool: 'post',
+					placeId: placeIdOf(action.destination as PlaceKey),
+					threadId: null,
+					title: null,
+					body: action.body
+				};
+				const inputHash = await sha256(canonicalInput(input));
+				this.sql.exec(
+					`INSERT INTO action (id, message_id, cause_receipt_id, initiator, tool, destination,
+					 visibility, input, input_hash, tainted, status, reason, result, receipt_id, created_at,
+					 updated_at, cites) VALUES (?, ?, ?, ?, 'post', ?, NULL, ?, ?, 1, 'completed', NULL, NULL,
+					 NULL, ?, ?, ?)`,
+					action.id,
+					action.messageId,
+					action.causeReceiptId,
+					action.initiator,
+					action.destination,
+					canonicalInput(input),
+					inputHash,
+					action.at,
+					action.at,
+					citesValue(action.cites)
+				);
+			}
+		};
+		return load(home, options);
+	}
+
+	/** The consumer could not extract a backlog batch: 0 or 1 row (`ExtractHomes.extractionRefused`). */
+	extractionRefused(
+		pointer: ExtractPointer,
+		reason: 'budget_used' | 'no_key' | 'failed',
+		at: Date
+	): void {
+		this.recall.extractionRefused(pointer, reason, at.getTime());
 	}
 }
 

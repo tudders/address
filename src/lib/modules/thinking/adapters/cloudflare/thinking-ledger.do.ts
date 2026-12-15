@@ -3,7 +3,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { LedgerScope } from '../../domain/agent';
 import type { AgentKey } from '../../domain/routing';
 import type { SettingsChange } from '../../ports/settings-store';
-import type { ReservationRequest, Settlement } from '../../ports/usage-ledger';
+import type { ExtendRequest, ReservationRequest, Settlement } from '../../ports/usage-ledger';
 import { durableObject } from '$lib/platform/cloudflare/durable-objects';
 import { reportMeterFor, sendReports, type ReportPoint } from './ledger-reports';
 import { LedgerStore } from './ledger-store';
@@ -85,6 +85,14 @@ export class ThinkingLedger extends DurableObject<Env> {
 		// A refusal is recorded as usage, so it changes the day's totals.
 		if (!reservation.ok) await this.reportSoon();
 		return reservation;
+	}
+
+	/**
+	 * One more call on an open reservation (recall R2). It changes no day's totals (a refusal is not
+	 * recorded), so there is nothing to report.
+	 */
+	async extend(request: ExtendRequest) {
+		return this.written().extend(request);
 	}
 
 	async settle(scope: LedgerScope, settlement: Settlement) {

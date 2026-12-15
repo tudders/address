@@ -7,6 +7,7 @@ import { newHookSecret, signV1 } from '$lib/modules/agents/adapters/cloudflare/h
 import { memoryStorage as homeMemory } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import { queueExtract } from '$lib/modules/agents/adapters/cloudflare/queue-extract';
 import { validateExtraction, type ExtractionAnswer } from '$lib/modules/agents/domain/recall';
+import type { RecallCall } from '$lib/modules/agents/domain/turn-tools';
 import type { ExtractPointer } from '$lib/modules/agents/ports/extract-homes';
 import { placeIdOf, type PlaceKey } from '$lib/modules/agents/domain/action';
 import { inboxRules, type ItemDraft } from '$lib/modules/agents/domain/item';
@@ -1055,6 +1056,11 @@ async function homeOps(seeded: Home & { end: number }, kind: 'mixed' | 'mission'
 // --- AgentHome: recall (R1) -----------------------------------------------------------------------
 
 const recallCourses = ['COMP2041', 'COMP2521', 'COMP3311', 'COMP1511', 'COMP6080', 'COMP9020'];
+const recallForums = [
+	'place:00000000-0000-4000-8000-00000000f001',
+	'place:00000000-0000-4000-8000-00000000f002',
+	'place:00000000-0000-4000-8000-00000000f003'
+];
 
 /** What a perfect extractor answers for an owner's message about assessment `e`. */
 function recallAnswer(e: number, at: number): ExtractionAnswer['items'][number]['claims'] {
@@ -1153,6 +1159,20 @@ async function recallTemplate(home: Home, until: number): Promise<number> {
 			await answer(store, posted.message.id, at);
 		}
 		await extractPending(store, at + 3000, events);
+		// Recall R2: every fifth turn read a thread in one of three forums, about the course.
+		if (posted && posted !== 'conflict' && e % 5 === 0) {
+			store.recordRead({
+				turn: posted.message.id,
+				place: recallForums[e % recallForums.length],
+				label: `forum ${e % recallForums.length}`,
+				thread: `thread-${e}`,
+				fromVersion: 1,
+				version: 1 + (e % 7),
+				hash: 'h',
+				topics: [`course:${code.toLowerCase()}`],
+				at: new Date(at + 1000)
+			});
+		}
 		e++;
 		if (e % 50 === 0) await home.bench.sync();
 	}
@@ -1187,6 +1207,15 @@ function recallCopies(n: number, span: number, items: number, nodes: number, cla
 		 ORDER BY c.k, x.id`,
 		`${copies(n)} INSERT INTO extraction (n, version, claims, nodes)
 		 SELECT x.n + c.k * ${items}, x.version, '[]', '[]' FROM c, extraction x ORDER BY c.k, x.n`,
+		// Read pointers (recall R2): each copy's twin, `k` spans later in time (so in id), on the
+		// copied forum, with its topics' mention rows.
+		`${copies(n)} INSERT INTO read_ptr (id, place, address, version, from_version, hash, seen_at,
+			turn, meta)
+		 SELECT r.id + c.k * ${span} * 8, ${node('r.place')}, ${sfx('r.address')}, r.version,
+			r.from_version, r.hash, r.seen_at + c.k * ${span}, ${sfxNullable('r.turn')}, r.meta
+		 FROM c, read_ptr r ORDER BY c.k, r.id`,
+		`${copies(n)} INSERT INTO mention (e, src)
+		 SELECT ${node('m.e')}, m.src - c.k * ${span} * 8 FROM c, mention m ORDER BY c.k, m.e, m.src`,
 		`INSERT INTO day_n (day, n) SELECT received_at / 86400000, MIN(n) FROM item WHERE true
 		 GROUP BY received_at / 86400000 ON CONFLICT (day) DO NOTHING`,
 		`UPDATE meta SET value = (SELECT MAX(n) FROM item) WHERE key = 'interpreted_through'`,
@@ -1213,6 +1242,11 @@ async function recallOps(n: number): Promise<Measured[]> {
 		if (count(`SELECT COUNT(*) AS n FROM claim`) <= template * n)
 			throw new Error('copies of claim: too few');
 	}
+	// The first half of history is the backlog (recall R2), already extracted: the alarm's history
+	// pass counts a page of it and hands on its newest batch.
+	await bench.seed(
+		`UPDATE meta SET value = (SELECT MAX(n) FROM item) / 2 WHERE key = 'recall_since'`
+	);
 	const end = historyStart + span * (n + 1);
 	const t = (seconds: number) => new Date(end + 60_000 + seconds * 1000);
 	const store = new AgentStore(bench.storage as unknown as AgentStorage);
@@ -1281,6 +1315,75 @@ async function recallOps(n: number): Promise<Measured[]> {
 	});
 	await op('tail (a word, past the watermark)', () => store.tail(['quince']));
 	await op('dayBounds (a window)', () => store.dayBounds(week));
+
+	// Recall R2: the tools' answers (each one RPC), read pointers, the settings, the backlog.
+	const ask = (call: RecallCall) => () => store.recallAnswer(call);
+	const claimsCall = (
+		subject: string | null,
+		predicate: string,
+		window: { from: Date; to: Date } | null,
+		object: string | null = null,
+		history = false
+	): RecallCall => ({ tool: 'claims', subject, object, predicate, window, history });
+	await op('recall answer: resolve (a course code)', ask({ tool: 'resolve', name: 'COMP2041' }));
+	await op(
+		'recall answer: claims (owner enrolled-in, a window)',
+		ask(claimsCall(owner, 'enrolled-in', week))
+	);
+	await op(
+		'recall answer: claims (course has-assessment, a window)',
+		ask(claimsCall('course:comp2041', 'has-assessment', week))
+	);
+	await op(
+		'recall answer: claims (owner enrolled-in, history)',
+		ask(claimsCall(owner, 'enrolled-in', null, null, true))
+	);
+	await op(
+		'recall answer: claims (penalty challenges, by object)',
+		ask(claimsCall(null, 'challenges', null, 'penalty:0'))
+	);
+	await op(
+		'recall answer: tail (a word, past the watermark)',
+		ask({ tool: 'tail', terms: ['quince'] })
+	);
+	await op(
+		'recall answer: reads (three forums, topic first, a week)',
+		ask({ tool: 'reads', places: recallForums, topics: ['course:comp2041'], window: week })
+	);
+	await op(
+		'recall answer: reads (three forums, forum first, a week)',
+		ask({ tool: 'reads', places: recallForums, topics: [], window: week })
+	);
+	const read = {
+		turn: posted.message.id,
+		place: recallForums[0],
+		label: 'forum 0',
+		thread: 'thread-now',
+		fromVersion: 1,
+		version: 3,
+		hash: 'h',
+		topics: ['course:comp2041'],
+		at: t(20)
+	};
+	await op('recordRead (a thread read)', () => store.recordRead(read));
+	await op('recordRead (the same read again)', () => store.recordRead(read));
+	const settled = await op('settle (taint from a read pointer, the recall summary)', () =>
+		store.settle(posted.message.id, { kind: 'answered', body: 'ok' }, t(21), {
+			tainted: false,
+			recall: { steps: 2, calls: [], reads: [] }
+		})
+	);
+	await op('recall answer: cause (a reply)', ask({ tool: 'cause', item: settled!.reply!.id }));
+	await op('item (a reply with a recall summary)', () => store.item(posted.message.id));
+	await op('recallStatus', () => store.recallStatus(t(22)));
+	await op('changeRecall (history on)', () => store.changeRecall({ history: true }, owner, t(23)));
+	await op('alarm (counts the backlog, hands a history batch on)', () =>
+		deliverOutbox(store, {
+			...stub(t(24).getTime()),
+			interpreter: queueExtract({ send: async () => {} }),
+			handOnDelayMs: 0
+		})
+	);
 	return bench.ops;
 }
 

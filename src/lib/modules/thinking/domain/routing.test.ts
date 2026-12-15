@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { admit, dayOf, daysEnding } from './budget';
-import type { ModelProfile } from './model';
+import type { ModelCapability, ModelProfile } from './model';
 import { aModel, general, priced } from './model.testing';
 import {
 	chainFor,
@@ -13,7 +13,7 @@ import {
 	type RouteRequest,
 	type ThinkingSettings
 } from './routing';
-import { isTaskKind, profileOf } from './task';
+import { isTaskKind, profileOf, tasks, type KnownTask, type TaskProfile } from './task';
 
 function model(id: string, input: number, output: number, contextWindow = 200_000): ModelProfile {
 	return aModel(id, { contextWindow, pricing: priced(input, output) });
@@ -98,8 +98,25 @@ describe('the default route a list proposes for a task', () => {
 			evidence: general(90),
 			structure: { schema: false, json: true }
 		});
-		expect(defaultRoute([shapeless, haiku], 'plan', now)).toEqual([haiku.id]);
+		// No task needs a capability today (recall R2 took `plan`'s away), so one stands in.
+		needing('plan', ['structured-output'], () => {
+			expect(defaultRoute([shapeless, haiku], 'plan', now)).toEqual([haiku.id]);
+		});
 		expect(defaultRoute([shapeless, haiku], 'reply', now)[0]).toBe(shapeless.id);
+	});
+
+	it('proposes for plan a model that does not answer to a schema (recall R2, decision 10)', () => {
+		const shapeless = aModel('lab/shapeless', {
+			pricing: priced(10_000, 10_000),
+			evidence: general(90),
+			structure: { schema: false, json: true }
+		});
+		expect(defaultRoute([shapeless, haiku], 'plan', now)[0]).toBe(shapeless.id);
+		expect(profileOf('plan')).toMatchObject({
+			needs: [],
+			reasoning: 'low',
+			maxOutputTokens: 4_096
+		});
 	});
 
 	it('never proposes a model that cannot use tools and search the web', () => {
@@ -334,10 +351,14 @@ describe('checking settings an owner sent', () => {
 	it("refuses a model without what the task needs, in the owner's words", () => {
 		const shapeless = aModel('lab/shapeless', { structure: { schema: false, json: true } });
 		const plan = { ...settings, routes: [{ task: 'plan', models: [shapeless.id] }] };
-		expect(checkSettings(plan, [shapeless])).toEqual({
-			ok: false,
-			problem: "This model can't answer in the structure plan needs."
+		needing('plan', ['structured-output'], () => {
+			expect(checkSettings(plan, [shapeless])).toEqual({
+				ok: false,
+				problem: "This model can't answer in the structure plan needs."
+			});
 		});
+		// Recall R2, decision 10: plan itself needs no structure any more.
+		expect(checkSettings(plan, [shapeless]).ok).toBe(true);
 		const reply = { ...settings, routes: [{ task: 'reply', models: [shapeless.id] }] };
 		expect(checkSettings(reply, [shapeless]).ok).toBe(true);
 	});
@@ -361,3 +382,15 @@ describe('checking settings an owner sent', () => {
 		expect(checkSettings(changed, models, kept.routes).ok).toBe(false);
 	});
 });
+
+/** Runs `check` while `task` needs `needs`: no task does today, and the rule must still hold. */
+function needing(task: KnownTask, needs: ModelCapability[], check: () => void): void {
+	const profiles = tasks as Record<KnownTask, TaskProfile>;
+	const kept = profiles[task];
+	profiles[task] = { ...kept, needs };
+	try {
+		check();
+	} finally {
+		profiles[task] = kept;
+	}
+}

@@ -72,6 +72,30 @@ describe('the extraction Queue producer', () => {
 			to: 9,
 			version: 1
 		});
+		// Recall R2: a backlog pointer says which range it is; a `new` one says nothing.
+		expect(
+			parseExtractPointer({ agentId: 'a', from: 3, to: 9, version: 1, range: 'history' })
+		).toEqual({ agentId: 'a', from: 3, to: 9, version: 1, range: 'history' });
+		expect(parseExtractPointer({ agentId: 'a', from: 3, to: 9, version: 1, range: 'gap' })).toEqual(
+			{
+				agentId: 'a',
+				from: 3,
+				to: 9,
+				version: 1,
+				range: 'gap'
+			}
+		);
+		expect(parseExtractPointer({ agentId: 'a', from: 3, to: 9, version: 1, range: 'new' })).toEqual(
+			{
+				agentId: 'a',
+				from: 3,
+				to: 9,
+				version: 1
+			}
+		);
+		expect(
+			parseExtractPointer({ agentId: 'a', from: 3, to: 9, version: 1, range: 'x' })
+		).toBeNull();
 		expect(parseExtractPointer({ agentId: 'a', from: 9, to: 3, version: 1 })).toBeNull();
 		expect(parseExtractPointer({ agentId: 'a', from: 3, to: 9, version: 0 })).toBeNull();
 		expect(parseExtractPointer({ agentId: '', from: 3, to: 9, version: 1 })).toBeNull();

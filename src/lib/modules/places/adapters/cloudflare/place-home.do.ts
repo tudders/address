@@ -40,8 +40,13 @@ export class PlaceHome extends DurableObject<Env> {
 		return this.born ? this.store.threads(cursor, limit) : { items: [], next: null };
 	}
 
-	async thread(threadId: string, cursor: string | null, limit: number) {
-		return this.born ? this.store.thread(threadId, cursor, limit) : null;
+	async thread(
+		threadId: string,
+		cursor: string | null,
+		limit: number,
+		after: number | null = null
+	) {
+		return this.born ? this.store.thread(threadId, cursor, limit, after) : null;
 	}
 
 	// Posting needs an opened place; the store refuses one with no profile, as before.

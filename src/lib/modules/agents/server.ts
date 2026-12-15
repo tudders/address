@@ -143,8 +143,8 @@ export {
 	type LiveFrame,
 	type LiveViewer
 } from './domain/live';
-// What the consumer's relay uses to stream only a reply's words (`composition/live-relay.ts`).
-export { sayStream } from './domain/say-stream';
+// What the consumer's relay previews (`composition/live-relay.ts`), and the reply it settles.
+export { replyText, sayStream } from './domain/say-stream';
 
 // The turns pipeline (agents stage 6). The consumer in composition (`turns.ts`, `/hooks/turns`)
 // reads the Queue message, asks the home through `createTurnHomes`, and never reaches deeper.
@@ -177,13 +177,7 @@ export {
 	type Resolved
 } from './domain/approval';
 export { actionRules, gateFor, gateResultOf, type Gate } from './domain/policy';
-export {
-	parseAnswer,
-	turnInstructions,
-	type ModelAnswer,
-	type Proposal,
-	type ResolvedProposal
-} from './domain/proposal';
+export { turnInstructions, type Proposal, type ResolvedProposal } from './domain/proposal';
 export {
 	isTainted,
 	turnRules,

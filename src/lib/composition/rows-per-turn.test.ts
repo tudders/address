@@ -40,6 +40,16 @@ import { aModel } from '$lib/modules/thinking/domain/model.testing';
 import { LedgerStore } from '$lib/modules/thinking/adapters/cloudflare/ledger-store';
 import { memoryStorage as ledgerMemory } from '$lib/modules/thinking/adapters/cloudflare/memory-storage';
 import { RollupStore } from '$lib/modules/thinking/adapters/cloudflare/rollup-store';
+import { think as thinkLoop } from '$lib/modules/thinking/application/think';
+import type { ThinkingDependencies } from '$lib/modules/thinking/application/dependencies';
+import { createInMemoryCatalogue } from '$lib/modules/thinking/adapters/in-memory/model-catalogue';
+import { createHeuristicScreen } from '$lib/modules/thinking/adapters/in-memory/prompt-screen';
+import { rehearsalModels } from '$lib/modules/thinking/adapters/in-memory/rehearsal-models';
+import type { ModelGateway } from '$lib/modules/thinking/ports/model-gateway';
+import type { Post, Thread } from '$lib/modules/places/client';
+import type { Proposed, TurnHomes, TurnMessage } from '$lib/modules/agents/server';
+import { consumeTurn, mayApprove, type TurnPlaces, type TurnPorts } from './turns';
+import type { InteractionPoint } from './meters';
 
 // Rows written per turn, counted the way Durable Objects bill them (agents stage 9).
 //
@@ -274,8 +284,9 @@ let placeIds = 0;
 /** A home and a ledger (and the organisation's rollup) for one agent, born, with nothing said yet. */
 async function agent() {
 	const meter = new Meter();
+	const homeStorage = meter.storage('home', homeMemory());
 	const home = new AgentStore(
-		meter.storage('home', homeMemory()),
+		homeStorage,
 		undefined,
 		() => `00000000-0000-4000-8000-${String(++placeIds).padStart(12, '0')}`
 	);
@@ -285,7 +296,7 @@ async function agent() {
 	await meter.phase('ledger', 'migrate', () => ledger.migrate());
 	await meter.phase('rollup', 'migrate', () => rollup.migrate());
 	meter.counted.length = 0;
-	return { meter, home, ledger, rollup };
+	return { meter, home, ledger, rollup, homeStorage };
 }
 
 type Agent = Awaited<ReturnType<typeof agent>>;
@@ -1292,10 +1303,11 @@ async function extractHeld(subject: Agent, queue: ExtractQueueHeld, second: numb
 				subject.meter.phase('home', 'extractionBatch', () => subject.home.extractionBatch(pointer)),
 			recordExtraction: (_agentId, write) =>
 				subject.meter.phase('home', 'recordExtraction', () => subject.home.recordExtraction(write)),
-			// Recall R2, workstream B.
-			extractionRefused: async () => {
-				throw new Error('R2: not built (workstream B)');
-			}
+			// Recall R2: a backlog batch the consumer could not extract (0 or 1 row).
+			extractionRefused: (_agentId, pointer, reason) =>
+				subject.meter.phase('home', 'extractionRefused', () =>
+					subject.home.extractionRefused(pointer, reason, at(second))
+				)
 		},
 		think: async (input) => {
 			await think(subject, second, 'extract');
@@ -1674,5 +1686,691 @@ describe('rows written per turn (recall R1: extraction beside the turn)', () => 
 			evalTwenty: evalTwenty.perItem,
 			evalOne: evalOne.perItem
 		}).toEqual({ spike: 1.99, evalTwenty: 4.41, evalOne: 6.29 });
+	});
+});
+
+// --- recall R2: the turn's loop --------------------------------------------------------------------
+//
+// The whole turn as the consumer runs it (`consumeTurn`): the real loop (`think` with tools, on one
+// reservation extended per step), the real tool executor (`createTurnToolRun`), and the real home and
+// ledger stores behind their ports, each port call one phase (one Durable Object event). Only the
+// model is scripted: each model call of a thought answers the next step of its script. What R2 adds
+// is measured against `plan.md`, "R2, locked 2026-12-15": "Rows and budgets" and gate 3.
+
+interface ScriptStep {
+	readonly text?: string;
+	readonly calls?: readonly { readonly name: string; readonly args: Record<string, unknown> }[];
+}
+
+/** A model that answers each call of a thought with the next step (the last step repeats). */
+function scriptedModel(steps: readonly ScriptStep[]) {
+	let made = 0;
+	const offered: string[][] = [];
+	const gateway: ModelGateway = {
+		complete: async (request) => {
+			const step = steps[Math.min(made, steps.length - 1)];
+			made++;
+			offered.push((request.tools ?? []).map((tool) => tool.name));
+			const text = step.text ?? '';
+			if (text && request.onText) for (const word of text.split(/(?<= )/)) request.onText(word);
+			// A step the loop made with `toolChoice: 'none'` gets no calls, as a provider enforces.
+			const calls = request.toolChoice === 'none' ? [] : (step.calls ?? []);
+			return {
+				ok: true,
+				text,
+				tokens: {
+					inputTokens: 1_400,
+					outputTokens: 120,
+					cachedInputTokens: 0,
+					cacheWriteTokens: 0
+				},
+				reportedCostMicroUsd: 200,
+				servedBy: request.model.id,
+				toolCalls: calls.map((call, index) => ({
+					id: `call-${made}-${index}`,
+					name: call.name,
+					arguments: JSON.stringify(call.args)
+				})),
+				citations: [],
+				searches: null
+			};
+		}
+	};
+	return { gateway, offered, made: () => made };
+}
+
+/** `think` over the measured ledger: each ledger request is one phase, as each is one RPC. */
+function loopThinking(subject: Agent, gateway: ModelGateway, second: number): TurnPorts['think'] {
+	const { meter, ledger } = subject;
+	const unused = () => {
+		throw new Error('A turn never asks for this.');
+	};
+	const deps: ThinkingDependencies = {
+		catalogue: createInMemoryCatalogue({ models: rehearsalModels }),
+		gateway,
+		keys: { list: async () => [], seal: async () => null },
+		rehearsal: true,
+		rehearsalModels,
+		ledger: {
+			reserve: async (request) => meter.phase('ledger', 'reserve', () => ledger.reserve(request)),
+			extend: async (request) => meter.phase('ledger', 'extend', () => ledger.extend(request)),
+			settle: async (scoped, settlement) =>
+				meter.phase('ledger', 'settle', () => ledger.settle(scoped, settlement)),
+			totals: unused,
+			recent: unused,
+			rekey: unused
+		},
+		settings: {
+			read: async (scoped) => meter.phase('ledger', 'settings', () => ledger.settings(scoped)),
+			key: async () => null,
+			write: unused
+		},
+		rollup: { report: unused, overview: unused } as never,
+		screen: createHeuristicScreen(),
+		now: () => at(second),
+		newBoundary: () => 'b0und4ry'
+	};
+	return (input) => thinkLoop(deps, input);
+}
+
+/** The organisation's forums, each with threads of other members' posts. */
+class Forums implements TurnPlaces {
+	private readonly labels = new Map<string, string>();
+	private readonly threads: { placeId: string; thread: Thread; posts: Post[] }[] = [];
+	private made = 0;
+
+	forum(label: string): string {
+		const placeId = `00000000-0000-4000-8000-00000000f${String(++this.made).padStart(3, '0')}`;
+		this.labels.set(label, placeId);
+		return placeId;
+	}
+
+	thread(placeId: string, title: string, bodies: readonly string[]): string {
+		const threadId = `thread-${this.threads.length + 1}`;
+		const posts = bodies.map((body, index): Post => ({
+			postId: `${threadId}-p${index}`,
+			threadId,
+			seq: 10 + index,
+			replyTo: null,
+			author: index % 2 ? 'user:cy' : 'user:bo',
+			body,
+			contentHash: 'sha256:post',
+			createdAt: t0
+		}));
+		const thread: Thread = {
+			threadId,
+			title,
+			author: 'user:bo',
+			createdAt: t0,
+			lastPostAt: t0,
+			postCount: posts.length,
+			openingPostId: posts[0].postId
+		};
+		this.threads.push({ placeId, thread, posts });
+		return threadId;
+	}
+
+	private labelOf(placeId: string): string | null {
+		return [...this.labels].find(([, id]) => id === placeId)?.[0] ?? null;
+	}
+
+	async resolve(_organizationId: string, place: string) {
+		return place.startsWith('place:')
+			? place.slice('place:'.length)
+			: (this.labels.get(place) ?? null);
+	}
+
+	async createForum(input: Parameters<TurnPlaces['createForum']>[0]) {
+		return {
+			ok: true as const,
+			value: { placeId: input.placeId, reused: false, receiptId: `receipt-${input.action.id}` }
+		};
+	}
+
+	async post(input: Parameters<TurnPlaces['post']>[0]) {
+		return {
+			ok: true as const,
+			value: {
+				threadId: input.threadId ?? `thread-new-${input.action.id}`,
+				postId: `post-${input.action.id}`,
+				receiptId: `receipt-${input.action.id}`
+			}
+		};
+	}
+
+	async readThread(input: Parameters<TurnPlaces['readThread']>[0]) {
+		const found = this.threads.find(
+			(entry) => entry.placeId === input.placeId && entry.thread.threadId === input.threadId
+		);
+		if (!found) return { ok: false as const, reason: 'no_place' as const };
+		const after = found.posts.filter((post) => post.seq > (input.after ?? 0));
+		return {
+			ok: true as const,
+			value: {
+				label: this.labelOf(input.placeId),
+				thread: found.thread,
+				posts: after.slice(0, input.limit),
+				more: after.length > input.limit
+			}
+		};
+	}
+
+	async listThreads(input: Parameters<TurnPlaces['listThreads']>[0]) {
+		const threads = this.threads.filter((entry) => entry.placeId === input.placeId);
+		return {
+			ok: true as const,
+			value: {
+				label: this.labelOf(input.placeId),
+				threads: threads.map((entry) => entry.thread),
+				cursor: null
+			}
+		};
+	}
+}
+
+/** The home behind `TurnHomes`, as `createTurnHomes` reaches it: each call one phase. */
+function measuredHomes(
+	subject: Agent,
+	second: number,
+	live: Watch | null,
+	proposed: Proposed[] = []
+): TurnHomes {
+	const { meter, home } = subject;
+	const now = at(second);
+	return {
+		turnContext: async (_agentId, messageId, attempt) => {
+			const context = await meter.phase('home', 'turnContext', () =>
+				home.turnContext(messageId, attempt)
+			);
+			return context && { ...context, live: live !== null };
+		},
+		actionContext: async (_agentId, actionId) =>
+			meter.phase('home', 'actionContext', () => home.actionContext(actionId)),
+		recall: async (_agentId, _turnId, call) =>
+			meter.phase('home', 'recall', () => home.recallAnswer(call)),
+		recordRead: async (_agentId, read) =>
+			meter.phase('home', 'recordRead', () => home.recordRead(read)),
+		propose: async (_agentId, messageId, proposals, tainted, extras) => {
+			const made = await meter.phase('home', 'propose', () =>
+				home.propose(messageId, proposals, tainted, now, extras ?? null)
+			);
+			if (made) proposed.push(made);
+			return made;
+		},
+		complete: async (_agentId, actionId, outcome, say, recall) =>
+			meter.phase('home', 'complete', () =>
+				home.complete(actionId, outcome, say, now, recall ?? null)
+			),
+		settle: async (_agentId, messageId, outcome, notes) =>
+			meter.phase('home', 'settle', () => home.settle(messageId, outcome, now, notes ?? null)),
+		stream: async (_agentId, chunk) =>
+			meter.phase('home', 'stream', () => ({
+				watching: live ? broadcast(live.host, [tokenFrame(chunk)], liveNow) : 0
+			}))
+	};
+}
+
+/**
+ * A member's chat message (the post, then the alarm's hand-on), then the whole turn through the
+ * consumer: its loop answered by `steps`.
+ */
+async function loopTurn(
+	subject: Agent,
+	body: string,
+	second: number,
+	steps: readonly ScriptStep[],
+	options: { readonly places?: Forums; readonly live?: Watch | null } = {}
+) {
+	const { meter, home } = subject;
+	const posted = await meter.phase('home', 'post', () =>
+		home.post({
+			draft: { body, clientId: `client-${second}` },
+			author: 'user:sam',
+			trust: 'instruction',
+			at: at(second)
+		})
+	);
+	if (!posted || posted === 'conflict') throw new Error('expected a stored message');
+	await meter.phase('home', 'deliver', () =>
+		deliverOutbox(home, {
+			directory: { project: async () => {} },
+			turns: { begin: async () => null, act: async () => {} },
+			now: () => at(second)
+		})
+	);
+	const model = scriptedModel(steps);
+	const interaction: InteractionPoint[] = [];
+	const recall: RecallPoint[] = [];
+	const proposed: Proposed[] = [];
+	const ports: TurnPorts = {
+		homes: measuredHomes(subject, second + 3, options.live ?? null, proposed),
+		think: loopThinking(subject, model.gateway, second + 1),
+		places: options.places ?? new Forums(),
+		memberships: { roleOf: async () => 'admin', isMemberAddress: async () => true },
+		mayApprove,
+		meters: {
+			interaction: (point) => interaction.push(point),
+			security: () => {},
+			live: () => {},
+			recall: (point) => recall.push(point)
+		},
+		now: () => at(second + 2)
+	};
+	const message: TurnMessage = {
+		v: 1,
+		kind: 'turn',
+		agentId: 'agent-1',
+		messageId: posted.message.id,
+		homeRows: 0
+	};
+	expect(await consumeTurn(ports, message, { attempt: 1, final: false })).toBe('done');
+	return { id: posted.message.id, interaction, recall, model, proposed };
+}
+
+const loopLedger = ['ledger:settings', 'ledger:reserve', 'ledger:extend', 'ledger:settle'];
+
+/** Each `recordRead` call's rows, in order: one phase per call. */
+const readRows = (meter: Meter) =>
+	meter.counted.filter((counted) => counted.phase === 'home:recordRead').map((c) => c.total);
+
+const resolveCall = { name: 'resolve', args: { name: 'COMP2041' } };
+
+describe('rows written per turn (recall R2: the loop)', () => {
+	it('a one-step turn offered every tool writes 31 and 40, with the same frames', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+		const live = await watch(subject);
+
+		const plain = await loopTurn(subject, 'And what else?', 60, [{ text: 'Happy to help.' }], {
+			live
+		});
+		// Recall is on (the default) and the root is a member's message: every tool was offered.
+		expect(plain.model.offered).toEqual([
+			['resolve', 'claims', 'reads', 'cause', 'tail', 'read_thread', 'create_forum', 'post']
+		]);
+		subject.meter.print('Recall R2: a plain turn, tools offered, none called, streamed');
+		const plainRows = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...loopLedger),
+			live: subject.meter.total('home:upgrade', 'home:stream'),
+			publishRan: subject.meter.publishRan
+		};
+		const plainFrames = sent(live).filter(
+			(frame, i, all) => frame !== 'token' || all[i - 1] !== 'token'
+		);
+		expect(plain.interaction).toEqual([
+			expect.objectContaining({ outcome: 'answered', steps: 1, recallCalls: 0, reads: 0 })
+		]);
+		subject.meter.counted.length = 0;
+		const from = live.socket.frames.length;
+
+		const forum = await loopTurn(
+			subject,
+			'Create a forum called Allotment Swap',
+			120,
+			[{ calls: [{ name: 'create_forum', args: { title: 'Allotment Swap' } }] }],
+			{ live }
+		);
+		subject.meter.print('Recall R2: a forum turn, the action a native call, streamed');
+		const forumRows = {
+			home: subject.meter.total(...homeTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...loopLedger),
+			live: subject.meter.total('home:stream'),
+			publishRan: subject.meter.publishRan
+		};
+		expect(forum.interaction.map((point) => point.outcome)).toEqual(['completed']);
+
+		expect({ plainRows, forumRows }).toEqual({
+			plainRows: { home: 24, ledger: 7, live: 0, publishRan: 0 },
+			forumRows: { home: 33, ledger: 7, live: 0, publishRan: 0 }
+		});
+		// Stage 8's frames: the words as tokens (however the relay batched them), then the settle.
+		expect(plainFrames).toEqual([
+			'ready',
+			'message:delivered',
+			'message:thinking',
+			'token',
+			'message:answered',
+			'message:reply'
+		]);
+		// An action is a native call with no words: no token, then the action's reply.
+		expect(sent(live, from)).toEqual([
+			'message:delivered',
+			'message:thinking',
+			'message:answered',
+			'message:reply'
+		]);
+	});
+
+	it('a thought of k model calls writes 6 + k ledger rows; the home writes what a plain turn does', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		const measured: Record<string, { home: number; ledger: number; recall: number }> = {};
+		const steps: Record<string, number> = {};
+		for (const [index, k] of [2, 5, 13].entries()) {
+			subject.meter.counted.length = 0;
+			const script: ScriptStep[] = [
+				...Array.from({ length: k - 1 }, () => ({ calls: [resolveCall] })),
+				{ text: 'COMP2041 is Software Construction.' }
+			];
+			const turn = await loopTurn(subject, `What is COMP2041? (${k})`, 100 + index * 60, script);
+			measured[`k${k}`] = {
+				home: subject.meter.total(...homeTurn, 'home:settle'),
+				ledger: subject.meter.total(...loopLedger),
+				recall: subject.meter.total('home:recall', 'home:recordRead')
+			};
+			steps[`k${k}`] = turn.interaction[0].steps;
+			expect(turn.recall).toHaveLength(k - 1);
+			expect(subject.meter.ran('home:recall')).toBeGreaterThan(0);
+		}
+		subject.meter.counted.length = 0;
+		// A model that never stops calling: the 12th call is the last, and step 13 must answer.
+		const capped = await loopTurn(subject, 'Look up everything about COMP2041', 400, [
+			{ calls: [resolveCall] }
+		]);
+		measured.capped = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...loopLedger),
+			recall: subject.meter.total('home:recall', 'home:recordRead')
+		};
+		steps.capped = capped.interaction[0].steps;
+		console.info(
+			'Recall R2, rows by model calls per thought:',
+			JSON.stringify({ measured, steps })
+		);
+
+		expect(steps).toEqual({ k2: 2, k5: 5, k13: 13, capped: 13 });
+		expect(capped.model.made()).toBe(13);
+		expect(capped.interaction[0].recallCalls).toBe(12);
+		expect(measured).toEqual({
+			k2: { home: 24, ledger: 8, recall: 0 },
+			k5: { home: 24, ledger: 11, recall: 0 },
+			k13: { home: 24, ledger: 19, recall: 0 },
+			capped: { home: 24, ledger: 19, recall: 0 }
+		});
+	});
+
+	/** An agent with two courses extracted (nodes with recall ids), and the COMP2041 forums. */
+	async function readingAgent() {
+		const subject = await agent();
+		const queue = extractQueue();
+		await plainTurn(subject, enrolment, 10);
+		await plainTurn(subject, "I'm enrolled in COMP2521 Data Structures from 3 June 2026", 20);
+		await handOn(subject, queue, 25);
+		await extractHeld(subject, queue, 26);
+		const places = new Forums();
+		const assignments = places.forum('comp2041-assignments');
+		const admin = places.forum('comp2041-admin');
+		const threads = ['Submission system down', 'Assignment 2 spec', 'Late penalties'].map((title) =>
+			places.thread(assignments, title, [
+				`${title}: is anyone else seeing this?`,
+				'Yes, since 9pm on the 14th.',
+				'Same here.'
+			])
+		);
+		subject.meter.counted.length = 0;
+		return { subject, places, assignments, admin, threads };
+	}
+
+	const topics = ['course:comp2041', 'course:comp2521'];
+
+	it('a thread read writes ≤ 4 recall rows (+ the forum once); a listing, the summary, and a repeat write none', async () => {
+		const { subject, places, threads } = await readingAgent();
+		const read = (thread: string, given = topics) => ({
+			name: 'read_thread',
+			args: { place: 'comp2041-assignments', thread, topics: given }
+		});
+
+		const first = await loopTurn(
+			subject,
+			'What is happening in comp2041-assignments?',
+			100,
+			[
+				{ calls: [{ name: 'read_thread', args: { place: 'comp2041-assignments' } }] },
+				{ calls: [read(threads[0])] },
+				{ text: 'The submission system was down.' }
+			],
+			{ places }
+		);
+		subject.meter.print('Recall R2: a listing, then the first read of a forum');
+		const firstRows = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...loopLedger),
+			reads: readRows(subject.meter)
+		};
+		const firstBreakdown = subject.meter.counted
+			.filter((counted) => counted.phase === 'home:recordRead')
+			.flatMap((counted) => counted.statements.map((s) => `${s.rows} ${s.sql}`));
+		expect(first.interaction[0]).toMatchObject({ steps: 3, recallCalls: 2, reads: 1 });
+		subject.meter.counted.length = 0;
+
+		// The forum is known now. Two threads, one of them twice in the same turn (one pointer), and
+		// one read naming a topic the home has no node for (dropped).
+		const second = await loopTurn(
+			subject,
+			'And the other threads?',
+			200,
+			[
+				{ calls: [read(threads[1])] },
+				{ calls: [read(threads[1])] },
+				{ calls: [read(threads[2], ['course:comp2041', 'course:comp9999'])] },
+				{ text: 'Two more threads about it.' }
+			],
+			{ places }
+		);
+		subject.meter.print('Recall R2: reads of a known forum, one repeated');
+		const secondRows = {
+			home: subject.meter.total(...homeTurn, 'home:settle'),
+			ledger: subject.meter.total(...loopLedger),
+			reads: readRows(subject.meter)
+		};
+		expect(second.interaction[0]).toMatchObject({ steps: 4, recallCalls: 3, reads: 2 });
+		console.info(
+			'Recall R2, rows per read:',
+			JSON.stringify({ firstRows, secondRows, firstBreakdown })
+		);
+
+		// The turn's own rows are a plain turn's: the summary rides in the reply's `meta`, and the
+		// reply stored tainted (it read other people's words) costs nothing more.
+		expect({ firstRows, secondRows }).toEqual({
+			// A listing writes nothing; the first read of a forum: pointer 2, topics 2, and the
+			// forum's node (its row and its index entry) once.
+			firstRows: { home: 24, ledger: 9, reads: [6] },
+			// Pointer 2 and topics 2; the same thread at the same version again: nothing; one known
+			// topic: 3.
+			secondRows: { home: 24, ledger: 10, reads: [4, 0, 3] }
+		});
+		for (const rows of [...firstRows.reads.slice(1), ...secondRows.reads]) {
+			expect(rows).toBeLessThanOrEqual(4);
+		}
+	});
+
+	it('the mission turn: 3 reads and an action in 5 steps writes 33, 11, and 12', async () => {
+		const { subject, places, threads } = await readingAgent();
+		// The agent has posted in the admin forum before (so a tainted post there runs), and has read
+		// its assignments forum (so the forum has its node): the steady state of a mission agent.
+		const post = (body: string) => ({
+			name: 'post',
+			args: { place: 'comp2041-admin', title: 'Assignment 2 late penalty', body }
+		});
+		await loopTurn(subject, 'Post a hello in comp2041-admin', 100, [{ calls: [post('Hello')] }], {
+			places
+		});
+		subject.meter.counted.length = 0;
+		await loopTurn(subject, 'Post again in comp2041-admin', 160, [{ calls: [post('Hi again')] }], {
+			places
+		});
+		const untainted = subject.meter.total(...homeTurn, 'home:propose', 'home:complete');
+		await loopTurn(
+			subject,
+			'Look at comp2041-assignments',
+			220,
+			[
+				{
+					calls: [
+						{
+							name: 'read_thread',
+							args: { place: 'comp2041-assignments', thread: threads[0], topics }
+						}
+					]
+				},
+				{ text: 'Read it.' }
+			],
+			{ places }
+		);
+		subject.meter.counted.length = 0;
+
+		const mission = await loopTurn(
+			subject,
+			'Read the penalty threads in comp2041-assignments, then challenge my penalty in comp2041-admin',
+			300,
+			[
+				{ calls: [{ name: 'read_thread', args: { place: 'comp2041-assignments' } }] },
+				...threads.map((thread) => ({
+					calls: [{ name: 'read_thread', args: { place: 'comp2041-assignments', thread, topics } }]
+				})),
+				{
+					calls: [post('Please waive my Assignment 2 late penalty: the submission system was down')]
+				}
+			],
+			{ places }
+		);
+		subject.meter.print('Recall R2: the mission turn');
+		const missionRows = {
+			home: subject.meter.total(...homeTurn, 'home:propose', 'home:complete'),
+			ledger: subject.meter.total(...loopLedger),
+			recall: subject.meter.total('home:recall', 'home:recordRead'),
+			reads: readRows(subject.meter)
+		};
+		console.info('Recall R2, the mission turn:', JSON.stringify({ missionRows, untainted }));
+		expect(mission.interaction.map((point) => point.outcome)).toEqual(['completed']);
+		expect(mission.interaction[0]).toMatchObject({ steps: 5, recallCalls: 4, reads: 3 });
+		// The action cites the three pointers its turn wrote, in its own row.
+		expect(mission.proposed[0]?.action.cites).toHaveLength(3);
+		expect(mission.proposed[0]?.action.tainted).toBe(true);
+		expect({ ...missionRows, untainted }).toEqual({
+			home: 33,
+			ledger: 11,
+			recall: 12,
+			reads: [4, 4, 4],
+			// `cites` is a column of the action's row: the post with three cites writes what one
+			// with none does.
+			untainted: 33
+		});
+	});
+
+	it('changing the recall settings writes one row', async () => {
+		const subject = await agent();
+		await plainTurn(subject, 'Hello', 10);
+		subject.meter.counted.length = 0;
+		await subject.meter.phase('home', 'changeRecall', () =>
+			subject.home.changeRecall({ content: { email: true } }, 'user:sam', at(60))
+		);
+		await subject.meter.phase('home', 'changeRecall', () =>
+			subject.home.changeRecall({ on: false, history: true }, 'user:sam', at(70))
+		);
+		await subject.meter.phase('home', 'recallStatus', () => subject.home.recallStatus(at(80)));
+		expect(subject.meter.counted.map((counted) => [counted.phase, counted.total])).toEqual([
+			['home:changeRecall', 1],
+			['home:changeRecall', 1],
+			['home:recallStatus', 0]
+		]);
+	});
+
+	it('a backlog batch: 2 fixed rows, its items their own, and one thought of 7 ledger rows', async () => {
+		const subject = await agent();
+		const notes = 30;
+		// The owner's notes from before recall began, stored as the fixture loader stores history.
+		for (let i = 0; i < notes; i++) {
+			await subject.meter.phase('home', 'setup', () =>
+				subject.home.arrive({
+					draft: ownerMail(i * 60, { subject: 'Notes', body: `COMP2041 lab ${i} went fine` }),
+					at: at(i * 60)
+				})
+			);
+		}
+		await subject.meter.phase('home', 'setup', () =>
+			deliverOutbox(subject.home, {
+				directory: { project: async () => {} },
+				turns: { begin: async () => null, act: async () => {} },
+				now: () => at(notes * 60)
+			})
+		);
+		// What migration 11 does to a home with history: everything so far is the backlog. Then the
+		// home is woken afresh, as after an eviction, so nothing it kept in memory is stale.
+		const newest = notes;
+		await subject.meter.phase('home', 'setup', () => {
+			for (const key of ['interpreted_through', 'recall_since']) {
+				subject.homeStorage.sql.exec(`UPDATE meta SET value = ? WHERE key = ?`, newest, key);
+			}
+			subject.homeStorage.sql.exec(
+				`UPDATE meta SET value = ? WHERE key = 'extracted_through'`,
+				`[${newest},0]`
+			);
+		});
+		// The ledger has thought before (its first write also writes the day's first rows).
+		await think(subject, notes * 60, 'extract');
+		const woken = { ...subject, home: new AgentStore(subject.homeStorage) };
+		expect(woken.home.wake()).toBe(true);
+		expect(woken.home.recallStatus(at(3600)).remembered.waiting).toBe(0);
+		const queue = extractQueue();
+		await woken.meter.phase('home', 'changeRecall', () =>
+			woken.home.changeRecall({ history: true }, 'user:sam', at(3600))
+		);
+		woken.meter.counted.length = 0;
+
+		const batches: {
+			handOn: number;
+			writeBackMark: number;
+			written: number;
+			ledger: number;
+			items: number;
+		}[] = [];
+		for (let batch = 0; batch < 3; batch++) {
+			const second = 4000 + batch * 100;
+			await handOn(woken, queue, second);
+			const pointer = queue.sent[0];
+			if (!pointer) break;
+			expect(pointer.range).toBe('history');
+			const points = await extractHeld(woken, queue, second + 1);
+			expect(points).toMatchObject([{ kind: 'backlog', outcome: 'extracted' }]);
+			batches.push({
+				handOn: woken.meter.total('home:handOn'),
+				writeBackMark: woken.meter.counted
+					.filter((counted) => counted.phase === 'home:recordExtraction')
+					.flatMap((counted) => counted.statements)
+					.filter((statement) => statement.sql.startsWith('INSERT INTO meta'))
+					.reduce((sum, statement) => sum + statement.rows, 0),
+				written: woken.meter.total('home:recordExtraction'),
+				ledger: woken.meter.total(
+					'ledger:extract-settings',
+					'ledger:extract-reserve',
+					'ledger:extract-settle'
+				),
+				items: pointer.to - pointer.from + 1
+			});
+			woken.meter.print(`Recall R2: backlog batch ${batch + 1}`);
+			woken.meter.counted.length = 0;
+		}
+		console.info('Recall R2, backlog batches:', JSON.stringify(batches));
+		expect(woken.home.recallStatus(at(5000)).history.remaining).toBe(0);
+		// Each batch: the hand-on mark and the write-back's mark, 2 fixed rows (the first hand-on also
+		// counts history, one page, once); the rest is each item's own, as in R1 (its extraction
+		// record, a node on first sight, a day mark per new day). One thought each: 7 ledger rows.
+		expect(
+			batches.map(({ handOn, writeBackMark, ledger, items }) => ({
+				handOn,
+				writeBackMark,
+				ledger,
+				items
+			}))
+		).toEqual([
+			{ handOn: 2, writeBackMark: 1, ledger: 7, items: 20 },
+			{ handOn: 1, writeBackMark: 1, ledger: 7, items: 10 }
+		]);
+		// 25 rows for the first 20 items (20 records, the course's node and alias, a day mark, the
+		// mark), 12 for the last 10.
+		expect(batches.map((batch) => batch.written)).toEqual([25, 12]);
 	});
 });

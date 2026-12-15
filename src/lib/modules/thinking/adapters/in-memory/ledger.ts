@@ -1,9 +1,15 @@
 import type { LedgerScope } from '../../domain/agent';
-import { dayOf } from '../../domain/budget';
-import { defaultSettings, route, type AgentKey, type StoredSettings } from '../../domain/routing';
+import { capFor, dayOf } from '../../domain/budget';
+import {
+	defaultSettings,
+	extension,
+	route,
+	type AgentKey,
+	type StoredSettings
+} from '../../domain/routing';
 import type { AgentBudget, DailyTotal, UsageRecord } from '../../domain/usage';
 import type { SettingsStore } from '../../ports/settings-store';
-import type { Reservation, UsageLedger } from '../../ports/usage-ledger';
+import type { Extension, Reservation, UsageLedger } from '../../ports/usage-ledger';
 import type { UsageRollup } from '../../ports/usage-rollup';
 
 // Agents' ledgers, their settings, and the organisations' rollups, in memory: for tests and for
@@ -24,8 +30,8 @@ interface Held {
 	readonly model: string;
 	readonly host: string;
 	readonly causeId: string | null;
-	readonly estimate: number;
-	readonly at: number;
+	estimate: number;
+	at: number;
 }
 
 export interface InMemoryLedger extends UsageLedger, SettingsStore {
@@ -79,11 +85,12 @@ export function createInMemoryLedger(
 		records.push(record);
 	}
 
-	const spent = (agentId: string, day: string, at: number) => {
+	const spent = (agentId: string, day: string, at: number, except = '') => {
 		const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 		const settled = recordsOf(agentId).filter((r) => chargedDay(r) === day);
 		const live = [...held.values()].filter(
-			(h) => h.agentId === agentId && h.day === day && h.at > at - reservationTtlMs
+			(h) =>
+				h.agentId === agentId && h.day === day && h.at > at - reservationTtlMs && h.id !== except
 		);
 		return sum(settled.map((r) => r.costMicroUsd)) + sum(live.map((h) => h.estimate));
 	};
@@ -110,7 +117,7 @@ export function createInMemoryLedger(
 			};
 			totals.set(key, {
 				...total,
-				calls: total.calls + 1,
+				calls: total.calls + record.calls,
 				answered: total.answered + (record.outcome === 'answered' ? 1 : 0),
 				failed: total.failed + (record.outcome === 'failed' ? 1 : 0),
 				refused: total.refused + (record.outcome === 'refused' ? 1 : 0),
@@ -176,6 +183,7 @@ export function createInMemoryLedger(
 			const day = dayOf(request.at);
 			const decision = route({
 				...request,
+				cap: capFor(request.cap, request.budgetShare),
 				keyConnected: key !== null || request.rehearsal,
 				spent: spent(request.agent.id, day, at)
 			});
@@ -227,8 +235,29 @@ export function createInMemoryLedger(
 				key
 			};
 		},
-		async extend() {
-			throw new Error('R2: not built (workstream A)');
+		// As the Durable Object's: one more call's worst case on the open hold, or nothing changed.
+		async extend(request): Promise<Extension> {
+			claim(request);
+			const current = settings.get(request.agent.id)?.stored ?? defaultSettings;
+			if (current.version !== request.settingsVersion) return { ok: false, stale: true };
+			const hold = held.get(request.reservationId);
+			if (!hold || hold.agentId !== request.agent.id) {
+				throw new Error(`No reservation ${request.reservationId} to extend.`);
+			}
+			const at = request.at.getTime();
+			const decision = extension({
+				model: request.model,
+				spent: spent(request.agent.id, hold.day, at, hold.id),
+				spentSoFar: request.spentMicroUsd,
+				cap: capFor(current.dailyBudgetMicroUsd, request.budgetShare),
+				inputTokens: request.inputTokens,
+				maxOutputTokens: request.maxOutputTokens,
+				webSearch: request.webSearch === true
+			});
+			if (!decision.ok) return { ok: false, refusal: decision.refusal };
+			hold.estimate = decision.estimate;
+			hold.at = at;
+			return { ok: true, estimate: decision.estimate };
 		},
 		async settle(scope, settlement) {
 			claim(scope);
@@ -254,7 +283,7 @@ export function createInMemoryLedger(
 				outcome: settlement.outcome,
 				refusal: null,
 				at: settlement.at,
-				calls: settlement.calls ?? 1
+				calls: Math.max(1, Math.round(settlement.calls ?? 1))
 			};
 			push(scope.agent.id, record, reservation.day);
 			touched.set(scope.agent.id, settlement.at);

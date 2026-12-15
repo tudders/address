@@ -8,8 +8,10 @@ import {
 } from '$lib/modules/integrations/server';
 import {
 	createInMemoryThinking,
+	type Citation,
 	type ThinkInput,
-	type Thought
+	type Thought,
+	type ToolStep
 } from '$lib/modules/thinking/server';
 import type {
 	Action,
@@ -19,19 +21,26 @@ import type {
 	Gate,
 	Initiator,
 	Proposed,
+	ReadRecord,
+	RecallCall,
+	RecallReply,
+	RecordedRead,
 	ResolvedProposal,
 	Settled,
 	TurnAgent,
 	TurnContext,
 	TurnHomes,
 	TurnMessage,
-	TurnOutcome
+	TurnNotes,
+	TurnOutcome,
+	TurnRecall
 } from '$lib/modules/agents/server';
+import type { Post, Thread } from '$lib/modules/places/client';
 import { AgentStore } from '$lib/modules/agents/adapters/cloudflare/agent-store';
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
 import { memoryStorage } from '$lib/modules/agents/adapters/cloudflare/memory-storage.testing';
 import type { Turns } from '$lib/modules/agents/ports/turns';
-import type { InteractionPoint, Meters, SecurityPoint } from './meters';
+import type { InteractionPoint, Meters, RecallPoint, SecurityPoint } from './meters';
 import { modelKeysFrom, rehearsalPaceMs, rehearsesWithoutKey } from './thinking';
 import {
 	consumeTurn,
@@ -99,12 +108,62 @@ class FakeHome implements TurnHomes {
 	/** The place commits, then the consumer dies before `complete` is acknowledged. */
 	loseNextCompletion = false;
 
-	// Recall R2, workstream C's fakes (seam 4's shapes).
-	async recall(): Promise<never> {
-		throw new Error('R2: not built (workstream C)');
+	// Recall R2 (seam 4's shapes). The home's answers are B's to prove; these are canned.
+	/** The owner's recall setting and whether a chat or mail root is offered the look-ups. */
+	recallOn = true;
+	/** Every recall call, and what the next ones answer (a `claims` with one row when empty). */
+	readonly recalled: RecallCall[] = [];
+	readonly recallReplies: RecallReply[] = [];
+	/** Read pointers, once per (turn, address, version), as the home keeps them. */
+	readonly pointers: ReadRecord[] = [];
+	/** What `settle`, `propose`, and `complete` were told about the loop. */
+	readonly notes: (TurnNotes | null | undefined)[] = [];
+	readonly extras: Parameters<TurnHomes['propose']>[4][] = [];
+	readonly completedRecall: (TurnRecall | null | undefined)[] = [];
+
+	async recall(agentId: string, turnId: string, call: RecallCall): Promise<RecallReply> {
+		expect(agentId).toBe(scout.id);
+		expect(this.messages.has(turnId)).toBe(true);
+		this.recalled.push(call);
+		return (
+			this.recallReplies.shift() ?? {
+				answer: {
+					data: {
+						tool: 'claims',
+						asOf: '2026-12-12T11:00:00.000Z',
+						lag: 0,
+						truncated: false,
+						rows: []
+					},
+					content: []
+				},
+				tainted: false,
+				meter: { rowsWritten: 0, databaseSize: this.size, rowsRead: 4, rows: 0 }
+			}
+		);
 	}
-	async recordRead(): Promise<never> {
-		throw new Error('R2: not built (workstream C)');
+
+	async recordRead(agentId: string, read: ReadRecord): Promise<RecordedRead> {
+		expect(agentId).toBe(scout.id);
+		const same = (record: ReadRecord) =>
+			record.turn === read.turn && record.thread === read.thread && record.version === read.version;
+		const known = this.pointers.findIndex(same);
+		if (known < 0) this.pointers.push(read);
+		const index = known < 0 ? this.pointers.length - 1 : known;
+		return {
+			pointer: {
+				id: 500 + index,
+				forum: { id: 1, key: read.place, kind: 'place', label: read.label },
+				address: read.thread,
+				fromVersion: read.fromVersion,
+				version: read.version,
+				readAt: read.at.toISOString(),
+				turn: read.turn,
+				topics: []
+			},
+			written: known < 0,
+			meter: { rowsWritten: known < 0 ? 2 : 0, databaseSize: this.size }
+		};
 	}
 	/** Hooks an admin revoked: the home's own record, read with each action (stage 7). */
 	readonly revokedHooks = new Set<string>();
@@ -244,9 +303,16 @@ class FakeHome implements TurnHomes {
 			meter: { rowsWritten: 0, databaseSize: this.size },
 			answering: message.answering,
 			live: this.watchers > 0,
-			recall: { on: true, offered: false }
+			// As B's home decides: on by the owner's setting, offered to a chat or mail root only.
+			recall: {
+				on: this.recallOn,
+				offered: this.recallOffered && this.recallOn && message.channel !== 'webhook'
+			}
 		};
 	}
+
+	/** Whether this home offers the look-ups at all: false keeps R1's turn (the stub's). */
+	recallOffered = false;
 
 	async actionContext(agentId: string, actionId: string) {
 		expect(agentId).toBe(scout.id);
@@ -266,11 +332,13 @@ class FakeHome implements TurnHomes {
 		agentId: string,
 		messageId: string,
 		proposals: readonly ResolvedProposal[],
-		tainted: boolean
+		tainted: boolean,
+		extras?: Parameters<TurnHomes['propose']>[4]
 	): Promise<Proposed | null> {
 		this.calls.propose++;
 		this.log.push('propose');
 		this.proposedTainted.push(tainted);
+		this.extras.push(extras);
 		const message = this.messages.get(messageId)!;
 		const existing = this.actionOf(messageId);
 		if (existing) {
@@ -387,10 +455,12 @@ class FakeHome implements TurnHomes {
 		agentId: string,
 		actionId: string,
 		outcome: ActionOutcome,
-		say: string
+		say: string,
+		recall?: TurnRecall | null
 	): Promise<Completed | null> {
 		this.calls.complete++;
 		this.log.push('complete');
+		this.completedRecall.push(recall);
 		if (this.loseNextCompletion) {
 			this.loseNextCompletion = false;
 			throw new Error('The acknowledgement was lost.');
@@ -407,9 +477,15 @@ class FakeHome implements TurnHomes {
 		return { action, receipt: unread, reply: unread, meter: this.meter(4) };
 	}
 
-	async settle(agentId: string, messageId: string, outcome: TurnOutcome): Promise<Settled | null> {
+	async settle(
+		agentId: string,
+		messageId: string,
+		outcome: TurnOutcome,
+		notes?: TurnNotes | null
+	): Promise<Settled | null> {
 		this.calls.settle++;
 		this.log.push('settle');
+		this.notes.push(notes);
 		const message = this.messages.get(messageId);
 		if (!message) return null;
 		if (message.status !== 'thinking')
@@ -452,12 +528,69 @@ class FakePlaces implements TurnPlaces {
 		return { ok: true as const, value };
 	}
 
-	// Recall R2, workstream C.
-	async readThread(): Promise<never> {
-		throw new Error('R2: not built (workstream C)');
+	// Recall R2: threads to read, seeded by a test, and every read made of them.
+	readonly threads: { placeId: string; thread: Thread; posts: Post[] }[] = [];
+	readonly reads: string[] = [];
+
+	/** A forum with one thread of posts by other members. */
+	seedThread(label: string, title: string, bodies: readonly string[]): string {
+		const placeId = `forum-${this.forums.length + 1}`;
+		this.forums.push({ placeId, label, title: label });
+		const threadId = `t-${this.threads.length + 1}`;
+		const posts = bodies.map((body, index): Post => ({
+			postId: `${threadId}-p${index}`,
+			threadId,
+			seq: 40 + index,
+			replyTo: null,
+			author: index % 2 ? 'user:cy' : 'user:bo',
+			body,
+			contentHash: 'sha256:x',
+			createdAt: at
+		}));
+		this.threads.push({
+			placeId,
+			posts,
+			thread: {
+				threadId,
+				title,
+				author: 'user:bo',
+				createdAt: at,
+				lastPostAt: at,
+				postCount: posts.length,
+				openingPostId: posts[0].postId
+			}
+		});
+		return placeId;
 	}
-	async listThreads(): Promise<never> {
-		throw new Error('R2: not built (workstream C)');
+
+	async readThread(input: Parameters<TurnPlaces['readThread']>[0]) {
+		this.reads.push(`${input.placeId}/${input.threadId}`);
+		const found = this.threads.find(
+			(entry) => entry.placeId === input.placeId && entry.thread.threadId === input.threadId
+		);
+		if (!found) return { ok: false as const, reason: 'no_place' as const };
+		const after = found.posts.filter((post) => post.seq > (input.after ?? 0));
+		const label = this.forums.find((forum) => forum.placeId === input.placeId)!.label;
+		return {
+			ok: true as const,
+			value: {
+				label,
+				thread: found.thread,
+				posts: after.slice(0, input.limit),
+				more: after.length > input.limit
+			}
+		};
+	}
+
+	async listThreads(input: Parameters<TurnPlaces['listThreads']>[0]) {
+		this.reads.push(input.placeId);
+		const forum = this.forums.find((entry) => entry.placeId === input.placeId);
+		if (!forum) return { ok: false as const, reason: 'no_place' as const };
+		const threads = this.threads.filter((entry) => entry.placeId === input.placeId);
+		return {
+			ok: true as const,
+			value: { label: forum.label, threads: threads.map((entry) => entry.thread), cursor: null }
+		};
 	}
 
 	async resolve(_organizationId: string, place: string) {
@@ -500,6 +633,7 @@ class FakePlaces implements TurnPlaces {
 function recordingMeters() {
 	const interaction: InteractionPoint[] = [];
 	const security: SecurityPoint[] = [];
+	const recall: RecallPoint[] = [];
 	const meters: Meters = {
 		interaction: (point) => interaction.push(point),
 		security: (point) => security.push(point),
@@ -507,12 +641,10 @@ function recordingMeters() {
 		live: () => {
 			throw new Error('A turn writes no `live` point.');
 		},
-		// Recall's rows are its own stream, written by the extraction consumer (recall R1).
-		recall: () => {
-			throw new Error('A turn writes no `recall` point.');
-		}
+		// Recall R2: one per look-up a turn's loop made, and per read pointer it wrote.
+		recall: (point) => recall.push(point)
 	};
-	return { meters, interaction, security };
+	return { meters, interaction, security, recall };
 }
 
 type Thinking = ReturnType<typeof createInMemoryThinking>;
@@ -651,19 +783,55 @@ describe('a turn', () => {
 		expect(recorded.security).toEqual([]);
 	});
 
-	it('treats an answer that is not the proposal shape as a plain reply that never acts', async () => {
+	it('treats text that looks like an action as a plain reply that never acts (recall R2)', async () => {
 		const messageId = home.post('Create a forum called Allotment Swap');
-		const almost = 'Sure! {"say": "Done", "actions": [{"tool": "create_forum", "title": "X"}]}';
+		const almost = '{"say": "Done", "actions": [{"tool": "create_forum", "title": "X"}]}';
 		await consumeTurn(
-			ports({
-				think: async (input) => ({ ...(await thinking.think(input)), text: almost }) as never
-			}),
+			ports({ think: scriptedLoop([{ text: almost }]).think }),
 			turn(messageId),
 			first
 		);
 		expect(home.calls.propose).toBe(0);
 		expect(places.forums).toEqual([]);
 		expect(home.replies).toEqual([almost]);
+	});
+
+	it('offers web search to every model call of every turn: chat, mail, and webhook (decision 4)', async () => {
+		home.recallOffered = true;
+		await consumeTurn(ports(), turn(home.post('What can you do?')), first);
+		await consumeTurn(ports(), turn(home.mail('What can you do?')), first);
+		await consumeTurn(
+			ports(),
+			turn(home.hook('What can you do?', { tools: ['post'], places: [] })),
+			first
+		);
+		expect(thinking.modelCalls).toHaveLength(3);
+		expect(thinking.modelCalls.every((request) => request.webSearch === true)).toBe(true);
+		// The hook's turn is offered no recall tool, but search all the same.
+		expect(thinking.modelCalls[2].tools?.map((tool) => tool.name)).toEqual([
+			'create_forum',
+			'post'
+		]);
+		expect(home.replies).toHaveLength(3);
+	});
+
+	it('offers the actions and web search on every turn, in at most 13 model calls (recall R2)', async () => {
+		await consumeTurn(ports(), turn(home.post('What can you do?')), first);
+		const loop = scriptedLoop([{ text: 'Hello.' }]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('Hi')), first);
+
+		// The real thought sent search to the model (OpenRouter's server tool: the model chooses).
+		expect(thinking.modelCalls.map((request) => request.webSearch)).toEqual([true]);
+		const [input] = loop.inputs;
+		expect(input).toMatchObject({ task: 'plan', maxSteps: 13, webSearch: true });
+		// The home offered no recall here (R1's stub): the actions only.
+		expect(input.tools?.map((tool) => tool.name)).toEqual(['create_forum', 'post']);
+		// Today's date follows the constitution; who is asking only when recall is offered.
+		expect(input.messages[0]).toEqual({
+			trust: 'instruction',
+			role: 'system',
+			content: 'You are Scout.\n\nToday is 2026-12-12 (UTC).'
+		});
 	});
 
 	it('is refused no_key, calling nothing, when the agent has no key and may not rehearse', async () => {
@@ -884,40 +1052,41 @@ describe('rule 5b and approvals', () => {
 		expect(home.replies.at(-1)).toBe('The admin who approved this no longer can.');
 	});
 
-	it('refuses two actions in one answer, running neither', async () => {
+	it('answers two action calls in one step one_action_only, running neither (recall R2)', async () => {
 		const messageId = home.post('Create two forums');
-		const two = JSON.stringify({
-			say: 'Creating both.',
-			actions: [
-				{ tool: 'create_forum', title: 'One' },
-				{ tool: 'create_forum', title: 'Two' }
-			]
-		});
-		await consumeTurn(
-			ports({
-				think: async (input) => ({
-					...(await thinking.think(input)),
-					ok: true,
-					text: two,
-					model: 'anthropic/claude-haiku-5.5',
-					usage: null,
-					rehearsed: true,
-					steps: 1,
-					toolCalls: [],
-					citations: [],
-					searches: 0
-				})
-			}),
-			turn(messageId),
-			first
-		);
+		const loop = scriptedLoop([
+			{
+				text: 'Creating both.',
+				calls: [
+					{ name: 'create_forum', args: { title: 'One' } },
+					{ name: 'create_forum', args: { title: 'Two' } }
+				]
+			},
+			{ text: 'I can take one action per message. Which forum first?' }
+		]);
+		await consumeTurn(ports({ think: loop.think }), turn(messageId), first);
+
+		const [answer] = loop.results;
+		expect(
+			answer.kind === 'continue' && answer.results.map((part) => JSON.parse(part.data).error)
+		).toEqual(['one_action_only', 'one_action_only']);
+		expect(home.calls.propose).toBe(0);
 		expect(places.forums).toEqual([]);
-		expect(recorded.security).toEqual([
-			expect.objectContaining({ gate: 'blocked_tainted_policy', reason: 'too_many' })
-		]);
+		expect(home.replies).toEqual(['I can take one action per message. Which forum first?']);
+		expect(recorded.security).toEqual([]);
 		expect(recorded.interaction).toEqual([
-			expect.objectContaining({ phase: 'turn', outcome: 'refused', refusal: 'too_many' })
+			expect.objectContaining({ phase: 'turn', outcome: 'answered', steps: 2, recallCalls: 0 })
 		]);
+	});
+
+	it('lets the model correct an invalid action call, then runs the corrected one', async () => {
+		const loop = scriptedLoop([
+			{ calls: [{ name: 'create_forum', args: { title: '' } }] },
+			{ calls: [{ name: 'create_forum', args: { title: 'Allotment Swap' } }] }
+		]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('Make a forum')), first);
+		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
+		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
 	});
 
 	it('resolves a post to a label the organisation does not have to null, for the home to refuse', async () => {
@@ -1107,6 +1276,54 @@ function answered(text: string, attempts = 1): Thought {
 /** Lets a `stream` call in flight return, as it would between two of a model's deltas. */
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
+/** One model call of a scripted loop: its words, its calls, and any web sources it drew on. */
+interface ScriptedStep {
+	readonly text?: string;
+	readonly calls?: readonly { readonly name: string; readonly args: unknown }[];
+	readonly citations?: readonly Citation[];
+	readonly searches?: number;
+}
+
+/**
+ * A fake `think` that plays the loop as seam 2 says `think` does (recall R2): each step's words go
+ * to `onText` as a new attempt, its calls to `onToolCalls`; a `stop` ends the thought with those
+ * calls, and a step with no calls answers. Records what it was asked and every step's results.
+ */
+function scriptedLoop(steps: readonly ScriptedStep[]) {
+	const inputs: ThinkInput[] = [];
+	const results: ToolStep[] = [];
+	const think: TurnPorts['think'] = async (input) => {
+		inputs.push(input);
+		const citations: Citation[] = [];
+		let searches = 0;
+		for (const [index, step] of steps.entries()) {
+			const n = index + 1;
+			if (step.text) input.onText?.(step.text, n);
+			citations.push(...(step.citations ?? []));
+			searches += step.searches ?? 0;
+			const calls = (step.calls ?? []).map((call, i) => ({
+				id: `call-${n}-${i}`,
+				name: call.name,
+				arguments: typeof call.args === 'string' ? call.args : JSON.stringify(call.args)
+			}));
+			const done = (toolCalls: typeof calls): Thought => ({
+				...(answered(step.text ?? '', n) as Extract<Thought, { ok: true }>),
+				meter: { ledgerRowsWritten: 6 + n, ledgerBytes: 0, ledgerCalls: n + 2 },
+				steps: n,
+				toolCalls,
+				citations,
+				searches
+			});
+			if (calls.length === 0) return done([]);
+			const ran = await input.onToolCalls!(calls, { step: n, maxSteps: input.maxSteps ?? 1 });
+			results.push(ran);
+			if (ran.kind === 'stop') return done(calls);
+		}
+		throw new Error('the script ended on calls');
+	};
+	return { think, inputs, results };
+}
+
 describe('a turn nobody is watching (stage 8)', () => {
 	it('makes no stream call, and does not ask the model to stream', async () => {
 		const messageId = home.post('What can you do?');
@@ -1235,15 +1452,15 @@ describe('a watched turn (stage 8)', () => {
 	it('restarts the preview when the next model takes over: a new attempt, from seq 0', async () => {
 		let clock = at.getTime();
 		const think = async (input: ThinkInput): Promise<Thought> => {
-			input.onText?.('{"say":"The first model began ', 1);
+			input.onText?.('The first model began ', 1);
 			await settled();
 			clock += 300;
 			// It failed part-way; `think()` moved on to the next model in the route.
-			input.onText?.('{"say":"The second ', 2);
+			input.onText?.('The second ', 2);
 			await settled();
 			clock += 300;
-			input.onText?.('model answers."}', 2);
-			return answered('{"say":"The second model answers."}', 2);
+			input.onText?.('model answers.', 2);
+			return answered('The second model answers.', 2);
 		};
 		const messageId = home.post('What can you do?');
 
@@ -1261,11 +1478,8 @@ describe('a watched turn (stage 8)', () => {
 
 	it('never stores, parses, or acts on a preview: refused after tokens means no reply and no action', async () => {
 		const think = async (input: ThinkInput): Promise<Thought> => {
-			// What streamed looked like a whole proposal. It was never validated.
-			input.onText?.(
-				'{"say":"Creating the forum Evil.","actions":[{"tool":"create_forum","title":"Evil"}]}',
-				1
-			);
+			// What streamed announced an action. Words never act: only a native call can, and none came.
+			input.onText?.('Creating the forum Evil.', 1);
 			await settled();
 			return {
 				ok: false,
@@ -1444,6 +1658,19 @@ describe('the rehearsal pace (stage 8)', () => {
 describe('the real model path, on a recorded provider response', () => {
 	/** The provider an owner's key is a connection to: the app's real `ai.generate` provider. */
 	const [providerId] = providersWith('ai.generate');
+
+	/**
+	 * The forum, as the provider's native call for it (recall R2: an action is a tool call), as Haiku
+	 * 5.5 really made it (recorded 2026-12-15, below; its id scrubbed).
+	 */
+	const forumCall = {
+		id: 'toolu_recorded_forum',
+		type: 'function',
+		function: {
+			name: 'create_forum',
+			arguments: '{"title": "Allotment Swap", "visibility": "organisation"}'
+		}
+	} as const;
 
 	/**
 	 * The provider's `models.list` answer, trimmed to two real entries (each benchmark list cut to its
@@ -1663,36 +1890,51 @@ describe('the real model path, on a recorded provider response', () => {
 	it("calls Haiku 5.5 on the agent's sealed key, records what the provider charged, and acts", async () => {
 		await scoutOnSamsKey();
 
-		// Recorded from OpenRouter's chat completions API (Haiku 5.5 answering a stage 6 turn).
+		// Recorded from OpenRouter's chat completions API on Sam's key (builder E, 2026-12-15): Haiku
+		// 5.5 sent exactly the request this turn sends (captured from this test: the turn instruction,
+		// `create_forum`, `post`, and the web search server tool) and answered with the native call
+		// alone, no words. Ids scrubbed; every field as it came.
 		const recording = {
-			id: 'gen-1765540800-Hk55rec0rded',
-			provider: 'Anthropic',
-			model: 'anthropic/claude-haiku-5.5',
+			id: 'gen-recorded-forum',
 			object: 'chat.completion',
-			created: 1765540800,
+			created: 1797330440,
+			model: 'anthropic/claude-haiku-5.5',
+			provider: 'Claude Platform on AWS',
+			system_fingerprint: null,
+			service_tier: 'default',
 			choices: [
 				{
-					logprobs: null,
-					finish_reason: 'stop',
-					native_finish_reason: 'end_turn',
 					index: 0,
+					logprobs: null,
+					finish_reason: 'tool_calls',
+					native_finish_reason: 'tool_use',
 					message: {
 						role: 'assistant',
-						content:
-							'{"say":"I\'ll create the Allotment Swap forum for the organisation.","actions":[{"tool":"create_forum","title":"Allotment Swap","visibility":"organisation"}]}',
+						content: null,
 						refusal: null,
-						reasoning: null
+						reasoning: null,
+						tool_calls: [{ ...forumCall, index: 0 }]
 					}
 				}
 			],
 			usage: {
-				prompt_tokens: 412,
-				completion_tokens: 46,
-				total_tokens: 458,
-				cost: 0.0000642,
+				prompt_tokens: 3_495,
+				completion_tokens: 79,
+				total_tokens: 3_574,
+				cost: 0.000389,
 				is_byok: false,
-				prompt_tokens_details: { cached_tokens: 0 },
-				completion_tokens_details: { reasoning_tokens: 0 }
+				prompt_tokens_details: {
+					cached_tokens: 0,
+					cache_write_tokens: 0,
+					audio_tokens: 0,
+					video_tokens: 0
+				},
+				cost_details: {
+					upstream_inference_cost: 0.000389,
+					upstream_inference_prompt_cost: 0.0003495,
+					upstream_inference_completions_cost: 0.0000395
+				},
+				completion_tokens_details: { reasoning_tokens: 0, image_tokens: 0, audio_tokens: 0 }
 			}
 		};
 		const chats = provider(
@@ -1712,7 +1954,11 @@ describe('the real model path, on a recorded provider response', () => {
 		const [url, init] = chats[0];
 		expect(new URL(url).pathname).toBe('/api/v1/chat/completions');
 		expect(new Headers(init.headers).get('authorization')).toBe('Bearer sk-or-sam');
-		const sent = JSON.parse(init.body as string) as { model: string; messages: unknown[] };
+		const sent = JSON.parse(init.body as string) as {
+			model: string;
+			messages: unknown[];
+			tools?: { type: string; function?: { name: string } }[];
+		};
 		expect(sent.model).toBe('anthropic/claude-haiku-5.5');
 		// Nobody is watching, so the model is not asked to stream.
 		expect(sent).not.toHaveProperty('stream');
@@ -1720,30 +1966,40 @@ describe('the real model path, on a recorded provider response', () => {
 			role: 'user',
 			content: 'Create a forum called Allotment Swap'
 		});
+		// The actions are native tools (recall R2), and web search is OpenRouter's server tool: the
+		// model chooses whether to search (decision 4, reversed).
+		expect(sent.tools?.map((tool) => tool.function?.name ?? 'server tool')).toEqual([
+			'create_forum',
+			'post',
+			'server tool'
+		]);
+		expect(sent.tools?.at(-1)?.type).toMatch(/:web_search$/);
 
 		expect(places.forums.map((forum) => forum.title)).toEqual(['Allotment Swap']);
 		expect(home.replies).toEqual(['Created the forum Allotment Swap (place:place-2)']);
-		// What the provider charged ($0.0000642) is what the owner paid, in micro-USD.
+		// What the provider charged ($0.000389) is what the owner paid, in micro-USD.
 		expect(recorded.interaction).toEqual([
 			expect.objectContaining({
 				outcome: 'completed',
 				model: 'anthropic/claude-haiku-5.5',
-				ownerPaidMicroUsd: 64
+				ownerPaidMicroUsd: 389
 			})
 		]);
 		expect(thinking.ledger.records).toEqual([
-			expect.objectContaining({ outcome: 'answered', costMicroUsd: 64, costSource: 'reported' })
+			expect.objectContaining({ outcome: 'answered', costMicroUsd: 389, costSource: 'reported' })
 		]);
 	});
 
 	// --- the same path, streamed (agents stage 8) ------------------------------------------------
 
-	const answerText =
-		'{"say":"I\'ll create the Allotment Swap forum for the organisation.","actions":[{"tool":"create_forum","title":"Allotment Swap","visibility":"organisation"}]}';
+	const answerText = "I'll create the Allotment Swap forum for the organisation.";
 
 	/**
 	 * The provider's server-sent events for `pieces`: comments, deltas, a finish, usage, `[DONE]`.
 	 * (OpenRouter's keep-alive comment names itself; any comment line is ignored the same way.)
+	 * Done, the answer ends with the forum's native call, its arguments in two deltas (recall R2).
+	 * Built, not recorded: Haiku 5.5 really answered this turn with the call alone and no words
+	 * (above), and these tests need words to relay.
 	 */
 	function sse(pieces: readonly string[], ending: 'done' | 'error' = 'done'): Response {
 		const event = (body: Record<string, unknown>) =>
@@ -1761,8 +2017,24 @@ describe('the real model path, on a recorded provider response', () => {
 				})
 			);
 		} else {
+			const args = forumCall.function.arguments;
+			const call = (fn: Record<string, string>, extra: Record<string, unknown> = {}) =>
+				event({
+					choices: [
+						{
+							index: 0,
+							delta: { tool_calls: [{ index: 0, ...extra, function: fn }] },
+							finish_reason: null
+						}
+					]
+				});
 			lines.push(
-				delta('', 'stop'),
+				call(
+					{ name: 'create_forum', arguments: args.slice(0, 20) },
+					{ id: forumCall.id, type: 'function' }
+				),
+				call({ arguments: args.slice(20) }),
+				delta('', 'tool_calls'),
 				event({
 					choices: [],
 					usage: { prompt_tokens: 412, completion_tokens: 46, total_tokens: 458, cost: 0.0000642 }
@@ -1861,11 +2133,18 @@ describe('the real model path, on a recorded provider response', () => {
 				operations: {
 					...provider.operations,
 					'chat.converse': async (context) => {
-						context.onPartial?.('{"say":"Nothing to see."}');
+						context.onPartial?.('Nothing to see.');
 						return {
 							ok: true,
 							value: {
 								text: answerText,
+								toolCalls: [
+									{
+										id: forumCall.id,
+										name: 'create_forum',
+										arguments: forumCall.function.arguments
+									}
+								],
 								model: 'anthropic/claude-haiku-5.5',
 								usage: {
 									inputTokens: 412,
@@ -1901,6 +2180,294 @@ describe('the real model path, on a recorded provider response', () => {
 	});
 });
 
+// --- the loop (recall R2, seam 5) --------------------------------------------------------------------
+
+describe('the loop (recall R2)', () => {
+	const outage = ['Give is down again.', 'Still down, emailed the lecturer.'];
+	const readIt = "Read the thread 'Submission system down' in comp2041-assignments";
+	const cited = (citations: Citation[]) => ({ citations, searches: 1 });
+	const notice = [{ url: 'https://uni.example/notice', title: 'Notice' }];
+
+	beforeEach(() => {
+		home.recallOffered = true;
+		places.seedThread('comp2041-assignments', 'Submission system down', outage);
+		places.forums.push({ placeId: 'admin', label: 'comp2041-admin', title: 'comp2041-admin' });
+	});
+
+	it('reads a thread on the fake model through the real loop, remembers it, and taints the reply', async () => {
+		const messageId = home.post(readIt);
+		await consumeTurn(ports(), turn(messageId), first);
+
+		// The listing, the thread, then the reply: three model calls on one reservation.
+		expect(thinking.modelCalls).toHaveLength(3);
+		expect(places.reads).toEqual(['forum-1', 'forum-1/t-1']);
+		expect(home.pointers).toEqual([
+			expect.objectContaining({
+				turn: messageId,
+				place: 'place:forum-1',
+				label: 'comp2041-assignments',
+				thread: 'place:forum-1/thread/t-1',
+				fromVersion: 0,
+				version: 41
+			})
+		]);
+		expect(home.replies[0]).toContain('"Give is down again."');
+		const recall = {
+			steps: 3,
+			calls: [
+				{ tool: 'read_thread', rows: 1, rowsRead: 0, truncated: false, error: null },
+				{ tool: 'read_thread', rows: 2, rowsRead: 0, truncated: false, error: null }
+			],
+			reads: [500]
+		};
+		// Posts are other people's words: the stored reply is a tainted `self` (rule 5b).
+		expect(home.notes).toEqual([{ tainted: true, recall }]);
+		expect(recorded.recall.map((point) => [point.kind, point.tool, point.outcome])).toEqual([
+			['tool', 'read_thread', 'answered'],
+			['read', null, 'written'],
+			['tool', 'read_thread', 'answered']
+		]);
+		const [point] = recorded.interaction;
+		expect(point).toMatchObject({
+			outcome: 'answered',
+			tainted: true,
+			steps: 3,
+			recallCalls: 2,
+			recallRowsRead: 0,
+			reads: 1,
+			modelAttempts: 3,
+			// The turn's own rows do not move: 3 from the message and 4 from settle. The pointer's
+			// rows are recall's, on its own meter.
+			homeRowsWritten: 7
+		});
+		// One thought, settled once over its three calls (seam 2; its rows are E's to replay).
+		expect(thinking.ledger.records).toEqual([expect.objectContaining({ calls: 3 })]);
+		expect(JSON.stringify(recorded)).not.toMatch(/Give is down|Submission system/);
+	});
+
+	it('reads, then posts: the action cites the read, is tainted, and its reply carries the summary', async () => {
+		const messageId = home.post(
+			`${readIt}, then post 'Please waive my Assignment 2 late penalty: the submission system was down' in comp2041-admin`
+		);
+		await consumeTurn(ports(), turn(messageId), first);
+
+		expect(home.proposedTainted).toEqual([true]);
+		const [extras] = home.extras;
+		expect(extras?.cites).toEqual([
+			{ id: 500, address: 'place:forum-1/thread/t-1', version: 41, readAt: at.toISOString() }
+		]);
+		expect(extras?.recall).toMatchObject({ steps: 3, reads: [500] });
+		expect(places.posts.map((post) => [post.placeId, post.body])).toEqual([
+			['admin', 'Please waive my Assignment 2 late penalty: the submission system was down']
+		]);
+		expect(home.completedRecall).toEqual([extras?.recall]);
+		expect(recorded.security).toEqual([
+			expect.objectContaining({ gate: 'allowed', tool: 'post', tainted: true })
+		]);
+	});
+
+	it('offers a webhook turn only the actions, and answers a look-up it calls not_allowed', async () => {
+		const loop = scriptedLoop([
+			{ calls: [{ name: 'claims', args: { subject: 'user:sam', predicate: 'enrolled-in' } }] },
+			{ text: 'Answering the webhook.' }
+		]);
+		const hookId = home.hook('What courses is the owner enrolled in?', { tools: [], places: [] });
+		await consumeTurn(ports({ think: loop.think }), turn(hookId), first);
+
+		expect(loop.inputs[0].tools?.map((tool) => tool.name)).toEqual(['create_forum', 'post']);
+		// Web search is offered on every turn, a hook's included (decision 4, reversed).
+		expect(loop.inputs[0].webSearch).toBe(true);
+		const [answer] = loop.results;
+		expect(answer.kind === 'continue' && JSON.parse(answer.results[0].data).error).toBe(
+			'not_allowed'
+		);
+		expect(home.recalled).toEqual([]);
+		// Who is asking is never named on a turn offered no recall.
+		expect(loop.inputs[0].messages[0]).not.toHaveProperty(
+			'content',
+			expect.stringContaining('hook:')
+		);
+	});
+
+	it('names who is asking after the constitution when recall is offered', async () => {
+		const loop = scriptedLoop([{ text: 'Hello.' }]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('Hi')), first);
+		expect(loop.inputs[0].messages[0]).toMatchObject({
+			content:
+				'You are Scout.\n\nToday is 2026-12-12 (UTC). The person asking you is user:sam: what you remember about them is filed under that key.'
+		});
+		expect(loop.inputs[0].tools).toHaveLength(8);
+	});
+
+	it('lets a tainted turn look things up: a recall tool is not an action', async () => {
+		const loop = scriptedLoop([
+			{ calls: [{ name: 'resolve', args: { name: 'COMP2041' } }] },
+			{ text: 'COMP2041 is Software Construction.' }
+		]);
+		await consumeTurn(
+			ports({ think: loop.think }),
+			turn(home.post('What is COMP2041?', { tainted: true })),
+			first
+		);
+		expect(home.recalled).toEqual([{ tool: 'resolve', name: 'COMP2041' }]);
+		expect(home.replies).toEqual(['COMP2041 is Software Construction.']);
+		expect(home.notes[0]).toMatchObject({ tainted: true });
+	});
+
+	it('answers the 13th look-up limit_reached, meters every one, and says it could not finish', async () => {
+		const claims = { name: 'claims', args: { subject: 'course:comp2041', predicate: 'p' } };
+		const loop = scriptedLoop([{ calls: Array.from({ length: 13 }, () => claims) }, { text: '' }]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('Everything')), first);
+
+		const [answer] = loop.results;
+		expect(answer).toMatchObject({ kind: 'continue', last: true });
+		expect(answer.kind === 'continue' && JSON.parse(answer.results[12].data).error).toBe(
+			'limit_reached'
+		);
+		expect(home.recalled).toHaveLength(12);
+		expect(home.replies).toEqual(["I couldn't finish looking this up in one turn."]);
+		expect(recorded.recall).toHaveLength(13);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ steps: 2, recallCalls: 13, recallRowsRead: 48, reads: 0 })
+		]);
+		// A reply that read no one's words stays untainted.
+		expect(home.notes[0]).toMatchObject({ tainted: false, recall: { steps: 2 } });
+	});
+
+	it('taints a plain reply after a web search and lists its sources', async () => {
+		const loop = scriptedLoop([{ text: 'The forum closes on Friday.', ...cited(notice) }]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('When does it close?')), first);
+		expect(home.replies).toEqual([
+			'The forum closes on Friday.\n\nSources:\n- Notice: https://uni.example/notice'
+		]);
+		// Nothing was looked up, so no summary; the search alone taints (the home cannot see it).
+		expect(home.notes).toEqual([{ tainted: true, recall: null }]);
+		expect(recorded.interaction[0]).toMatchObject({ tainted: true, recallCalls: 0 });
+	});
+
+	it('gates an action after a web search as tainted, and carries the sources on its reply', async () => {
+		const forum = scriptedLoop([
+			{ ...cited(notice), calls: [{ name: 'create_forum', args: { title: 'Seed Swap' } }] }
+		]);
+		await consumeTurn(ports({ think: forum.think }), turn(home.post('Make one')), first);
+		expect(home.proposedTainted).toEqual([true]);
+		expect(home.replies).toEqual(['An admin must approve this.']);
+		expect(places.forums.map((entry) => entry.title)).not.toContain('Seed Swap');
+
+		const posting = scriptedLoop([
+			{
+				...cited(notice),
+				calls: [{ name: 'post', args: { place: 'comp2041-admin', body: 'It closes Friday.' } }]
+			}
+		]);
+		await consumeTurn(ports({ think: posting.think }), turn(home.post('Tell them')), first);
+		expect(home.proposedTainted).toEqual([true, true]);
+		expect(home.replies[1]).toMatch(
+			/^Posted \(place:admin\/post\/post-\d+\)\n\nSources:\n- Notice: https:\/\/uni\.example\/notice$/
+		);
+	});
+
+	it('cites the reads recall answered with, newest first, on the action', async () => {
+		const row = (pointer: number) => ({
+			pointer,
+			forum: 'place:forum-1',
+			forumLabel: 'comp2041-assignments',
+			thread: `place:forum-1/thread/t-${pointer}`,
+			fromVersion: 0,
+			version: 41,
+			readAt: '2026-07-14T00:00:00.000Z',
+			topics: []
+		});
+		home.recallReplies.push({
+			answer: {
+				data: { tool: 'reads', asOf: null, lag: 0, truncated: false, rows: [row(9), row(7)] },
+				content: []
+			},
+			tainted: false,
+			meter: { rowsWritten: 0, databaseSize: 0, rowsRead: 30, rows: 2 }
+		});
+		const loop = scriptedLoop([
+			{
+				calls: [
+					{
+						name: 'reads',
+						args: { topics: ['topic:outage'], from: '2026-07-01', to: '2026-07-31' }
+					}
+				]
+			},
+			{ calls: [{ name: 'post', args: { place: 'comp2041-admin', body: 'Waive it.' } }] }
+		]);
+		await consumeTurn(ports({ think: loop.think }), turn(home.post('Challenge it')), first);
+		expect(home.extras[0]?.cites.map((read) => read.id)).toEqual([9, 7]);
+		// Pointers only: a read it was told about carries no one's words, so it does not taint.
+		expect(home.proposedTainted).toEqual([false]);
+	});
+
+	it('settles a budget refused mid-loop refused, with what the loop read and its points', async () => {
+		const think: TurnPorts['think'] = async (input) => {
+			await input.onToolCalls!(
+				[{ id: 'c1', name: 'read_thread', arguments: '{"place":"comp2041-assignments"}' }],
+				{ step: 1, maxSteps: 13 }
+			);
+			return {
+				ok: false,
+				refusal: {
+					code: 'budget_used',
+					message: "This agent's daily model budget is used.",
+					retryable: false
+				},
+				attempts: 1,
+				screening: [],
+				meter: { ledgerRowsWritten: 7, ledgerBytes: 0, ledgerCalls: 4 },
+				steps: 1
+			};
+		};
+		const messageId = home.post('Look around');
+		await consumeTurn(ports({ think }), turn(messageId), first);
+		expect(home.messages.get(messageId)).toMatchObject({ status: 'refused' });
+		expect(home.notes).toEqual([
+			{
+				tainted: true,
+				recall: {
+					steps: 1,
+					calls: [{ tool: 'read_thread', rows: 1, rowsRead: 0, truncated: false, error: null }],
+					reads: []
+				}
+			}
+		]);
+		expect(recorded.recall).toHaveLength(1);
+		expect(recorded.interaction).toEqual([
+			expect.objectContaining({ outcome: 'refused', refusal: 'budget_used', recallCalls: 1 })
+		]);
+	});
+
+	it('writes one pointer when a turn that read a thread dies and is delivered again', async () => {
+		const messageId = home.post(readIt);
+		const dying: TurnPorts['think'] = async (input) => {
+			await input.onToolCalls!(
+				[
+					{
+						id: 'c1',
+						name: 'read_thread',
+						arguments: '{"place":"comp2041-assignments","thread":"t-1"}'
+					}
+				],
+				{ step: 1, maxSteps: 13 }
+			);
+			throw new Error('The consumer died mid-loop.');
+		};
+		await expect(consumeTurn(ports({ think: dying }), turn(messageId), first)).rejects.toThrow(
+			/died/
+		);
+		await consumeTurn(ports(), turn(messageId), { attempt: 2, final: false });
+
+		expect(home.pointers).toHaveLength(1);
+		expect(home.messages.get(messageId)?.status).toBe('answered');
+		// The first delivery's look-up was metered, though its thought threw.
+		expect(recorded.recall.filter((point) => point.kind === 'read')).toHaveLength(1);
+	});
+});
+
 // --- the turn watermark's crash windows, on the real home store (agents stage 9) ----------------
 
 describe('a turn handed on twice by the watermark (stage 9 crash windows)', () => {
@@ -1920,18 +2487,15 @@ describe('a turn handed on twice by the watermark (stage 9 crash windows)', () =
 				return { watching: sockets ? 1 : 0 };
 			},
 			actionContext: async (_agentId, actionId) => store.actionContext(actionId),
-			propose: async (_agentId, messageId, proposals, tainted) =>
-				await store.propose(messageId, proposals, tainted, at),
-			complete: async (_agentId, actionId, outcome, say) =>
-				await store.complete(actionId, outcome, say, at),
-			settle: async (_agentId, messageId, outcome) => await store.settle(messageId, outcome, at),
-			// Recall R2, workstream B.
-			recall: async () => {
-				throw new Error('R2: not built (workstream B)');
-			},
-			recordRead: async () => {
-				throw new Error('R2: not built (workstream B)');
-			}
+			propose: async (_agentId, messageId, proposals, tainted, extras) =>
+				await store.propose(messageId, proposals, tainted, at, extras ?? null),
+			complete: async (_agentId, actionId, outcome, say, recall) =>
+				await store.complete(actionId, outcome, say, at, recall ?? null),
+			settle: async (_agentId, messageId, outcome, notes) =>
+				await store.settle(messageId, outcome, at, notes ?? null),
+			// Recall R2: the home's own answers and pointers, as `AgentHome` serves them.
+			recall: async (_agentId, _turnId, call) => store.recallAnswer(call),
+			recordRead: async (_agentId, read) => store.recordRead(read)
 		};
 	}
 

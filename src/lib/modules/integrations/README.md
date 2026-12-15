@@ -16,7 +16,10 @@ without knowing which provider it is (models stage 1). `domain/ai-generate.ts` d
 
 - `chat.converse`: a conversation turn (messages, `maxTokens`, `reasoning` `none` … `max`, `tools`,
   `toolChoice`, `webSearch`) answered with text, `toolCalls`, `citations`, and usage (tokens, cost,
-  searches). It streams `text`.
+  searches). It streams `text`. Messages are `system`, `user`, `assistant` (with the `toolCalls` it
+  made, recall R2), and `tool` (`toolCallId`, the answer to one call). `checkConversation` holds the
+  roles to their fields and every call to one answer before anything else; a provider runs it first
+  and answers `invalid-request` without a network call, since the schema cannot say it.
 - `models.list`: every model the account can converse with, as `ListedModel` (identity, limits,
   modalities, tools, search, reasoning, structure, sampling, prices per million tokens, moderation,
   the provider's benchmarks as `evidence`, and the provider's own entry as `source`).

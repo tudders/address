@@ -1,5 +1,6 @@
 import type { AgentId } from './agent';
 import type { Action, RecordedTool } from './action';
+import type { CitedRead } from './recall';
 
 // An approval holds one action until an admin grants or revokes it (agents stage 6, ADR 0005 rule
 // 5b). It lives in the agent's home beside the action, shows in the agent's activity, and is
@@ -39,6 +40,8 @@ export interface ApprovalView {
 		readonly summary: string;
 		readonly destination: string | null;
 		readonly initiator: string;
+		/** The reads the action's turn used (recall R2, decision 7): what an admin weighs it on. */
+		readonly cites: readonly CitedRead[];
 	};
 	readonly requestedAt: Date;
 	readonly resolvedBy: string | null;

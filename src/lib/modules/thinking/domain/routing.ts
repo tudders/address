@@ -4,6 +4,7 @@ import {
 	fits,
 	hasCapabilities,
 	isSelectable,
+	searchHold,
 	tierOf,
 	worstCaseCost,
 	type ModelCapability,
@@ -305,6 +306,8 @@ export interface RouteRequest {
 	readonly cap: MicroUsd;
 	readonly inputTokens: number;
 	readonly maxOutputTokens: number;
+	/** The call may search the web: each model's hold adds `searchHold` (recall R2, decision 4). */
+	readonly webSearch?: boolean;
 }
 
 export type Decision =
@@ -336,14 +339,57 @@ export function route(request: RouteRequest): Decision {
 	if (usable.length === 0) return { ok: false, refusal: refusal('too_long') };
 
 	for (const [index, model] of usable.entries()) {
-		const estimate = worstCaseCost(
-			model.pricing,
-			request.inputTokens,
-			Math.min(request.maxOutputTokens, model.maxOutputTokens)
-		);
+		const estimate =
+			worstCaseCost(
+				model.pricing,
+				request.inputTokens,
+				Math.min(request.maxOutputTokens, model.maxOutputTokens)
+			) + (request.webSearch ? searchHold(model) : 0);
 		if (admit(request.spent, request.cap, estimate) === null) {
 			return { ok: true, model, estimate, fallbacks: usable.slice(index + 1) };
 		}
 	}
 	return { ok: false, refusal: refusal('budget_used') };
+}
+
+export interface ExtensionRequest {
+	/** The model the reservation holds for. */
+	readonly model: ModelProfile;
+	/** What the agent has spent today plus every other live hold: not this reservation's own. */
+	readonly spent: MicroUsd;
+	/** What the calls on this reservation have cost so far. */
+	readonly spentSoFar: MicroUsd;
+	/** The cap this thought may reach (its share, `capFor`). */
+	readonly cap: MicroUsd;
+	readonly inputTokens: number;
+	readonly maxOutputTokens: number;
+	/** The next call may search: it adds `searchHold`, as `route` does. */
+	readonly webSearch?: boolean;
+}
+
+/**
+ * Whether one more call fits on an open reservation (recall R2, decision 2): the hold becomes what
+ * the calls so far cost plus the next one's worst case, if that and everything else today fit under
+ * the cap. The model is not re-chosen: a thought keeps its model until it fails.
+ */
+export function extension(
+	request: ExtensionRequest
+):
+	| { readonly ok: true; readonly estimate: MicroUsd }
+	| { readonly ok: false; readonly refusal: Refusal } {
+	const { model } = request;
+	if (!fits(model, request.inputTokens, request.maxOutputTokens)) {
+		return { ok: false, refusal: refusal('too_long') };
+	}
+	const estimate =
+		request.spentSoFar +
+		worstCaseCost(
+			model.pricing,
+			request.inputTokens,
+			Math.min(request.maxOutputTokens, model.maxOutputTokens)
+		) +
+		(request.webSearch ? searchHold(model) : 0);
+	return admit(request.spent, request.cap, estimate) === null
+		? { ok: true, estimate }
+		: { ok: false, refusal: refusal('budget_used') };
 }

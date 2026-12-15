@@ -49,9 +49,14 @@ class FakeHomes implements ExtractHomes {
 	/** A home that does not exist answers null. */
 	unborn = false;
 
-	// Recall R2, workstream B.
-	async extractionRefused(): Promise<void> {
-		throw new Error('R2: not built (workstream B)');
+	/** Recall R2: what the consumer told the home it could not extract. */
+	readonly refusals: { pointer: ExtractPointer; reason: string }[] = [];
+	async extractionRefused(
+		_agentId: string,
+		pointer: ExtractPointer,
+		reason: 'budget_used' | 'no_key' | 'failed'
+	): Promise<void> {
+		this.refusals.push({ pointer, reason });
 	}
 
 	add(body: string, trust: ExtractableItem['trust'] = 'instruction', channel = 'chat' as const) {
@@ -461,6 +466,61 @@ describe('a refused reservation', () => {
 			)
 		).resolves.toBe('refused');
 		expect(homes.writes).toEqual([]);
+	});
+});
+
+describe('a backlog batch (recall R2)', () => {
+	const history = (from: number, to: number): ExtractPointer => ({
+		...pointer(from, to),
+		range: 'history'
+	});
+
+	it('thinks with half the budget share, and is metered as the backlog', async () => {
+		homes.add(enrolment);
+		await expect(consumeExtraction(ports(), history(1, 1), first)).resolves.toBe('extracted');
+		expect(thinks).toEqual([expect.objectContaining({ task: 'extract', budgetShare: 0.5 })]);
+		expect(points).toEqual([expect.objectContaining({ kind: 'backlog', outcome: 'extracted' })]);
+		expect(homes.refusals).toEqual([]);
+	});
+
+	it('a new batch thinks with the whole budget, as R1', async () => {
+		homes.add(enrolment);
+		await consumeExtraction(ports(), pointer(1, 1), first);
+		expect(thinks[0]).not.toHaveProperty('budgetShare');
+		expect(points[0]).toMatchObject({ kind: 'extract' });
+	});
+
+	it('tells the home when the budget refuses it, so the backlog pauses', async () => {
+		homes.add(enrolment);
+		await expect(
+			consumeExtraction(
+				ports(async () => refused('budget_used', false)),
+				history(1, 1),
+				first
+			)
+		).resolves.toBe('refused');
+		expect(homes.refusals).toEqual([{ pointer: history(1, 1), reason: 'budget_used' }]);
+		expect(homes.writes).toEqual([]);
+	});
+
+	it('tells the home a gap failed for good on the last attempt, and nothing before it', async () => {
+		homes.add(enrolment);
+		const gap = { ...pointer(1, 1), range: 'gap' as const };
+		const failing = ports(async () => refused('models_failed', true));
+		await expect(consumeExtraction(failing, gap, first)).rejects.toThrow();
+		expect(homes.refusals).toEqual([]);
+		await expect(consumeExtraction(failing, gap, last)).resolves.toBe('failed');
+		expect(homes.refusals).toEqual([{ pointer: gap, reason: 'failed' }]);
+	});
+
+	it('never tells the home about a new batch: it stalls, as R1', async () => {
+		homes.add(enrolment);
+		await consumeExtraction(
+			ports(async () => refused('budget_used', false)),
+			pointer(1, 1),
+			first
+		);
+		expect(homes.refusals).toEqual([]);
 	});
 });
 

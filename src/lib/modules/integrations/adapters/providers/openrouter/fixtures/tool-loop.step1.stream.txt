@@ -1,0 +1,18 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"[encrypted reasoning, scrubbed]","format":"unknown","id":"rs_scrubbed","index":0}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"I'll look up your COMP2041 assignment due date.","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"id":"call_recorded_2","type":"function","function":{"name":"lookup_course","arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":null,"role":"assistant","tool_calls":[{"index":0,"function":{"arguments":"{\"name\":\"COMP2041\"}"}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null},"finish_reason":"tool_calls","native_finish_reason":"completed"}]}
+
+data: {"id":"gen-recorded-7","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","service_tier":"default","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"tool_calls","native_finish_reason":"completed"}],"usage":{"prompt_tokens":596,"completion_tokens":131,"total_tokens":727,"cost":0.000037094,"is_byok":false,"prompt_tokens_details":{"cached_tokens":497,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.000037094,"upstream_inference_prompt_cost":0.000010894,"upstream_inference_completions_cost":0.0000262},"completion_tokens_details":{"reasoning_tokens":60,"image_tokens":0,"audio_tokens":0}}}
+
+data: [DONE]
+

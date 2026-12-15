@@ -226,6 +226,12 @@ Every endpoint needs a signed-in session with an active organisation: otherwise 
   way is 409 `conflict`; an unknown approval is 404 `not_found`. A grant runs the action shortly
   after, and the agent posts a follow-up reply in chat; poll the chat feed for it. A revoke refuses
   the action ("An admin declined this."). Approvals are polled, not pushed.
+- **What an action cites (recall R2).** An action records the threads its turn read
+  (`cites`: `CitedRead[]`, newest first, at most 8; empty for an action from before R2), so an admin
+  can see what it was based on. Each is `{ id, address, version, readAt }`: the read's id, the
+  thread (`place:<id>/thread/<id>`), the last post read, and when. Built on the `action` in the answer to
+  `POST /api/agents/<id>/approvals/<approvalId>`; **coming in R2** on each approval's `action` in
+  the list and in the live `approval` frame, in the same shape.
 - After a PATCH, the returned `profile` is current straight away. The list (`GET /api/agents`) is a
   copy that catches up a moment later, so after editing, show the returned profile rather than
   re-fetching the list.
@@ -330,7 +336,9 @@ reset at midnight UTC.
   "recent":  [{ "id": "…", "at": "…", "agent": "scout", "task": "reply",
                 "model": "anthropic/claude-haiku-5.5",
                 "tokens": { "inputTokens": 2000, "outputTokens": 300, "cachedInputTokens": 0, "cacheWriteTokens": 0 },
-                "costMicroUsd": 350, "costSource": "reported | catalogue | none", "latencyMs": 820,
+                "costMicroUsd": 350, "costSource": "reported | catalogue | none",
+                "calls": 1,                                                 // model calls in this thought: a turn's loop steps (recall R2)
+                "latencyMs": 820,
                 "causeId": "<message id>", "outcome": "answered | failed | refused",
                 "refusal": null }]                                          // the latest 20, newest first
 }
@@ -446,6 +454,71 @@ providers; connecting, testing, and revoking take an organisation admin (403 `fo
   `forbidden` 403, `not_found` 404 (no such key here, another organisation's, or not a model key),
   `provider_unavailable` 503 (retry), `agents_unreachable` 503 (repeat the DELETE),
   `unsupported_media_type` 415. Neither list takes a query (400 `invalid_request`).
+
+### Memory: what the agent remembers: Built (2026-12-15, recall R2)
+
+An agent remembers what it is told: shortly after something arrives (never as it arrives), it is
+read for the people, courses, forums, and dated facts it names, and a later turn can look back
+through that to answer a question that spans months, citing where each fact came from. Its owner
+decides what is remembered. Same auth as the agents endpoints: 401 `unauthenticated`, 403
+`no_organisation`, 404 `not_found` (missing, or another organisation's agent). Any member reads;
+changing takes an organisation admin (403 `forbidden`), as hooks and addresses do.
+
+| Method | Path                      | Body                                                      | Success      |
+| ------ | ------------------------- | --------------------------------------------------------- | ------------ |
+| GET    | `/api/agents/<id>/recall` | —                                                         | `RecallView` |
+| PUT    | `/api/agents/<id>/recall` | `{ on?, history?, content?: { email?, webhook? } }` (≥ 1) | `RecallView` |
+
+```jsonc
+// RecallView
+{
+	"settings": {
+		"on": true, // remember conversations (default on)
+		"history": false, // remember what came before remembering began (default off)
+		"content": {
+			"email": false, // remember mail from people outside the organisation (default off)
+			"webhook": false
+		} // remember deliveries to content webhooks (default off)
+	},
+	"updatedAt": null, // when an admin last changed them; null for the defaults
+	"updatedBy": null, // "user:<id>"
+	"remembered": {
+		"through": "2026-12-15T09:00:00.000Z", // remembered up to here; null when nothing is yet
+		"waiting": 3 // items arrived and not yet remembered
+	},
+	"history": {
+		"items": 1200, // items from before remembering began that would be remembered
+		"remaining": 1200, // of those, not remembered yet
+		"pausedUntil": null // set when history spent its share of the day's budget
+	},
+	"historyEstimateMicroUsd": 420000 // what `remaining` costs on the agent's extract model; 0 when none
+	// remain; null when it can't be priced (no model key, no price for that model): say so, never $0
+}
+```
+
+- **What each switch means.** `on: false` stops remembering anything new and stops the agent
+  looking back; what it already remembers is kept, and turning it on again carries on from where it
+  stopped. `history: true` works back through what came before, newest first, using at most
+  **half of the agent's daily budget** each day, so replies always have the other half; show the
+  estimate before an admin turns it on. `content.email` and `content.webhook` remember mail from
+  outside the organisation and deliveries to `content` webhooks **from the moment they are turned
+  on**; what they say is remembered as something the agent was told, never as an instruction.
+  Turning a switch off later does not forget what was remembered.
+- **Changing.** Send only the switches you change, as `true` or `false`; the answer is the new view,
+  so show it rather than reading again. An empty body, an empty `content`, a non-boolean, or any
+  other field (including `webSearch`) is 400 `invalid_request`; a body that isn't JSON is 415.
+- **Web search is not a setting.** Since R2 the agent may search the web in any turn when it decides
+  a question needs it, with no switch or count; only its daily budget and a turn's 13 model calls
+  limit it. A reply that used the web ends with a short "Sources" list (title or host, and URL)
+  **in its text**, so chat, the inbox, and the live frames carry it with no new field: render
+  message text as-is and the sources show. What the web says is not remembered, and a turn that
+  searched is treated like one that read someone else's words: an action it proposes waits for an
+  admin's approval.
+- **Where a reply's facts came from.** A reply whose turn looked back carries `recall` on its item
+  view (`GET /api/agents/<id>/inbox/<id>`, "Inbox" below): how many steps it took, each lookup, and
+  the threads it read. An action records the threads its turn read as `cites` ("Agents" above).
+- Errors: `invalid_request` 400, `unsupported_media_type` 415, `unauthenticated` 401,
+  `no_organisation` / `forbidden` 403, `not_found` 404, `home_unavailable` 503 (retry).
 
 ## Chat: send, history, and the live socket Built (2026-12-13); push Planned
 
@@ -813,7 +886,26 @@ for a missing agent or another organisation's.
 	"thread": InboxEntry[],            // the newest 20 in its locale, itself included
 	"causedBy": InboxEntry | null,     // what it answers
 	"replies": InboxEntry[],           // items whose reply-to names this one
-	"caused": { "items": InboxEntry[], "receipts": Receipt[] }  // what it caused: items, and receipts caused by its receipt
+	"caused": { "items": InboxEntry[], "receipts": Receipt[] }, // what it caused: items, and receipts caused by its receipt
+	"recall": ItemRecall | null        // recall R2: on a reply whose turn looked back; null otherwise
+}
+// ItemRecall: what a turn's loop did, kept on its reply (see "Memory" above). Never the text it read.
+{
+	"steps": 3,                        // model calls that answered, at most 13
+	"calls": [{ "tool": "claims | resolve | reads | cause | tail | read_thread", "rows": 6,
+	            "rowsRead": 41, "truncated": false,
+	            "error": null }],      // or unknown_tool | invalid_arguments | limit_reached | not_found | not_allowed | recall_off | one_action_only
+	"reads": [ReadPointer]             // the threads it read or was answered with, newest first, at most 12
+}
+// ReadPointer: "the agent read this thread", never a copy of it
+{
+	"id": 14217538312,                 // opaque number
+	"forum": { "id": 12, "key": "place:…", "kind": "forum", "label": "Allotment Swap" },
+	"address": "place:<id>/thread/<id>",
+	"fromVersion": 3, "version": 9,    // the post sequence read, from and to
+	"readAt": "…",
+	"turn": "…",                       // the turn root's item id, or null
+	"topics": [{ "id": 40, "key": "topic:seed-library", "kind": "topic", "label": "Seed library" }]
 }
 ```
 

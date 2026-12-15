@@ -1,5 +1,20 @@
 import type { ItemDraft } from '../../domain/item';
-import type { ExtractionAnswer, ExtractionBatch } from '../../domain/recall';
+import {
+	recallRules,
+	validateExtraction,
+	type CitedRead,
+	type ExtractionAnswer,
+	type ExtractionBatch,
+	type ExtractionWrite,
+	type ReadPointerView
+} from '../../domain/recall';
+import type {
+	FixtureForum,
+	LoadedRecallFixture,
+	RecallFixtureOptions
+} from '../../ports/agent-homes';
+import type { ExtractPointer, RecordedExtraction } from '../../ports/extract-homes';
+import type { ReadRecord } from '../../ports/turn-homes';
 
 // For tests only: the recall spike's synthetic home (`src/lib/spikes/recall/recall-spike.worker.js`,
 // copied here, never imported: the spike is not production code), at 1,000 items, as drafts the
@@ -200,8 +215,41 @@ function slug(code: string, term: { y: number; t: number }, j: number) {
 	return `${code.toLowerCase()}-${term.y}t${term.t}-${j}`;
 }
 
+/** Recall R2: the COMP2041 forums, and who made the challenge. */
+export interface FixtureShape {
+	/** Place ids of the course's forums. Absent: fixed ids, for tests with no places. */
+	readonly forums?: Readonly<Record<FixtureForum, string>>;
+	/** The agent, as an action's item (default), or the owner's own mail. */
+	readonly challengeBy?: 'agent' | 'owner';
+}
+
+/** Fixed forum ids for a fixture with no places of its own. */
+export const fixtureForumIds: Readonly<Record<FixtureForum, string>> = {
+	general: '00000000-0000-4000-8000-00000000f001',
+	assignments: '00000000-0000-4000-8000-00000000f002',
+	help: '00000000-0000-4000-8000-00000000f003',
+	admin: '00000000-0000-4000-8000-00000000f004'
+};
+
+/** A forum's label, as the fixture's notices name it. */
+export const fixtureForumLabel = (forum: FixtureForum) => `comp2041-${forum}`;
+
+/** The topics the challenge is about: what a read of the `outage` thread names. */
+export const fixtureTopics = {
+	outage: { key: 'topic:submission-outage', label: 'submission outage' },
+	penalty: { key: 'topic:late-penalty', label: 'late penalty' }
+} as const;
+
+const topicNode = (topic: (typeof fixtureTopics)[keyof typeof fixtureTopics]): PlanNode => ({
+	key: topic.key,
+	label: topic.label,
+	aliases: [topic.label]
+});
+
 /** Everything planted: items with the claims an extractor would produce, oldest first. */
-function planted(): FixtureItem[] {
+function planted(shape: FixtureShape = {}): FixtureItem[] {
+	const forums = shape.forums ?? fixtureForumIds;
+	const challengeBy = shape.challengeBy ?? 'agent';
 	const items: FixtureItem[] = [];
 	const lms = (
 		tag: string,
@@ -240,6 +288,31 @@ function planted(): FixtureItem[] {
 					]
 				}
 			);
+			if (k === 7 && c === 0) {
+				// The course's forums (recall R2): the agent reads them, the questions name them.
+				const names = (['general', 'assignments', 'help'] as const).map(fixtureForumLabel);
+				const nodes = (['general', 'assignments', 'help'] as const).map((forum): PlanNode => ({
+					key: `place:${forums[forum]}`,
+					label: fixtureForumLabel(forum),
+					aliases: [fixtureForumLabel(forum)]
+				}));
+				lms(
+					'forums',
+					term.start - 7 * DAY + 3 * HOUR,
+					`${course.code} forums`,
+					`${course.code} has three forums: ${names.join(', ')}.`,
+					{
+						nodes: [courseNode(c), ...nodes],
+						claims: nodes.map((node) => ({
+							s: course.key,
+							p: 'has-forum',
+							o: node.key,
+							from: term.start - 7 * DAY,
+							span: node.label
+						}))
+					}
+				);
+			}
 			const drop = k === 7 && c === 2 ? Date.UTC(2026, 5, 20, 9) : null;
 			if (drop) {
 				lms(
@@ -377,7 +450,40 @@ function planted(): FixtureItem[] {
 					key: `challenge:${id}`,
 					label: `Challenge to ${penalty.label}`
 				};
-				if (spec.challenge === 'agent') {
+				const challengedBy =
+					spec.challenge === 'agent' && challengeBy === 'owner' ? 'owner-outage' : spec.challenge;
+				if (challengedBy === 'owner-outage') {
+					// The owner wrote the challenge themselves: no action, so no `cites` (tier 2).
+					items.push({
+						at: ASK_AT,
+						tag: 'challenge',
+						draft: draft({
+							tag: 'challenge',
+							author: OWNER_MAIL,
+							locale: 'email:admin',
+							subject: `${course.code} Assignment ${j} late penalty`,
+							body: `I am challenging the late penalty for ${course.code} Assignment ${j}: the submission system was down on 13 and 14 July, as people said on the course forum.`,
+							trust: 'instruction'
+						}),
+						answer: {
+							nodes: [
+								penalty,
+								challenge,
+								topicNode(fixtureTopics.outage),
+								topicNode(fixtureTopics.penalty)
+							],
+							claims: [
+								{
+									s: challenge.key,
+									p: 'challenges',
+									o: penalty.key,
+									from: ASK_AT,
+									span: `challenging the late penalty for ${course.code} Assignment ${j}`
+								}
+							]
+						}
+					});
+				} else if (challengedBy === 'agent') {
 					items.push({
 						at: ASK_AT,
 						tag: 'ask',
@@ -389,7 +495,15 @@ function planted(): FixtureItem[] {
 							body: `Please challenge the late penalty on ${course.name} Assignment ${j}. The submission system was down, someone said so on the forum.`,
 							trust: 'instruction'
 						}),
-						answer: { nodes: [courseNode(c), assessment], claims: [] }
+						answer: {
+							nodes: [
+								courseNode(c),
+								assessment,
+								topicNode(fixtureTopics.outage),
+								topicNode(fixtureTopics.penalty)
+							],
+							claims: []
+						}
 					});
 					const body = `Request to waive the late penalty for ${course.code} Assignment ${j}: the submission system was down on 13 and 14 July, as reported on the course forum.`;
 					items.push({
@@ -417,7 +531,7 @@ function planted(): FixtureItem[] {
 							]
 						}
 					});
-				} else if (spec.challenge === 'owner') {
+				} else if (challengedBy === 'owner') {
 					const tag = `appeal-${k}-${c}-${j}`;
 					items.push({
 						at: penaltyAt + 3 * DAY,
@@ -457,8 +571,8 @@ const WORDS = ['allotment', 'library', 'coffee', 'tram', 'concert', 'rain', 'bic
  * the three years. One in six noise items is "Thanks!" from the owner (an instruction that names
  * nothing); the rest is mail from friends (content).
  */
-export function recallFixture(total = 1000): FixtureItem[] {
-	const items = planted();
+export function recallFixture(total = 1000, shape: FixtureShape = {}): FixtureItem[] {
+	const items = planted(shape);
 	const noise = Math.max(0, total - items.length);
 	for (let i = 0; i < noise; i++) {
 		const at = START + Math.floor(((i + 0.5) * (END - START)) / noise) + 17 * MINUTE;
@@ -506,6 +620,10 @@ export function fixtureAnswer(
 	byId: ReadonlyMap<string, FixtureItem>
 ): ExtractionAnswer {
 	const iso = (ms: number) => new Date(ms).toISOString();
+	// The fixture files the owner's facts under `user:owner`; a real home's owner is `user:<id>`, the
+	// key a turn names as the person asking. Store tests' owner is `user:owner`, so there it is the same.
+	const owner = batch.hubs.find((key) => key.startsWith('user:')) ?? fixtureOwner;
+	const keyOf = (key: string) => (key === fixtureOwner ? owner : key);
 	return {
 		items: batch.items.flatMap((item) => {
 			const planned = byId.get(item.id)?.answer;
@@ -514,7 +632,7 @@ export function fixtureAnswer(
 				{
 					n: item.n,
 					nodes: planned.nodes.map((node) => ({
-						key: node.key,
+						key: keyOf(node.key),
 						label: node.label,
 						aliases: [...(node.aliases ?? [])]
 					})),
@@ -522,13 +640,21 @@ export function fixtureAnswer(
 						const start = item.body.indexOf(claim.span);
 						if (start < 0) throw new Error(`"${claim.span}" is not in "${item.body}"`);
 						return {
-							s: claim.s,
+							s: keyOf(claim.s),
 							p: claim.p,
-							...(claim.o ? { o: claim.o } : {}),
+							...(claim.o ? { o: keyOf(claim.o) } : {}),
 							...(claim.v ? { v: claim.v } : {}),
 							from: iso(claim.from),
 							...(claim.to !== undefined ? { to: claim.to === null ? null : iso(claim.to) } : {}),
-							...(claim.supersedes ? { supersedes: { ...claim.supersedes } } : {}),
+							...(claim.supersedes
+								? {
+										supersedes: {
+											...claim.supersedes,
+											s: keyOf(claim.supersedes.s),
+											...(claim.supersedes.o ? { o: keyOf(claim.supersedes.o) } : {})
+										}
+									}
+								: {}),
 							span: [start, start + claim.span.length] as const,
 							conf: 90
 						};
@@ -537,4 +663,138 @@ export function fixtureAnswer(
 			];
 		})
 	};
+}
+
+// --- the test-only loader (recall R2, seam 4) ------------------------------------------------------
+
+/** What the loader needs of a home: the real write paths, and the few marks only a test may set. */
+export interface FixtureHome {
+	readonly agentId: string;
+	readonly version: number;
+	/** Stores one item as it arrives (no turn starts: a test's mail has no address). */
+	arrive(draft: ItemDraft, at: Date): Promise<{ id: string; n: number; receiptId: string }>;
+	extractionBatch(pointer: ExtractPointer): ExtractionBatch | null;
+	recordExtraction(write: ExtractionWrite): RecordedExtraction | null;
+	recordRead(read: ReadRecord): { pointer: ReadPointerView } | null;
+	/** The newest item `n`. */
+	newest(): number;
+	/** Sets the hand-on mark, the watermark (keeping its claim id), and, with a value, `recall_since`. */
+	mark(marks: { through: number; extractedThrough?: number; recallSince?: number }): void;
+	/** Sets the backlog's counted items (history loaded already counted). */
+	countedHistory(items: number): void;
+	/** Writes the challenge's action, completed, citing the reads. */
+	challengeAction(action: {
+		id: string;
+		messageId: string;
+		causeReceiptId: string;
+		initiator: string;
+		destination: string;
+		body: string;
+		at: number;
+		cites: readonly CitedRead[];
+	}): Promise<void>;
+}
+
+/** The forum the challenge's read is in, and its thread, when a test gives no reads. */
+const defaultOutageRead = {
+	forum: 'assignments' as const,
+	thread: 'outage',
+	version: 12,
+	topics: [fixtureTopics.outage.key, fixtureTopics.penalty.key],
+	at: new Date(Date.UTC(2026, 6, 22, 10)).toISOString()
+};
+
+/**
+ * Loads the fixture into a home through its real write paths (`loadRecallFixture`, test only):
+ * `history` owner notes first, then marked as the backlog (at or before `recall_since`, counted);
+ * the 1,000 items, each arriving as it would; their extraction, batch by batch, written back with
+ * `recordExtraction` as the consumer does, leaving the newest `unextracted` past
+ * `extracted_through`; the hand-on mark at the newest item, so the alarm hands none of it on; the
+ * reads as read pointers; and, when the agent made the challenge, its action citing those reads.
+ */
+export async function loadFixture(
+	home: FixtureHome,
+	options: RecallFixtureOptions
+): Promise<LoadedRecallFixture> {
+	const forums = options.forums ?? fixtureForumIds;
+	const challengeBy = options.challengeBy ?? 'agent';
+	const history = Math.max(0, Math.min(options.history ?? 0, 1000));
+	for (let i = 0; i < history; i++) {
+		const tag = `history-${i}`;
+		await home.arrive(
+			draft({
+				tag,
+				author: OWNER_MAIL,
+				locale: `email:history-${i}`,
+				subject: `Note ${i + 1}`,
+				body: `Note ${i + 1}: the COMP1511 lab is moved to room ${100 + i}.`,
+				trust: 'instruction'
+			}),
+			new Date(Date.UTC(2023, 5, 1) + i * HOUR)
+		);
+	}
+	const before = home.newest();
+	home.mark({
+		through: before,
+		extractedThrough: before,
+		...(history > 0 ? { recallSince: before } : {})
+	});
+	if (history > 0) home.countedHistory(history);
+
+	const items = recallFixture(1000, { forums, challengeBy });
+	const byId = new Map<string, FixtureItem>();
+	const stored: { id: string; n: number; receiptId: string; tag: string }[] = [];
+	for (const item of items) {
+		const arrived = await home.arrive(item.draft, new Date(item.at));
+		byId.set(arrived.id, item);
+		stored.push({ ...arrived, tag: item.tag });
+	}
+	const newest = home.newest();
+	const last = newest - Math.max(0, Math.min(options.unextracted ?? 0, items.length));
+	let claims = 0;
+	for (let from = before + 1; from <= last; from += recallRules.batch) {
+		const to = Math.min(last, from + recallRules.batch - 1);
+		const batch = home.extractionBatch({ agentId: home.agentId, from, to, version: home.version });
+		if (!batch) throw new Error('The fixture home has no owner.');
+		const validated = validateExtraction(batch, fixtureAnswer(batch, byId));
+		if (!validated.ok) throw new Error('The fixture answer is not readable.');
+		claims += home.recordExtraction(validated.write)?.claims ?? 0;
+	}
+	home.mark({ through: newest });
+
+	const ask = stored.find((item) => item.tag === 'ask');
+	const turn = ask?.id ?? 'fixture';
+	const reads = options.reads ?? (challengeBy === 'agent' ? [defaultOutageRead] : []);
+	const cites: CitedRead[] = [];
+	for (const read of reads) {
+		const recorded = home.recordRead({
+			turn,
+			place: `place:${forums[read.forum]}`,
+			label: fixtureForumLabel(read.forum),
+			thread: read.thread,
+			fromVersion: 1,
+			version: read.version,
+			hash: `fixture-${read.forum}-${read.thread}-${read.version}`,
+			topics: read.topics,
+			at: new Date(read.at)
+		});
+		if (recorded) {
+			const { id, address, version, readAt } = recorded.pointer;
+			cites.unshift({ id, address, version, readAt });
+		}
+	}
+	const challenge = stored.find((item) => item.tag === 'challenge');
+	if (challengeBy === 'agent' && ask && challenge) {
+		await home.challengeAction({
+			id: fixtureChallengeAction,
+			messageId: ask.id,
+			causeReceiptId: ask.receiptId,
+			initiator: OWNER_MAIL,
+			destination: `place:${forums.admin}`,
+			body: byId.get(challenge.id)!.draft.body,
+			at: byId.get(challenge.id)!.at,
+			cites: cites.slice(0, 8)
+		});
+	}
+	return { items: history + items.length, claims, extractedThrough: last };
 }

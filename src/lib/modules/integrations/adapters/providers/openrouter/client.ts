@@ -24,19 +24,26 @@ export type OpenRouterMessage =
 	  }
 	| { role: 'tool'; tool_call_id: string; content: string };
 
-export type OpenRouterTool = {
+export type OpenRouterFunctionTool = {
 	type: 'function';
 	function: { name: string; description?: string; parameters: Record<string, unknown> };
 };
 
+/**
+ * OpenRouter's web search server tool (recall R2, decision 4): offered in `tools`, it lets the model
+ * decide whether to search, and how often; OpenRouter runs each search and puts the results in the
+ * model's context. `engine: 'native'` asks for the model's own search. No `max_uses`: Sam's ruling is
+ * no cap but the agent's budget and the turn's steps.
+ */
+export type OpenRouterWebSearchTool = {
+	type: 'openrouter:web_search';
+	parameters: { engine: 'native'; max_results?: number };
+};
+
+export type OpenRouterTool = OpenRouterFunctionTool | OpenRouterWebSearchTool;
+
 export type OpenRouterToolChoice =
 	'auto' | 'none' | 'required' | { type: 'function'; function: { name: string } };
-
-/**
- * OpenRouter's `web` plug-in. `engine: 'native'` uses the model's own search and never substitutes
- * another engine: a model without native search answers without searching.
- */
-export type OpenRouterWebPlugin = { id: 'web'; engine: 'native'; max_results?: number };
 
 export type OpenRouterChatRequest = {
 	model: string;
@@ -49,7 +56,6 @@ export type OpenRouterChatRequest = {
 	reasoning?: { effort: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' };
 	tools?: readonly OpenRouterTool[];
 	tool_choice?: OpenRouterToolChoice;
-	plugins?: readonly OpenRouterWebPlugin[];
 	/**
 	 * Usage accounting: asks OpenRouter to report token counts (including cached prompt tokens) and
 	 * the cost it charged, in credits (USD), on the response.

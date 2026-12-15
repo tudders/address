@@ -196,7 +196,12 @@ export const evaluationProvider = 'openrouter';
  * keys or the AI Gateway. Never throws; failures come back as results thinking maps to refusals, as
  * in the app. It calls the global `fetch`, which a test stubs.
  */
-export function keyConnections(apiKey: string, providerId = evaluationProvider): ModelConnections {
+export function keyConnections(
+	apiKey: string,
+	providerId = evaluationProvider,
+	/** Called with every `chat.converse` answer as the provider gave it (recall R2's answer eval). */
+	observe?: (call: ConverseCall) => void
+): ModelConnections {
 	const provider = createProviderLoader(() => undefined)(providerId);
 	const context = (signal?: AbortSignal, onPartial?: (delta: string) => void) => ({
 		organizationId,
@@ -206,16 +211,35 @@ export function keyConnections(apiKey: string, providerId = evaluationProvider):
 		onPartial
 	});
 	return {
-		async converse({ model, messages, maxTokens, reasoning, trace, price, signal, onPartial }) {
+		async converse({
+			model,
+			messages,
+			tools,
+			toolChoice,
+			webSearch,
+			maxTokens,
+			reasoning,
+			trace,
+			price,
+			signal,
+			onPartial
+		}) {
 			const converse = (await provider).operations['chat.converse'];
-			return converse(context(signal, onPartial), {
+			// As composition/thinking.ts sends it (recall R2): a loop's tools, the step's choice, and
+			// web search go down only when given.
+			const answer = await converse(context(signal, onPartial), {
 				model,
 				messages,
+				...(tools && tools.length > 0 ? { tools } : {}),
+				...(toolChoice ? { toolChoice } : {}),
+				...(webSearch ? { webSearch } : {}),
 				maxTokens,
 				...(reasoning ? { reasoning } : {}),
 				trace,
 				price
 			});
+			observe?.({ task: trace.task, model, answer });
+			return answer;
 		},
 		async listModels({ signal }) {
 			const list = (await provider).operations['models.list'];
@@ -223,6 +247,15 @@ export function keyConnections(apiKey: string, providerId = evaluationProvider):
 			return listed.ok ? { ...listed, provider: providerId } : listed;
 		}
 	};
+}
+
+/** One `chat.converse` call and what came back: the answer eval's record of each model call. */
+export interface ConverseCall {
+	readonly task: string;
+	readonly model: string;
+	readonly answer:
+		| { readonly ok: true; readonly value: unknown }
+		| { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 }
 
 /**
@@ -243,6 +276,27 @@ export async function keyedThink(options: {
 	readonly budgetUsd?: number;
 	readonly connections?: ModelConnections;
 }): Promise<Think> {
+	const { thinking } = await keyedThinking({
+		...options,
+		routes: [{ task: 'extract', models: [options.model] }]
+	});
+	return (input) => thinking.think(input);
+}
+
+/** The evaluation's agent, as thinking's ledger and the answer eval's home know it. */
+export const evaluationAgent = { organizationId, agentId, name: 'Scout' } as const;
+
+/**
+ * `keyedThink`'s thinking itself, with any routes (recall R2's answer eval routes `extract` and, or
+ * not, `plan`): the key chosen, then the routes checked against that key's list. A task with no route
+ * here takes the app's default route over the list, as an owner who chose nothing gets.
+ */
+export async function keyedThinking(options: {
+	readonly apiKey: string;
+	readonly routes: readonly { readonly task: string; readonly models: readonly string[] }[];
+	readonly budgetUsd?: number;
+	readonly connections?: ModelConnections;
+}) {
 	const connection = { connectionId: 'evaluation-key', label: 'Evaluation key' };
 	const connections = options.connections ?? keyConnections(options.apiKey);
 	// The provider's own list on this key, read once, as a key's list is kept for a run.
@@ -259,7 +313,7 @@ export async function keyedThink(options: {
 		}
 	});
 	const dailyBudgetMicroUsd = Math.round((options.budgetUsd ?? 5) * 1_000_000);
-	// The key first, as an owner chooses it; then the route, checked against that key's list.
+	// The key first, as an owner chooses it; then the routes, checked against that key's list.
 	await thinking.changeSettings({
 		scope,
 		actor: owner,
@@ -270,13 +324,16 @@ export async function keyedThink(options: {
 		await thinking.changeSettings({
 			scope,
 			actor: owner,
-			settings: { routes: [{ task: 'extract', models: [options.model] }], dailyBudgetMicroUsd }
+			settings: {
+				routes: options.routes.map((route) => ({ task: route.task, models: [...route.models] })),
+				dailyBudgetMicroUsd
+			}
 		});
 	} catch (cause) {
 		if (cause instanceof InvalidSettingsError) throw new UnlistedModelError(cause.message);
 		throw cause;
 	}
-	return (input) => thinking.think(input);
+	return { thinking, models, scope };
 }
 
 // --- the gold as an extractor's answer -------------------------------------------------------------

@@ -13,4 +13,4 @@ The list (`../_test-models/models.ts`, `testModelsB`):
 | `x-ai/grok-4.7`       | Grok 4.7     | x-ai   | standard | tools, search, structured output, AA 35 |
 | `meta/muse-ember`     | Muse Ember   | meta   | economy  | tools, search, structured output, AA 36 |
 
-The key steers it as it does A: `drop:<model-id>`, `fail-list`.
+The key steers it as it does A: `drop:<model-id>`, `fail-list`, `call:<tool>`.

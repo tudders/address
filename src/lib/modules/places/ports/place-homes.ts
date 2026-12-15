@@ -77,12 +77,16 @@ export interface PlaceHomes {
 	profile(placeId: string): Promise<PlaceProfile | null>;
 	/** Most recently active first. */
 	threads(placeId: string, cursor: string | null, limit: number): Promise<Page<Thread>>;
-	/** The thread and its posts in the order received. Null when the thread does not exist. */
+	/**
+	 * The thread and its posts in the order received. Null when the thread does not exist. `after`
+	 * (recall R2, an agent reading a thread again): only posts past that sequence.
+	 */
 	thread(
 		placeId: string,
 		threadId: string,
 		cursor: string | null,
-		limit: number
+		limit: number,
+		after?: number | null
 	): Promise<{ thread: Thread; posts: Page<Post> } | null>;
 	/**
 	 * Creates the thread and its opening post atomically, with one `create` receipt for the thread

@@ -151,6 +151,8 @@ export function actionView(action: Action) {
 		destination: action.destination,
 		initiator: action.initiator,
 		tainted: action.tainted,
+		// The reads its turn used (recall R2, decision 7); empty for an action from before R2.
+		cites: action.cites,
 		status: action.status,
 		reason: action.reason,
 		result: action.result,

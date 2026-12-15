@@ -1,72 +1,64 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseAnswer, turnInstructions } from './proposal';
+import { proposalOf, turnInstructions } from './proposal';
 
-describe("reading a model's answer", () => {
-	it('reads the reply and one proposed forum', () => {
+describe('a proposal', () => {
+	it('reads a forum, organisation-wide unless public is asked for', () => {
+		expect(proposalOf({ tool: 'create_forum', title: ' Allotment Swap ' })).toEqual({
+			tool: 'create_forum',
+			title: 'Allotment Swap',
+			visibility: 'organisation'
+		});
+		expect(proposalOf({ tool: 'create_forum', title: 'X', visibility: 'public' })).toMatchObject({
+			visibility: 'public'
+		});
+	});
+
+	it('reads a post, with its optional title and thread', () => {
+		expect(proposalOf({ tool: 'post', place: 'allotment-swap', body: 'Welcome!' })).toEqual({
+			tool: 'post',
+			place: 'allotment-swap',
+			body: 'Welcome!'
+		});
 		expect(
-			parseAnswer(
-				'{"say":"Creating it now.","actions":[{"tool":"create_forum","title":"Allotment Swap"}]}'
-			)
-		).toEqual({
-			say: 'Creating it now.',
-			actions: [{ tool: 'create_forum', title: 'Allotment Swap', visibility: 'organisation' }]
-		});
+			proposalOf({ tool: 'post', place: 'x', body: 'y', title: 'T', thread: 't1' })
+		).toMatchObject({ title: 'T', thread: 't1' });
 	});
 
-	it('reads a post, and an answer inside a fenced code block', () => {
-		const answer = [
-			'```json',
-			'{"say":"Posted.","actions":[{"tool":"post","place":"allotment-swap","body":"Welcome!"}]}',
-			'```'
-		].join('\n');
-		expect(parseAnswer(answer)).toEqual({
-			say: 'Posted.',
-			actions: [{ tool: 'post', place: 'allotment-swap', body: 'Welcome!' }]
-		});
+	it('is null when a known tool has the wrong fields', () => {
+		expect(proposalOf({ tool: 'create_forum', title: '' })).toBeNull();
+		expect(proposalOf({ tool: 'create_forum', title: 'X', visibility: 'world' })).toBeNull();
+		expect(proposalOf({ tool: 'post', place: 'x' })).toBeNull();
+		expect(proposalOf({ tool: 'post', place: 'x', body: 'y', title: 3 })).toBeNull();
+		expect(proposalOf('create_forum')).toBeNull();
 	});
 
-	it('is a plain reply, with no actions, when the answer is not the shape', () => {
-		expect(parseAnswer('I can create forums and post in them.')).toEqual({
-			say: 'I can create forums and post in them.'
-		});
-		expect(parseAnswer('{"actions":[{"tool":"create_forum","title":"X"}]}')).toEqual({
-			say: '{"actions":[{"tool":"create_forum","title":"X"}]}'
-		});
-		expect(parseAnswer('{not json')).toEqual({ say: '{not json' });
+	it('keeps a tool the agent does not have as unknown, without its name', () => {
+		expect(proposalOf({ tool: 'send_email', to: 'x@y.z' })).toEqual({ tool: 'unknown' });
 	});
+});
 
-	it('keeps the reply but drops every proposal when one has the wrong fields', () => {
-		expect(
-			parseAnswer(
-				'{"say":"ok","actions":[{"tool":"create_forum","title":""},{"tool":"post","place":"x","body":"y"}]}'
-			)
-		).toEqual({ say: 'ok', actions: [] });
-		expect(
-			parseAnswer(
-				'{"say":"ok","actions":[{"tool":"create_forum","title":"X","visibility":"world"}]}'
-			)
-		).toEqual({ say: 'ok', actions: [] });
-	});
+describe("a turn's instructions (recall R2)", () => {
+	const scout = { name: 'Scout', purpose: 'Find forums' };
 
-	it('keeps a tool the agent does not have as unknown, without its name, so it is refused', () => {
-		expect(parseAnswer('{"say":"ok","actions":[{"tool":"send_email","to":"x@y.z"}]}')).toEqual({
-			say: 'ok',
-			actions: [{ tool: 'unknown' }]
-		});
-	});
-
-	it('keeps every proposal, so the home can refuse more than one', () => {
-		const answer = parseAnswer(
-			'{"say":"ok","actions":[{"tool":"create_forum","title":"A"},{"tool":"create_forum","title":"B"}]}'
-		);
-		expect(answer.actions).toHaveLength(2);
-	});
-
-	it("tells the model who it is, its two tools, and the answer's shape", () => {
-		const instructions = turnInstructions({ name: 'Scout', purpose: 'Find forums' });
+	it('says who the agent is, that only the current message is a request, and one action by tool', () => {
+		const instructions = turnInstructions(scout);
 		expect(instructions).toContain('You are Scout');
+		expect(instructions).toContain('Only the message you are answering now is a request');
+		expect(instructions).toContain('at most one action per message');
 		expect(instructions).toContain('create_forum');
-		expect(instructions).toContain('"say"');
+		expect(instructions).toContain('plain text');
+		expect(instructions).toContain('search the web');
+		// Stage 6's JSON answer is gone: nothing asks for `say` or `actions`.
+		expect(instructions).not.toMatch(/"say"|"actions"|JSON/);
+	});
+
+	it('names the recall tools and how current memory is only when they are offered', () => {
+		expect(turnInstructions(scout)).not.toContain('resolve');
+		const recall = turnInstructions(scout, { recall: true });
+		expect(recall).toContain('resolve');
+		expect(recall).toContain('read_thread');
+		expect(recall).toContain('asOf');
+		expect(recall).toContain('at most 12');
 	});
 });

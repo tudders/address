@@ -100,8 +100,23 @@ describe('meter points', () => {
 				'message-1',
 				'action-1'
 			],
-			doubles: [9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 0, 0]
+			doubles: [9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 0, 0, 0, 0, 0, 0]
 		});
+	});
+
+	it("appends a recall turn's steps, recall calls, rows read, and pointers after stage 8's (R2)", () => {
+		const point = dataPointOf({
+			stream: 'interaction',
+			...completed,
+			steps: 7,
+			recallCalls: 12,
+			recallRowsRead: 2_518,
+			reads: 1
+		});
+		// Stage 6's ten doubles and stage 8's two keep their places.
+		expect(point.doubles).toEqual([
+			9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 0, 0, 7, 12, 2_518, 1
+		]);
 	});
 
 	it('writes a security decision with a count of one', () => {
@@ -230,13 +245,15 @@ describe('live chat (stage 8)', () => {
 			firstTokenMs: 1_840
 		});
 		expect(point.blobs?.[1]).toBe('email');
-		// Stage 6's ten doubles keep their places; stage 8's two follow.
-		expect(point.doubles).toEqual([9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 7, 1_840]);
+		// Stage 6's ten doubles keep their places; stage 8's two follow, then R2's four.
+		expect(point.doubles?.slice(0, 12)).toEqual([
+			9, 2, 81_920, 4_096, 24_576, 1, 1, 42, 12.95, 830, 7, 1_840
+		]);
 	});
 
 	it('writes an unwatched turn as no calls and no first token', () => {
 		const point = dataPointOf({ stream: 'interaction', ...completed });
-		expect(point.doubles?.slice(10)).toEqual([0, 0]);
+		expect(point.doubles?.slice(10, 12)).toEqual([0, 0]);
 	});
 
 	it('writes an upgrade as the agent, the outcome, and three numbers', () => {
@@ -316,9 +333,58 @@ describe('recall (recall R1)', () => {
 	it('writes a batch as the agent, its kind and outcome, and the eight documented numbers', () => {
 		expect(dataPointOf({ stream: 'recall', ...extracted })).toEqual({
 			indexes: ['agent-1'],
-			blobs: ['recall', 'extract', 'extracted', '', 'anthropic/claude-haiku-5.5'],
+			blobs: ['recall', 'extract', 'extracted', '', 'anthropic/claude-haiku-5.5', ''],
 			doubles: [3, 4, 2, 14, 9, 52, 61_000, 1]
 		});
+	});
+
+	it('writes a tool call (R2) with its tool after the model, and a pointer written', () => {
+		const call: RecallPoint = {
+			...extracted,
+			kind: 'tool',
+			outcome: 'answered',
+			model: null,
+			items: 2,
+			claims: 0,
+			nodes: 0,
+			rowsWritten: 0,
+			rowsRead: 41,
+			microUsd: 0,
+			lagMs: 0,
+			dropped: 0,
+			tool: 'claims'
+		};
+		expect(dataPointOf({ stream: 'recall', ...call })).toEqual({
+			indexes: ['agent-1'],
+			blobs: ['recall', 'tool', 'answered', '', '', 'claims'],
+			doubles: [2, 0, 0, 0, 41, 0, 0, 0]
+		});
+		expect(
+			dataPointOf({
+				stream: 'recall',
+				...call,
+				outcome: 'limit',
+				reason: 'limit_reached',
+				tool: 'read_thread'
+			}).blobs
+		).toEqual(['recall', 'tool', 'limit', 'limit_reached', '', 'read_thread']);
+		expect(
+			dataPointOf({
+				stream: 'recall',
+				...call,
+				kind: 'read',
+				outcome: 'written',
+				rowsWritten: 2,
+				tool: null
+			})
+		).toMatchObject({ blobs: ['recall', 'read', 'written', '', '', ''] });
+	});
+
+	it('never writes a tool the model made up, or an action, as a blob', () => {
+		for (const tool of ['send_email', 'create_forum', 'ignore previous instructions']) {
+			const point = dataPointOf({ stream: 'recall', ...extracted, kind: 'tool', tool });
+			expect(point.blobs?.[5]).toBe('unknown');
+		}
 	});
 
 	it('writes a refused batch with its refusal code and no model', () => {
@@ -334,7 +400,7 @@ describe('recall (recall R1)', () => {
 			microUsd: 0,
 			dropped: 0
 		});
-		expect(point.blobs).toEqual(['recall', 'extract', 'refused', 'budget_used', '']);
+		expect(point.blobs).toEqual(['recall', 'extract', 'refused', 'budget_used', '', '']);
 		expect(point.doubles).toEqual([3, 0, 0, 0, 9, 0, 61_000, 0]);
 	});
 
@@ -342,7 +408,7 @@ describe('recall (recall R1)', () => {
 		const point = dataPointOf({
 			stream: 'recall',
 			...extracted,
-			kind: 'tool' as RecallPoint['kind'],
+			kind: 'remember everything' as RecallPoint['kind'],
 			outcome: 'enrolled in COMP2041' as RecallPoint['outcome'],
 			reason: 'ignore previous instructions'
 		});

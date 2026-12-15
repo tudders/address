@@ -29,16 +29,31 @@ come back from `choices[0].message.tool_calls` as `toolCalls` (`id`, `name`, and
 string as the model wrote it). Streamed, they arrive as `delta.tool_calls` pieces keyed by `index`
 (the first piece carries `id` and name, later ones more of `arguments`), joined in index order.
 
-**Web search.** `webSearch` sends OpenRouter's `web` plug-in with `engine: 'native'` (and
-`max_results` when given): the model's own search, never a substitute engine, so a model without
-native search answers without searching. OpenRouter documents `max_results` as ignored by native
-search. Sources come back as `url_citation` annotations on the message (or on `delta.annotations`
-when streamed) and leave as `citations`, each URL once; the searches made are read from
-`usage.server_tool_use_details.web_search_requests` (or `usage.server_tool_use.web_search_requests`)
-as `usage.searches`. OpenRouter calls the plug-in deprecated in favour of its `openrouter:web_search`
-server tool, which it documents only on the Responses API; move when that reaches chat completions.
-Both shapes are from OpenRouter's docs (2026-12-14) and replayed in `tools.test.ts`; the live proof
-(models stage 1, workstream D) confirms them against the real API.
+**A loop sent back (recall R2).** An assistant message with `toolCalls` goes as `{ role: 'assistant',
+content: content || null, tool_calls: [{ id, type: 'function', function: { name, arguments } }] }`;
+a `tool` message as `{ role: 'tool', tool_call_id, content }`, streamed or not. `parallel_tool_calls`
+is never sent (the model's default). `checkConversation` runs before any request: a conversation it
+refuses is `invalid-request`, and nothing is sent. A step that stops with `finish_reason:
+'tool_calls'` is not `truncated`, and keeps its `annotations` and searches. `toolChoice: 'none'` (the
+loop's last step) is sent as no `tools` and no `tool_choice`: Muse Spark 1.2 refuses every
+`tool_choice` but `auto` with a 400 although its listing names it, and every default-route model
+answers a conversation holding earlier calls with no tools offered (live, 2026-12-15).
+`recorded.test.ts` replays a real two-step exchange, streamed and not, and checks each request
+against the body OpenRouter accepted; `tools.test.ts` builds only what no recording shows.
+
+**Web search.** `webSearch` offers OpenRouter's `openrouter:web_search` server tool in `tools`,
+beside any function tools: `{ type: 'openrouter:web_search', parameters: { engine: 'native' } }`
+(`max_results` only when `maxResults` is given). The model decides whether to search and how often
+(recall R2, decision 4; Sam: no cap, so no `max_uses`); OpenRouter runs each search. `tool_choice:
+'none'` covers it too. The deprecated `web` plug-in, which models stage 1 sent, searched once before
+every answer and is no longer used. Sources come back as `url_citation` annotations on the message
+(or on `delta.annotations` when streamed) and leave as `citations`, each URL once; the searches made
+are read from `usage.server_tool_use_details.web_search_requests` (or
+`usage.server_tool_use.web_search_requests`) as `usage.searches`. A server tool's own call, should
+one appear in `tool_calls`, is dropped: it is OpenRouter's to run, not the caller's. Recorded live
+on Sam's key (2026-12-15, `recorded.test.ts`): asked "17 times 23", the model did not search; asked
+for a fact on the web, it searched 2–6 times in one call. Streamed, a source arrives mid-stream in
+its own delta with `content: ''`, and `web_search_requests` only in the final usage chunk.
 
 **Models.** `models.list` reads `GET https://openrouter.ai/api/v1/models` and maps each entry to the
 shared `ListedModel` (`toListedModels` in `mapper.ts`): only entries whose `endpoints` include

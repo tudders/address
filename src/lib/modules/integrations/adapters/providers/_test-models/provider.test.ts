@@ -163,6 +163,77 @@ describe('test-models-a', () => {
 		});
 	});
 
+	describe('a tool loop, steered by call:<tool> (recall R2)', () => {
+		const tools = [
+			{ name: 'claims', parameters: { type: 'object', properties: {} } },
+			{ name: 'post', parameters: { type: 'object', properties: {} } }
+		];
+		const converse = (apiKey: string, input: Record<string, unknown>) =>
+			run('a', apiKey, 'chat.converse', {
+				model: 'anthropic/claude-haiku-5.5',
+				messages,
+				tools,
+				...input
+			});
+
+		it('calls the steered tool, with no text, when it is offered', async () => {
+			const result = await converse('k call:claims', {});
+
+			expect(result).toEqual({
+				ok: true,
+				value: expect.objectContaining({
+					text: '',
+					toolCalls: [{ id: 'call-1', name: 'claims', arguments: '{}' }]
+				})
+			});
+		});
+
+		it('names the tool and its answer once the answer comes back', async () => {
+			const result = await converse('k call:claims', {
+				messages: [
+					...messages,
+					{
+						role: 'assistant',
+						content: '',
+						toolCalls: [{ id: 'call-1', name: 'claims', arguments: '{}' }]
+					},
+					{ role: 'tool', toolCallId: 'call-1', content: '{"rows":[{"due":"30 Jan"}]}' }
+				]
+			});
+
+			expect(result).toMatchObject({
+				ok: true,
+				value: {
+					text: 'Claude Haiku 5.5 (anthropic/claude-haiku-5.5) called claims: "{"rows":[{"due":"30 Jan"}]}"'
+				}
+			});
+			expect(result.ok && result.value).not.toHaveProperty('toolCalls');
+		});
+
+		it('answers in text when the tool is not offered, the choice is none, or nothing is steered', async () => {
+			for (const [apiKey, input] of [
+				['k call:read_thread', {}],
+				['k call:claims', { toolChoice: 'none' }],
+				['k', {}]
+			] as const) {
+				const result = await converse(apiKey, input);
+				expect(result).toMatchObject({
+					ok: true,
+					value: { text: 'Claude Haiku 5.5 (anthropic/claude-haiku-5.5) answered: "Hello Scout"' }
+				});
+				expect(result.ok && result.value).not.toHaveProperty('toolCalls');
+			}
+		});
+
+		it('refuses a tool message that answers no call', async () => {
+			const result = await converse('k', {
+				messages: [...messages, { role: 'tool', toolCallId: 'call-1', content: '{}' }]
+			});
+
+			expect(result).toMatchObject({ ok: false, error: { code: 'invalid-request' } });
+		});
+	});
+
 	it('refuses a model it does not serve, a dropped one, and the image-only one', async () => {
 		for (const [apiKey, model] of [
 			['k', 'openai/gpt-6.2-sol'],

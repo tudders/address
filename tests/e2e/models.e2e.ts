@@ -308,7 +308,7 @@ test.describe('at narrow width', () => {
 });
 
 // 3. Defaults follow the rule (definition of done 3).
-test('with nothing chosen, every task shows its default, and plan’s needs structured output', async ({
+test('with nothing chosen, every task shows its default, drawn cheapest first', async ({
 	page
 }) => {
 	await signInFresh(page);
@@ -321,7 +321,8 @@ test('with nothing chosen, every task shows its default, and plan’s needs stru
 	}
 	const plan = await routeOf(page, 'plan');
 	expect(plan.length).toBeGreaterThan(1);
-	// Claude Opus 4.1 cannot answer in a set structure: never in plan's default.
+	// Claude Opus 4.1 is not an economy model: never in plan's default. (Since recall R2 plan no
+	// longer needs structured output, decision 10, so this is the tier rule, not a capability.)
 	expect(plan).not.toContain(opus41.id);
 	expect(plan).not.toContain(imageOnly);
 	// A second maker among the fallbacks.
@@ -336,7 +337,7 @@ test('with nothing chosen, every task shows its default, and plan’s needs stru
 });
 
 // 4. Choosing (definition of done 3). A chat turn thinks on the `plan` route (agents stage 6).
-test('an owner orders models for a task, is refused a model without what plan needs, and is answered by the first', async ({
+test('an owner orders models for a task, may give plan a model without structured output, and is answered by the first', async ({
 	page
 }) => {
 	await signInFresh(page);
@@ -358,12 +359,16 @@ test('an owner orders models for a task, is refused a model without what plan ne
 	await saveSettings(page);
 	await expect(notice(page)).toContainText('Saved.');
 
-	// A model that cannot answer in a set structure is refused for plan, and nothing is saved.
+	// Recall R2, decision 10: a turn acts through native tool calls and answers in plain text, so a
+	// model that cannot answer in a set structure is no longer refused for plan.
 	await editRoute(page, 'plan', [opus41, sonnet, haiku]);
 	await saveSettings(page);
-	await expect(page.getByRole('alert')).toContainText(
-		"This model can't answer in the structure plan needs."
-	);
+	await expect(notice(page)).toContainText('Saved.');
+	await page.reload();
+	expect(await routeOf(page, 'plan')).toEqual([opus41.id, sonnet.id, haiku.id]);
+	await editRoute(page, 'plan', [sonnet, haiku]);
+	await saveSettings(page);
+	await expect(notice(page)).toContainText('Saved.');
 	await page.reload();
 	expect(await routeOf(page, 'plan')).toEqual([sonnet.id, haiku.id]);
 

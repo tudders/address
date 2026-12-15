@@ -1,3 +1,4 @@
+import type { Citation, ToolCall } from '../../domain/model';
 import { usdToMicro } from '../../domain/money';
 import type {
 	GatewayFailureKind,
@@ -25,12 +26,15 @@ interface Conversation {
 	text: string;
 	model: string;
 	truncated?: boolean;
+	toolCalls?: ToolCall[];
+	citations?: Citation[];
 	usage: {
 		inputTokens: number;
 		outputTokens: number;
 		cachedInputTokens: number;
 		cacheWriteTokens: number;
 		costUsd?: number;
+		searches?: number;
 	};
 }
 
@@ -66,6 +70,15 @@ export function createConnectionGateway(
 				sealed: request.key.sealed,
 				model: request.model.id,
 				messages: request.messages,
+				// Recall R2: the tools, and whether this step may call one. A choice means nothing without them.
+				...(request.tools && request.tools.length > 0
+					? {
+							tools: request.tools,
+							...(request.toolChoice ? { toolChoice: request.toolChoice } : {})
+						}
+					: {}),
+				// Recall R2, decision 4: search offered with the provider's defaults; the model decides.
+				...(request.webSearch ? { webSearch: {} } : {}),
 				maxTokens: request.maxOutputTokens,
 				...(request.reasoning ? { reasoning: request.reasoning } : {}),
 				requestId: request.requestId,
@@ -93,7 +106,7 @@ export function createConnectionGateway(
 
 			// The whole output, validated by the executor and equal to anything it streamed.
 			const conversation = result.value as Conversation;
-			const { costUsd, ...tokens } = conversation.usage;
+			const { costUsd, searches, ...tokens } = conversation.usage;
 			// Cut off at the token limit: incomplete, or empty when reasoning used it all. Never an answer;
 			// it was paid for, and the next model in the route may fit.
 			if (conversation.truncated) {
@@ -111,10 +124,9 @@ export function createConnectionGateway(
 				tokens,
 				reportedCostMicroUsd: costUsd === undefined ? null : usdToMicro(costUsd),
 				servedBy: conversation.model || request.model.id,
-				// Recall R2, workstream A: read `toolCalls`, `citations`, and `usage.searches` back.
-				toolCalls: [],
-				citations: [],
-				searches: null
+				toolCalls: conversation.toolCalls ?? [],
+				citations: conversation.citations ?? [],
+				searches: searches ?? null
 			};
 		}
 	};

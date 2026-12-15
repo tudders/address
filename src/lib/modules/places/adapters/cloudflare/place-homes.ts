@@ -10,7 +10,8 @@ export function createPlaceHomes(namespace: Env['PLACE_HOME']): PlaceHomes {
 		open: (opening) => home(opening.placeId).open(opening),
 		profile: (placeId) => home(placeId).profile(),
 		threads: (placeId, cursor, limit) => home(placeId).threads(cursor, limit),
-		thread: (placeId, threadId, cursor, limit) => home(placeId).thread(threadId, cursor, limit),
+		thread: (placeId, threadId, cursor, limit, after) =>
+			home(placeId).thread(threadId, cursor, limit, after ?? null),
 		startThread: (placeId, start) => home(placeId).startThread(start),
 		reply: (placeId, reply) => home(placeId).reply(reply),
 		receipts: (placeId, limit) => home(placeId).receipts(limit)

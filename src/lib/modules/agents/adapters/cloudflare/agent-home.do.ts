@@ -6,7 +6,8 @@ import type { ApprovalDecision, ApprovalStatus } from '../../domain/approval';
 import type { InboxQuery } from '../../domain/item';
 import { liveViewerHeader } from '../../domain/live';
 import type { ResolvedProposal } from '../../domain/proposal';
-import type { ExtractionWrite } from '../../domain/recall';
+import type { CitedRead, ExtractionWrite, RecallChange, TurnRecall } from '../../domain/recall';
+import type { RecallCall } from '../../domain/turn-tools';
 import type { TurnOutcome } from '../../domain/message';
 import type { TurnContext } from '../../domain/turn';
 import type {
@@ -17,12 +18,13 @@ import type {
 	HomePost,
 	HookDeliveryInput,
 	HookIssue,
-	MailSeen
+	MailSeen,
+	RecallFixtureOptions
 } from '../../ports/agent-homes';
 import type { AgentDirectory } from '../../ports/agent-directory';
 import type { ExtractPointer } from '../../ports/extract-homes';
 import type { Interpreter } from '../../ports/interpreter';
-import type { StreamChunk } from '../../ports/turn-homes';
+import type { ReadRecord, StreamChunk, TurnNotes } from '../../ports/turn-homes';
 import type { Turns } from '../../ports/turns';
 import { createAgentDirectory } from '../d1/agent-directory';
 import { AgentStore } from './agent-store';
@@ -42,6 +44,8 @@ import {
 	watching
 } from './live-sockets';
 import { handOnDelayOf, queueExtract } from './queue-extract';
+// Test only: run by `loadRecallFixture`, which refuses unless APP_ENV is test.
+import { loadFixture } from './recall-fixture.testing';
 import { queueTurns, type TurnMessage } from './queue-turns';
 
 /**
@@ -139,6 +143,19 @@ export class AgentHome extends DurableObject<Env> {
 		if (!this.interpreter) return;
 		const due = this.store.interpretDue(this.handOnDelayMs);
 		if (due !== null) await this.armDelivery(Math.max(due, Date.now()));
+	}
+
+	/**
+	 * Arms the alarm for the backlog (recall R2): at once when a gap or history batch can be handed
+	 * on (or history's items are still being counted), else when a pause ends or a gap's turn comes.
+	 * After a write-back, a refusal, or a settings change: nothing else wakes the backlog. Reads only.
+	 */
+	private async armBacklog(): Promise<void> {
+		if (!this.interpreter) return;
+		const now = Date.now();
+		const step = this.store.backlogStep(now);
+		if (step.kind !== 'none' || step.count) await this.armDelivery(now);
+		else if (step.due !== null) await this.armDelivery(Math.max(step.due, now));
 	}
 
 	/** Null when the caller's organisation owns this home; otherwise why not. */
@@ -396,10 +413,10 @@ export class AgentHome extends DurableObject<Env> {
 	 * How a turn answered by the consumer comes home: a plain reply, a refusal, or a failure.
 	 * Idempotent: a message settles once, and a repeat changes nothing.
 	 */
-	async settle(messageId: string, outcome: TurnOutcome) {
+	async settle(messageId: string, outcome: TurnOutcome, notes: TurnNotes | null = null) {
 		if (!this.born) return null;
 		try {
-			return await this.store.settle(messageId, outcome, new Date());
+			return await this.store.settle(messageId, outcome, new Date(), notes);
 		} finally {
 			this.publish();
 		}
@@ -423,20 +440,33 @@ export class AgentHome extends DurableObject<Env> {
 	}
 
 	/** Records a turn's proposed action before anything is dispatched (ADR 0005 rule 5b). */
-	async propose(messageId: string, proposals: readonly ResolvedProposal[], tainted: boolean) {
+	async propose(
+		messageId: string,
+		proposals: readonly ResolvedProposal[],
+		tainted: boolean,
+		extras: {
+			readonly cites: readonly CitedRead[];
+			readonly recall: TurnRecall | null;
+		} | null = null
+	) {
 		if (!this.born) return null;
 		try {
-			return await this.store.propose(messageId, proposals, tainted, new Date());
+			return await this.store.propose(messageId, proposals, tainted, new Date(), extras);
 		} finally {
 			this.publish();
 		}
 	}
 
 	/** Records what became of a dispatched action, once, with its receipt and the agent's reply. */
-	async complete(actionId: string, outcome: ActionOutcome, say: string) {
+	async complete(
+		actionId: string,
+		outcome: ActionOutcome,
+		say: string,
+		recall: TurnRecall | null = null
+	) {
 		if (!this.born) return null;
 		try {
-			const completed = await this.store.complete(actionId, outcome, say, new Date());
+			const completed = await this.store.complete(actionId, outcome, say, new Date(), recall);
 			// The action's reply is extracted (recall R1): the alarm hands it on.
 			if (completed) await this.armHandOn();
 			return completed;
@@ -462,10 +492,75 @@ export class AgentHome extends DurableObject<Env> {
 	async recordExtraction(write: ExtractionWrite) {
 		if (!this.born) return null;
 		try {
-			return this.store.recordExtraction(write);
+			const recorded = this.store.recordExtraction(write);
+			// A backlog batch written back (recall R2): the next one, if any, is handed on now.
+			if (recorded) await this.armBacklog();
+			return recorded;
 		} finally {
 			this.publish();
 		}
+	}
+
+	// The recall RPCs (recall R2). `recall` and `recordRead` are the turns consumer's, by agent id;
+	// `recallStatus` and `changeRecall` are owner-scoped; `loadRecallFixture` is test only.
+
+	/** One recall call of a turn: read-only, so nothing is published. */
+	async recall(_turnId: string, call: RecallCall) {
+		if (!this.born) return null;
+		return this.store.recallAnswer(call);
+	}
+
+	/** A thread a turn read: its pointer and topics, once per (turn, address, version). */
+	async recordRead(read: ReadRecord) {
+		if (!this.born) return null;
+		return this.store.recordRead(read);
+	}
+
+	async recallStatus(organizationId: string) {
+		return this.refusal(organizationId) ?? this.store.recallStatus(new Date());
+	}
+
+	/** An admin's change (the route checked `agent: manage`). The backlog may now have work. */
+	async changeRecall(organizationId: string, change: RecallChange, by: string) {
+		const refused = this.refusal(organizationId);
+		if (refused) return refused;
+		const status = this.store.changeRecall(change, by, new Date());
+		if (!status) return 'not_found' as const;
+		// Recall on again, or history on: whatever waits is handed on by the alarm.
+		await this.armHandOn();
+		await this.armBacklog();
+		return status;
+	}
+
+	/**
+	 * Test only: R1's fixture, through the home's own write paths. Refused (throws) unless this
+	 * Worker runs with `APP_ENV=test`, whatever the route checked, so no other environment runs the
+	 * fixture's code.
+	 */
+	async loadRecallFixture(organizationId: string, options: RecallFixtureOptions) {
+		if ((this.env as { APP_ENV?: string }).APP_ENV !== 'test') {
+			throw new Error('The recall fixture loads only where APP_ENV is test.');
+		}
+		const refused = this.refusal(organizationId);
+		if (refused) return refused;
+		try {
+			return (await this.store.loadRecallFixture(options, loadFixture)) ?? 'not_found';
+		} finally {
+			this.publish();
+		}
+	}
+
+	/**
+	 * The consumer could not extract a batch (recall R2): a gap or history batch is no longer out,
+	 * and history pauses. The backlog is looked at again for when it may go on.
+	 */
+	async extractionRefused(
+		pointer: ExtractPointer,
+		reason: 'budget_used' | 'no_key' | 'failed'
+	): Promise<void> {
+		if (!this.born) return;
+		this.store.extractionRefused(pointer, reason, new Date());
+		await this.armBacklog();
 	}
 
 	/** What the birth recorded, for a birth that threw after the home may have committed. */

@@ -69,3 +69,4 @@ export { liveCloseCodes, liveRules, type LiveCloseReason, type LiveFrame } from 
 
 export { default as AgentDirectory } from './ui/agent-directory.svelte';
 export { default as AgentHomeView } from './ui/agent-home.svelte';
+export { default as AgentMemoryView } from './ui/agent-memory.svelte';

@@ -66,7 +66,8 @@ describe('chat.converse', () => {
 		};
 		expect(input.parse(traced).ok).toBe(true);
 		expect(input.parse({ ...traced, trace: { ...traced.trace, secret: 'x' } }).ok).toBe(false);
-		expect(input.parse({ model: 'x/y', messages: [{ role: 'tool', content: 'x' }] }).ok).toBe(
+		// `tool` joined the roles in recall R2; an unknown role is still refused.
+		expect(input.parse({ model: 'x/y', messages: [{ role: 'function', content: 'x' }] }).ok).toBe(
 			false
 		);
 	});

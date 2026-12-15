@@ -191,6 +191,12 @@
 									<span data-testid="usage-outcome">{record.outcome}</span>
 									<span class="text-muted-foreground">{record.task}</span>
 									{#if record.model}<code class="text-xs">{record.model}</code>{/if}
+									{#if record.calls > 1}
+										<!-- A thought with tools: several model calls on one reservation (recall R2). -->
+										<span class="text-muted-foreground tabular-nums" data-testid="usage-calls"
+											>{record.calls} calls</span
+										>
+									{/if}
 									<span class="ml-auto tabular-nums">{formatUsd(record.costMicroUsd)}</span>
 									{#if why(record)}
 										<span class="w-full text-xs text-muted-foreground">{why(record)}</span>

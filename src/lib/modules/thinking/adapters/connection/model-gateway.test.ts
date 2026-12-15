@@ -57,7 +57,7 @@ describe('the gateway over a model key', () => {
 			tokens: { inputTokens: 12, outputTokens: 3, cachedInputTokens: 0, cacheWriteTokens: 0 },
 			reportedCostMicroUsd: 3,
 			servedBy: 'anthropic/claude-haiku-5.5',
-			// Recall R2 (workstream A reads them back from the output).
+			// Recall R2: none made, none cited, no searches reported.
 			toolCalls: [],
 			citations: [],
 			searches: null
@@ -226,5 +226,81 @@ describe('the gateway over a model key', () => {
 			connections({ ok: false, error: { code, message: 'nope', retryable: false } })
 		);
 		expect(await gateway.complete(request)).toMatchObject({ ok: false, kind });
+	});
+
+	it('sends the tools, the choice, and a loop back, and reads the calls and sources (recall R2)', async () => {
+		const wire = connections({
+			ok: true,
+			value: {
+				text: '',
+				model: haiku.id,
+				toolCalls: [{ id: 'c2', name: 'claims', arguments: '{"subject":"course:art"}' }],
+				citations: [{ url: 'https://example.org/maths', title: 'Deadlines' }],
+				usage: {
+					inputTokens: 900,
+					outputTokens: 20,
+					cachedInputTokens: 0,
+					cacheWriteTokens: 0,
+					searches: 1
+				}
+			}
+		});
+		const tools = [{ name: 'claims', description: 'Facts.', parameters: { type: 'object' } }];
+		const messages = [
+			{ role: 'user' as const, content: 'When is Maths due?' },
+			{
+				role: 'assistant' as const,
+				content: '',
+				toolCalls: [{ id: 'c1', name: 'claims', arguments: '{"subject":"course:maths"}' }]
+			},
+			{ role: 'tool' as const, toolCallId: 'c1', content: '{"rows":[]}' }
+		];
+
+		const answer = await createConnectionGateway(wire).complete({
+			...request,
+			messages,
+			tools,
+			toolChoice: 'auto'
+		});
+
+		expect(wire.converse.mock.calls[0][0]).toMatchObject({ messages, tools, toolChoice: 'auto' });
+		expect(answer).toMatchObject({
+			ok: true,
+			toolCalls: [{ id: 'c2', name: 'claims', arguments: '{"subject":"course:art"}' }],
+			citations: [{ url: 'https://example.org/maths', title: 'Deadlines' }],
+			searches: 1
+		});
+	});
+
+	it('sends no tools and no choice when none are offered', async () => {
+		const wire = connections({
+			ok: true,
+			value: {
+				text: 'Hi.',
+				model: haiku.id,
+				usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 }
+			}
+		});
+
+		await createConnectionGateway(wire).complete({ ...request, toolChoice: 'none' });
+
+		expect(wire.converse.mock.calls[0][0]).not.toHaveProperty('tools');
+		expect(wire.converse.mock.calls[0][0]).not.toHaveProperty('toolChoice');
+	});
+
+	it('offers web search with the provider’s defaults, and only when asked', async () => {
+		const value = {
+			text: 'Hi.',
+			model: haiku.id,
+			usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0 }
+		};
+		const wire = connections({ ok: true, value });
+		const gateway = createConnectionGateway(wire);
+
+		await gateway.complete({ ...request, webSearch: true });
+		await gateway.complete(request);
+
+		expect(wire.converse.mock.calls[0][0]).toMatchObject({ webSearch: {} });
+		expect(wire.converse.mock.calls[1][0]).not.toHaveProperty('webSearch');
 	});
 });

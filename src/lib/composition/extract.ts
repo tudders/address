@@ -21,11 +21,18 @@
 // A model call that failed, or answered something that is not the shape, throws so the Queue
 // retries it. On the final attempt, and whenever thinking refuses (no key, the day's budget spent),
 // nothing is written back and the batch is acknowledged: `extracted_through` stalls before it, and
-// that lag is what the item view and the meter show until R2's backlog fills it.
+// that lag is what the item view and the meter show until the backlog re-hands it (recall R2).
+//
+// Recall R2 (decision 14): a pointer may be a `gap` (a stalled range re-handed) or `history` (the
+// backlog, newest first). Those think with `budgetShare: 0.5`, so the backlog never spends the half
+// of a day's budget turns need, and are metered as kind `backlog`. Whenever a batch is not
+// extracted, the home is told (`extractionRefused`): a history batch pauses the backlog to the next
+// day, and a gap waits for the next day's re-hand.
 
 import {
 	droppedCount,
 	extractHomesFor,
+	recallRules,
 	validateExtraction,
 	type ExtractableItem,
 	type ExtractHomes,
@@ -242,13 +249,19 @@ export async function consumeExtraction(
 ): Promise<RecallOutcome> {
 	const { homes, meters } = ports;
 	let batch: ExtractionBatch | null = null;
+	const backlog = pointer.range === 'gap' || pointer.range === 'history';
+	/** Tells the home a batch was not extracted (0 or 1 row); a `new` batch stalls, as in R1. */
+	const refused = async (reason: 'budget_used' | 'no_key' | 'failed') => {
+		if (pointer.range === undefined || pointer.range === 'new') return;
+		await homes.extractionRefused(pointer.agentId, pointer, reason);
+	};
 	const point = (fields: Partial<RecallPoint> & Pick<RecallPoint, 'outcome'>): RecallOutcome => {
 		const items = batch?.items ?? [];
 		const oldest = Math.min(...items.map((item) => new Date(item.receivedAt).getTime()));
 		const lagMs = Number.isFinite(oldest) ? Math.max(0, ports.now().getTime() - oldest) : 0;
 		meters.recall({
 			agentId: pointer.agentId,
-			kind: 'extract',
+			kind: backlog ? 'backlog' : 'extract',
 			reason: null,
 			model: null,
 			items: items.length,
@@ -290,14 +303,18 @@ export async function consumeExtraction(
 			agent: agentRefOf(batch),
 			task: 'extract',
 			messages: extractionPrompt(batch),
-			causeId: `extract:${batch.from}-${batch.to}`
+			causeId: `extract:${batch.from}-${batch.to}`,
+			// The backlog never reaches the half of a day's budget turns need (decision 9).
+			...(backlog ? { budgetShare: recallRules.backlogBudgetShare } : {})
 			// No `onText`: an extraction is never streamed (handover row 4).
 		});
 		if (!thought.ok) {
 			// Down, rate-limited, or the ledger unreachable: the Queue tries again. No key, no
 			// budget, or a refusal no retry can change: nothing is written, and the lag shows.
 			if (thought.refusal.retryable) throw new Retry(thought.refusal.code);
-			return point({ outcome: 'refused', reason: thought.refusal.code });
+			const code = thought.refusal.code;
+			await refused(code === 'budget_used' || code === 'no_key' ? code : 'failed');
+			return point({ outcome: 'refused', reason: code });
 		}
 
 		const model = thought.model;
@@ -321,6 +338,12 @@ export async function consumeExtraction(
 		if (!delivery.final) throw cause;
 		console.error('extract: the last attempt failed; nothing was written', failureOf(cause));
 		const retry = cause instanceof Retry ? cause : null;
+		try {
+			await refused('failed');
+		} catch (unreached) {
+			// The home is down too: the gap or history batch is taken as lost after a day.
+			console.error('extract: could not tell the home', failureOf(unreached));
+		}
 		return point({
 			outcome: 'failed',
 			reason: retry?.reason ?? 'models_failed',

@@ -1,0 +1,48 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"[encrypted reasoning, scrubbed]","format":"unknown","id":"rs_scrubbed","index":0}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"I'll look up the latest stable version of Svelte.","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+: OPENROUTER PROCESSING
+
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"[encrypted reasoning, scrubbed]","format":"unknown","id":"rs_scrubbed","index":1}]},"finish_reason":null,"native_finish_reason":null}]}
+
+: OPENROUTER PROCESSING
+
+: OPENROUTER PROCESSING
+
+: OPENROUTER PROCESSING
+
+: OPENROUTER PROCESSING
+
+: OPENROUTER PROCESSING
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.encrypted","data":"[encrypted reasoning, scrubbed]","format":"unknown","id":"rs_scrubbed","index":2}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"\n\nThe latest stable version of the","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":" Svelte JavaScript framework","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":" is 5.61.1, published on December 15, 202","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"6","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":" with","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","annotations":[{"type":"url_citation","url_citation":{"url":"https://JavaScriptlibraries.com/package/svelte","title":"svelte npm 5.61.0 — Cybernetically enhanced web apps","start_index":0,"end_index":102}}]},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":" the \"","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"Latest version\" listed as 5.61.1","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":".","role":"assistant"},"finish_reason":null,"native_finish_reason":null}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","choices":[{"index":0,"delta":{"content":"","role":"assistant","reasoning":null},"finish_reason":"stop","native_finish_reason":"completed"}]}
+
+data: {"id":"gen-recorded-3","object":"chat.completion.chunk","created":1797330000,"model":"meta/muse-spark-1.2-contributor","provider":"Meta","service_tier":"default","choices":[{"index":0,"delta":{"content":"","role":"assistant"},"finish_reason":"stop","native_finish_reason":"completed"}],"usage":{"prompt_tokens":9737,"completion_tokens":501,"total_tokens":10238,"cost":0.008114182,"is_byok":false,"prompt_tokens_details":{"cached_tokens":4691,"cache_write_tokens":0,"audio_tokens":0,"video_tokens":0},"cost_details":{"upstream_inference_cost":0.008114182,"upstream_inference_prompt_cost":0.000513982,"upstream_inference_completions_cost":0.0001002},"completion_tokens_details":{"reasoning_tokens":199,"image_tokens":0,"audio_tokens":0},"server_tool_use_details":{"web_search_requests":3}}}
+
+data: [DONE]
+

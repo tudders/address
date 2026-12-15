@@ -1,4 +1,4 @@
-import { alwaysHubs, recallRules } from '../../domain/recall';
+import { alwaysHubs, defaultStoredRecallSettings, recallRules } from '../../domain/recall';
 
 // Recall's tables inside one agent's home (features/agents/recall, R1). Home migration 11 in
 // `agent-store.ts` runs `recallMigration`; this file is their one description.
@@ -38,7 +38,11 @@ export const recallMeta = {
 	recallSince: 'recall_since',
 	extractorVersion: 'extractor_version',
 	extractedAhead: 'extracted_ahead',
-	interpretedThrough: 'interpreted_through'
+	interpretedThrough: 'interpreted_through',
+	/** The owner's settings (recall R2): one JSON row, `StoredRecallSettings`. Absent: the defaults. */
+	settings: 'recall_settings',
+	/** The backlog's hand-on side (recall R2): one JSON row, `Backlog`. Absent: nothing handed. */
+	backlog: 'recall_backlog'
 } as const;
 
 const setMeta = `INSERT INTO meta (key, value) VALUES (?, ?)
@@ -128,6 +132,33 @@ export const recallMigration: readonly (string | ((sql: Sql) => void))[] = [
 	`CREATE TABLE day_n (day INTEGER PRIMARY KEY, n INTEGER NOT NULL)`
 ];
 
+/**
+ * Home migration 12 (recall R2). Two nullable columns: no row is rewritten, no index is added, so no
+ * write moves.
+ *
+ * - `action.cites` (decisions 7 and 8): the reads an action's turn used, JSON `CitedRead[]`,
+ *   written in `propose`'s insert (0 extra rows).
+ * - `entity.label_by` (rule 5d): who wrote the words a node's label came from, `<trust> <author>`
+ *   of the item that gave it, written with the label (0 extra rows). A recall answer quotes a label
+ *   inline only when they are an owner's or the agent's own (`quoteOf`); a label with none (from
+ *   before this migration) is someone else's, a content piece.
+ * - `read_ptr.meta`: the forum's label and the pointer's topics (`[id, key]` pairs), JSON, written in
+ *   its insert (0 extra rows). `mention` is keyed `(e, src)`, so a pointer's own topics could only
+ *   be read back by scanning it; and a `reads` or `cause` answer names forums and topics by key, so
+ *   with them here a pointer answers from its own row, with no node read (tier 1's ≤ 10 rows read).
+ */
+export const recallMigration12: readonly string[] = [
+	`ALTER TABLE action ADD COLUMN cites TEXT`,
+	`ALTER TABLE entity ADD COLUMN label_by TEXT`,
+	`ALTER TABLE read_ptr ADD COLUMN meta TEXT`,
+	// The settings and the backlog's rows, as their defaults: written once here, so changing a
+	// setting and handing a backlog batch on update one row each, never insert it with its key.
+	`INSERT INTO meta (key, value) VALUES ('recall_settings', '${JSON.stringify(defaultStoredRecallSettings)}')
+	 ON CONFLICT (key) DO NOTHING`,
+	`INSERT INTO meta (key, value) VALUES ('recall_backlog', '{}')
+	 ON CONFLICT (key) DO NOTHING`
+];
+
 /** The home's always-hubs from its profile row: the owner who birthed it (when known), and itself. */
 export function hubKeys(profile: { agent_id: string; born_by: string | null }): string[] {
 	return [
@@ -145,10 +176,16 @@ export type NodeRow = {
 	kind: string;
 	label: string | null;
 	hub: number;
+	/** Home migration 12: `<trust> <author>` of the item the label came from; null when unknown. */
+	label_by: string | null;
 };
 
 /** The columns of a `NodeRow`, the kind cut from the key (`person` for `person:bob@example.com`). */
-export const nodeColumns = `id, key, substr(key, 1, instr(key, ':') - 1) AS kind, label, hub`;
+export const nodeColumns = `id, key, substr(key, 1, instr(key, ':') - 1) AS kind, label, hub, label_by`;
+
+/** `entity.label_by` for words an item's author wrote, with the item's trust. */
+export const labelByOf = (item: { trust: string; author: string }) =>
+	`${item.trust} ${item.author}`;
 
 export type ClaimRow = {
 	s: number;
@@ -178,20 +215,41 @@ export type ExtractionRow = {
 	nodes: string | null;
 };
 
-/** `extracted_through`: how far extraction has written back, and the last claim id given. */
+/**
+ * `extracted_through`: how far extraction has written back, and the last claim id given. Since
+ * recall R2 it also holds the backlog's write-back side, so a history batch written back writes this
+ * one row, as a new batch does (plan, "Owner settings and the backlog": 2 fixed rows a batch):
+ * `back`, the lowest `n` written back going down (null before any: `recall_since + 1`), and `done`,
+ * the backlog items written back that the policy extracts.
+ */
 export interface Watermark {
 	readonly through: number;
 	readonly claimId: number;
+	readonly back?: number | null;
+	readonly done?: number;
 }
 
-/** Reads the stored watermark: JSON `[through, claimId]`, or a bare number (nothing else wrote it). */
+/**
+ * Reads the stored watermark: JSON `[through, claimId]` or `[through, claimId, back, done]`, or a
+ * bare number (nothing else wrote it).
+ */
 export function watermarkOf(value: unknown): Watermark {
 	if (typeof value === 'number') return { through: value, claimId: 0 };
 	if (typeof value === 'string') {
 		try {
-			const pair = JSON.parse(value) as unknown;
-			if (Array.isArray(pair) && pair.length === 2 && pair.every(Number.isSafeInteger)) {
-				return { through: pair[0], claimId: pair[1] };
+			const list = JSON.parse(value) as unknown;
+			if (Array.isArray(list) && list.length === 2 && list.every(Number.isSafeInteger)) {
+				return { through: list[0], claimId: list[1] };
+			}
+			if (
+				Array.isArray(list) &&
+				list.length === 4 &&
+				Number.isSafeInteger(list[0]) &&
+				Number.isSafeInteger(list[1]) &&
+				(list[2] === null || Number.isSafeInteger(list[2])) &&
+				Number.isSafeInteger(list[3])
+			) {
+				return { through: list[0], claimId: list[1], back: list[2], done: list[3] };
 			}
 		} catch {
 			// fall through: nothing readable is nothing written back
@@ -200,7 +258,83 @@ export function watermarkOf(value: unknown): Watermark {
 	return { through: 0, claimId: 0 };
 }
 
-export const watermarkValue = (mark: Watermark) => JSON.stringify([mark.through, mark.claimId]);
+/** As stored: the R1 pair until the backlog has written something back. */
+export const watermarkValue = (mark: Watermark) =>
+	JSON.stringify(
+		(mark.back ?? null) === null && !mark.done
+			? [mark.through, mark.claimId]
+			: [mark.through, mark.claimId, mark.back ?? null, mark.done ?? 0]
+	);
+
+/** Whether two watermarks are the same row. */
+export const sameWatermark = (a: Watermark, b: Watermark) =>
+	watermarkValue(a) === watermarkValue(b);
+
+/**
+ * The backlog's hand-on side (recall R2, decision 14), one `meta` row (`recall_backlog`), written
+ * when a gap or history batch is handed on, refused, or counted. Its write-back side is in the
+ * watermark row.
+ */
+export interface Backlog {
+	/** The lowest `n` handed on going down; null before any. A history batch is out while it is below `back`. */
+	readonly handed: number | null;
+	/** When it was handed on (epoch ms); null when none is out. One out a day longer is taken as lost. */
+	readonly handedAt: number | null;
+	/** The gap batch out, `[from, to, handedAt]`; it is done once the watermark or `extracted_ahead` covers it. */
+	readonly gap: readonly [number, number, number] | null;
+	/** The UTC day gaps were last re-handed, and the lowest `n` handed that day: each once a day. */
+	readonly gapDay: number | null;
+	readonly gapBelow: number | null;
+	/** No backlog batch is handed on before this (epoch ms): the next UTC day after a refusal. */
+	readonly pausedUntil: number | null;
+	/** With a `no_key` pause: the settings' `updatedAt` then. A settings change ends the pause. */
+	readonly pausedSettings: number | null;
+	/** Backlog items the policy extracts, counted down from `recall_since`; null until counting starts. */
+	readonly items: number | null;
+	/** The lowest `n` counted so far (counting goes down, a page at a time); 0 when done. */
+	readonly counted: number | null;
+}
+
+export const emptyBacklog: Backlog = {
+	handed: null,
+	handedAt: null,
+	gap: null,
+	gapDay: null,
+	gapBelow: null,
+	pausedUntil: null,
+	pausedSettings: null,
+	items: null,
+	counted: null
+};
+
+const intOrNull = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : null);
+
+export function backlogOf(value: unknown): Backlog {
+	if (typeof value !== 'string') return emptyBacklog;
+	let raw: unknown;
+	try {
+		raw = JSON.parse(value);
+	} catch {
+		return emptyBacklog;
+	}
+	if (typeof raw !== 'object' || raw === null) return emptyBacklog;
+	const stored = raw as Record<string, unknown>;
+	const gap =
+		Array.isArray(stored.gap) && stored.gap.length === 3 && stored.gap.every(Number.isSafeInteger)
+			? (stored.gap as [number, number, number])
+			: null;
+	return {
+		handed: intOrNull(stored.handed),
+		handedAt: intOrNull(stored.handedAt),
+		gap,
+		gapDay: intOrNull(stored.gapDay),
+		gapBelow: intOrNull(stored.gapBelow),
+		pausedUntil: intOrNull(stored.pausedUntil),
+		pausedSettings: intOrNull(stored.pausedSettings),
+		items: intOrNull(stored.items),
+		counted: intOrNull(stored.counted)
+	};
+}
 
 /** Midnight UTC's day number: the key of `day_n`. */
 export const dayOf = (ms: number) => Math.floor(ms / 86_400_000);

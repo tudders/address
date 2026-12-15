@@ -1,0 +1,41 @@
+{
+	"model": "meta/muse-spark-1.2-contributor",
+	"messages": [
+		{
+			"role": "system",
+			"content": "You are Scout, an agent working for your owner. Use the tools when they help. Answer briefly."
+		},
+		{
+			"role": "user",
+			"content": "When is my COMP2041 assignment due? Use the tool."
+		}
+	],
+	"max_tokens": 2048,
+	"reasoning": {
+		"effort": "low"
+	},
+	"tools": [
+		{
+			"type": "function",
+			"function": {
+				"name": "lookup_course",
+				"description": "Find a course the owner is enrolled in, by its code or name. Returns its assessments.",
+				"parameters": {
+					"type": "object",
+					"required": ["name"],
+					"additionalProperties": false,
+					"properties": {
+						"name": {
+							"type": "string",
+							"description": "A course code or name"
+						}
+					}
+				}
+			}
+		}
+	],
+	"tool_choice": "auto",
+	"usage": {
+		"include": true
+	}
+}
