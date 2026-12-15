@@ -38,9 +38,11 @@ import {
 	gateResultOf,
 	parseTurnMessage,
 	replyText,
+	turnFinalInstruction,
 	turnHomesFor,
 	turnToolRules,
 	turnTools,
+	unfinishedReply,
 	withSources,
 	type Action,
 	type ActionContext,
@@ -463,6 +465,8 @@ async function runTurn(
 			tools: turnTools({ recall: context.recall.offered }),
 			onToolCalls: (calls, step) => run.onToolCalls(calls, step),
 			maxSteps: turnToolRules.steps,
+			// Before the step that may call no tool: answer now, from what was found.
+			finalInstruction: turnFinalInstruction,
 			webSearch: true,
 			...(relay ? { onText: (delta: string, attempt: number) => relay.onText(delta, attempt) } : {})
 		});
@@ -498,7 +502,8 @@ async function runTurn(
 
 	const proposal = run.proposal;
 	if (!proposal) {
-		const said = replyText(thought.text) || "I couldn't finish looking this up in one turn.";
+		// A last step that still wrote nothing: say so, and what the look-ups found.
+		const said = replyText(thought.text) || unfinishedReply(recall);
 		const outcome = { kind: 'answered', body: withSources(said, thought.citations) } as const;
 		const notes = { tainted: loopTainted, recall };
 		tally.home((await homes.settle(agentId, messageId, outcome, notes))?.meter);

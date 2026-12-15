@@ -177,7 +177,12 @@ export {
 	type Resolved
 } from './domain/approval';
 export { actionRules, gateFor, gateResultOf, type Gate } from './domain/policy';
-export { turnInstructions, type Proposal, type ResolvedProposal } from './domain/proposal';
+export {
+	turnFinalInstruction,
+	turnInstructions,
+	type Proposal,
+	type ResolvedProposal
+} from './domain/proposal';
 export {
 	isTainted,
 	turnRules,
@@ -211,6 +216,7 @@ export {
 	recallToolNames,
 	turnToolRules,
 	turnTools,
+	unfinishedReply,
 	withSources,
 	type ActionToolName,
 	type AnswerHeader,

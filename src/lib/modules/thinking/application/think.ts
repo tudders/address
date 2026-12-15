@@ -75,6 +75,13 @@ export interface ThinkInput {
 	 * decision 4). Its cost is reserved (`searchRules`) and recorded like any other.
 	 */
 	readonly webSearch?: boolean;
+	/**
+	 * The caller's words before a step that may call no tool, once tools have been called (the last
+	 * step, or the step after the caller said its results were the last): an `instruction` in the
+	 * `user` role, after the tools' answers. Models given no tools often answer that step with
+	 * nothing or a note of what they would do next; the caller says what an answer must hold.
+	 */
+	readonly finalInstruction?: string;
 }
 
 /** Which step of a thought's loop a tool call came from (recall R2). */
@@ -181,6 +188,9 @@ function checkLoop(input: ThinkInput): void {
 	const share = input.budgetShare;
 	if (share !== undefined && !(share > 0 && share <= 1)) {
 		throw new InvalidThoughtError('A share of the budget is more than 0 and at most 1.');
+	}
+	if (input.finalInstruction !== undefined && !input.finalInstruction.trim()) {
+		throw new InvalidThoughtError('A final instruction says something.');
 	}
 }
 
@@ -421,14 +431,23 @@ export async function think(deps: ThinkingDependencies, input: ThinkInput): Prom
 
 	let step = 1;
 	let lastStep = false;
+	let toldToAnswer = false;
 	for (;;) {
-		const messages = prompt();
-		const inputTokens = estimateInputTokens(messages, tools);
 		const toolChoice: ToolChoice | undefined = tools
 			? step >= maxSteps || lastStep
 				? 'none'
 				: 'auto'
 			: undefined;
+		// Before the step that may call no tool, once tools were called: the caller's words, once (a
+		// fallback for the same step hears them in the same place).
+		if (toolChoice === 'none' && step > 1 && input.finalInstruction && !toldToAnswer) {
+			toldToAnswer = true;
+			const from = parts.length;
+			parts.push({ trust: 'instruction', role: 'user', content: input.finalInstruction });
+			screening = [...screening, ...(await screenParts(deps, input, parts, from))];
+		}
+		const messages = prompt();
+		const inputTokens = estimateInputTokens(messages, tools);
 
 		// Hold the step's worst case: a new reservation for the first step and after a fallback or a
 		// settings change; otherwise the open one, extended by one more call.

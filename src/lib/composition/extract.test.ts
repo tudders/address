@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	alwaysHubs,
 	recallRules,
+	turnTools,
 	type ExtractableItem,
 	type ExtractHomes,
 	type ExtractionBatch,
@@ -618,6 +619,18 @@ describe('the prompt', () => {
 		}
 		for (const kind of extractKinds) {
 			expect(extractInstruction).toMatch(new RegExp(`^- ${kind}:\\S+ `, 'm'));
+		}
+	});
+
+	it("tells a turn's claims tool which way each of the same predicates runs", () => {
+		const claims = turnTools({ recall: true }).find((tool) => tool.name === 'claims')!;
+		for (const predicate of extractPredicates) {
+			const filed = new RegExp(`^- ${predicate}: (\\S+) → ([^\\s.]+)`, 'm').exec(
+				extractInstruction
+			)!;
+			// The owner is filed as the person asking; every other side by its kind.
+			const subject = filed[1] === 'owner' ? 'person' : filed[1];
+			expect(claims.description).toContain(`${predicate}: ${subject} → ${filed[2]}`);
 		}
 	});
 

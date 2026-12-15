@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { proposalOf, turnInstructions } from './proposal';
+import { proposalOf, turnFinalInstruction, turnInstructions } from './proposal';
 
 describe('a proposal', () => {
 	it('reads a forum, organisation-wide unless public is asked for', () => {
@@ -60,5 +60,15 @@ describe("a turn's instructions (recall R2)", () => {
 		expect(recall).toContain('read_thread');
 		expect(recall).toContain('asOf');
 		expect(recall).toContain('at most 12');
+	});
+});
+
+describe("a turn's last step (recall R2)", () => {
+	it('says to answer now from what was found, say what was not found, and cite: never a progress note', () => {
+		expect(turnFinalInstruction).toMatch(/look nothing else up/i);
+		expect(turnFinalInstruction).toMatch(/answer .*now/i);
+		expect(turnFinalInstruction).toMatch(/could not find/i);
+		expect(turnFinalInstruction).toMatch(/where each fact came from/i);
+		expect(turnFinalInstruction).toMatch(/not .*what you would look up next/i);
 	});
 });

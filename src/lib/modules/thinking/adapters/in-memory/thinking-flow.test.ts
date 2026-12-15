@@ -1149,6 +1149,53 @@ describe('a thought with tools (recall R2)', () => {
 		expect(world.gateway.requests.map((request) => request.toolChoice)).toEqual(['auto', 'none']);
 	});
 
+	it('tells the model plainly, once, before a forced step that it must answer now', async () => {
+		const world = deps((request) => {
+			if (request.toolChoice === 'none' && request.model.id === fast.id) {
+				return { kind: 'unavailable', message: 'Down.', retryable: true };
+			}
+			return request.toolChoice === 'none'
+				? { text: 'Here is what I found.' }
+				: { text: '', toolCalls: [call(`c${request.messages.length}`)] };
+		});
+		const finalInstruction = 'Answer now from what you found.';
+
+		const thought = await think(world, loop({ maxSteps: 3, finalInstruction }));
+
+		expect(thought).toMatchObject({ ok: true, text: 'Here is what I found.', steps: 3 });
+		const [first, second, forced, fallback] = world.gateway.requests;
+		// Never on a step that may still call: the prefix stays the same until the last step.
+		for (const request of [first, second]) {
+			expect(request.messages.map((message) => message.content)).not.toContain(finalInstruction);
+		}
+		// Last, after the tools' answers, as the caller's own words; the fallback hears it once.
+		expect(forced.messages.at(-1)).toEqual({ role: 'user', content: finalInstruction });
+		expect(forced.messages.at(-2)?.role).toBe('tool');
+		expect(fallback.messages).toEqual(forced.messages);
+	});
+
+	it('tells the model to answer when the caller says the results were the last', async () => {
+		const world = deps((request) =>
+			request.toolChoice === 'none' ? { text: 'Done.' } : { text: '', toolCalls: [call('c1')] }
+		);
+
+		await think(world, loop({ onToolCalls: answering([], true), finalInstruction: 'Answer now.' }));
+
+		expect(world.gateway.requests[1].messages.at(-1)).toEqual({
+			role: 'user',
+			content: 'Answer now.'
+		});
+	});
+
+	it('adds no final words to a thought that never looked anything up', async () => {
+		const world = deps(() => ({ text: 'Hello.' }));
+
+		await think(world, loop({ maxSteps: 1, finalInstruction: 'Answer now.' }));
+
+		expect(world.gateway.requests[0].toolChoice).toBe('none');
+		expect(world.gateway.requests[0].messages.at(-1)?.content).not.toBe('Answer now.');
+	});
+
 	it('returns calls the model made though it was told not to, and ends', async () => {
 		const world = deps(() => ({ text: 'Still calling.', toolCalls: [call('c1')] }));
 		const seen: [readonly ToolCall[], StepInfo][] = [];
@@ -1311,7 +1358,8 @@ describe('a thought with tools (recall R2)', () => {
 			{ maxSteps: thinkRules.maxSteps + 1 },
 			{ maxSteps: 2.5 },
 			{ budgetShare: 0 },
-			{ budgetShare: 1.5 }
+			{ budgetShare: 1.5 },
+			{ finalInstruction: '  ' }
 		]) {
 			await expect(think(deps(), loop(overrides))).rejects.toBeInstanceOf(InvalidThoughtError);
 		}

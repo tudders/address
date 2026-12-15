@@ -1,6 +1,6 @@
 <!--
 	Actions that wait for an admin (agents stage 6, ADR 0005 rule 5b): what each would do, who asked,
-	and why it waits. Every member sees them; only an admin gets Grant and Revoke. Deciding is an
+	why it waits, and the threads its turn read first (recall R2, `cites`), linked. Every member sees them; only an admin gets Grant and Revoke. Deciding is an
 	enhanced form action, so the page is never reloaded; a decided approval leaves the list, and the
 	trail and chat show what followed.
 
@@ -15,6 +15,7 @@
 	import { onMount, untrack } from 'svelte';
 	import type { AgentId } from '../domain/agent';
 	import { approvalReasonText, type ApprovalStatus, type ApprovalView } from '../domain/approval';
+	import { citedRead } from './cited-read';
 	import { initiatorLabel } from './initiator-label';
 	import type { LiveChannel } from './live-channel.svelte';
 
@@ -142,6 +143,25 @@
 							{#if approval.tainted}<span>after reading someone else's words</span>{/if}
 							<span>{new Date(approval.requestedAt).toLocaleString()}</span>
 						</span>
+						{#if approval.action.cites?.length}
+							<!-- What the turn read before it asked (recall R2): an admin weighs the action on it. -->
+							<span class="text-xs text-muted-foreground" data-testid="approval-cites"
+								>read first:
+								{#each approval.action.cites as cite, index (cite.id)}
+									{@const read = citedRead(cite)}
+									{#if index > 0},
+									{/if}
+									{#if read.placeId && read.threadId}<a
+											class="break-all underline underline-offset-4"
+											href={resolve('/app/places/[place]/[threadId]', {
+												place: read.placeId,
+												threadId: read.threadId
+											})}><code>{cite.address}</code></a
+										>{:else}<code class="break-all">{cite.address}</code>{/if}
+									(version {read.version}, read {read.readAt.toLocaleString()})
+								{/each}</span
+							>
+						{/if}
 					</div>
 					{#if canDecide}
 						<div class="flex gap-2">

@@ -117,3 +117,12 @@ export function turnInstructions(
 		'Answer the member in plain text.'
 	].join('\n');
 }
+
+/**
+ * What a turn says before its last step, the one that may call no tool (recall R2,
+ * `ThinkInput.finalInstruction`): answer now, from what was found, with where each fact came from
+ * and what could not be found. Without it, models given no tools on that step often answered with
+ * nothing, or with a note of what they would look up next.
+ */
+export const turnFinalInstruction =
+	'You can look nothing else up in this turn. Answer the member now, in plain text, from what you found: say what you know and where each fact came from (the message or mail and its date, the thread you read, or the web), and say what you could not find. Do not describe what you would look up next.';

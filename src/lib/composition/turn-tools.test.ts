@@ -561,6 +561,10 @@ describe('read_thread', () => {
 			)
 		);
 		expect(answer.map((part) => part.parsed.error)).toEqual(['not_found', 'not_found']);
+		// A guessed thread id is told how to find the real one (models guessed ids from titles).
+		expect(answer[1].parsed.message).toBe(
+			"That forum has no such thread. List the forum's threads (read_thread with only place) and take the id from the listing."
+		);
 		expect(run.tainted).toBe(false);
 	});
 });

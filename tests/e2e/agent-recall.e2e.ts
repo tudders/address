@@ -665,6 +665,13 @@ test('R2: an action that read a thread waits for an admin, and cites the read on
 		.flat()
 		.find((frame) => frame.type === 'approval' && frame.approval?.id === approval.id)!;
 	expect(frame.approval!.action.cites).toEqual(approval.action.cites);
+	// The approvals list shows the read, linked to the thread, on the page that was open.
+	const cites = page.getByTestId('approval-cites');
+	await expect(cites).toContainText(address);
+	await expect(cites.getByRole('link')).toHaveAttribute(
+		'href',
+		`/app/places/${forums.ids.assignments}/${forums.outage}`
+	);
 	// The turn's own reply records the read it made.
 	const turnRecall = (await recallOf(api, agentId, reply.id))!;
 	expect(turnRecall.reads.map((read) => read.address)).toContain(address);

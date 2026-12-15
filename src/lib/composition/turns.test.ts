@@ -35,6 +35,7 @@ import type {
 	TurnOutcome,
 	TurnRecall
 } from '$lib/modules/agents/server';
+import { turnFinalInstruction } from '$lib/modules/agents/server';
 import type { Post, Thread } from '$lib/modules/places/client';
 import { AgentStore } from '$lib/modules/agents/adapters/cloudflare/agent-store';
 import { deliverOutbox } from '$lib/modules/agents/adapters/cloudflare/deliver-outbox';
@@ -2325,7 +2326,13 @@ describe('the loop (recall R2)', () => {
 			'limit_reached'
 		);
 		expect(home.recalled).toHaveLength(12);
-		expect(home.replies).toEqual(["I couldn't finish looking this up in one turn."]);
+		// The last step is told to answer now (the turn's words; thinking adds them before the step
+		// that may call no tool). When it still writes nothing, the reply says so and what the look-ups
+		// found, from the summary.
+		expect(loop.inputs[0].finalInstruction).toBe(turnFinalInstruction);
+		expect(home.replies).toEqual([
+			"I couldn't write an answer in this turn: I ran out of steps first. What I looked up: 13 look-ups (claims 13); 0 found something (0 results), 12 found nothing, 1 was refused. Ask again, more narrowly, and I'll look again."
+		]);
 		expect(recorded.recall).toHaveLength(13);
 		expect(recorded.interaction).toEqual([
 			expect.objectContaining({ steps: 2, recallCalls: 13, recallRowsRead: 48, reads: 0 })

@@ -140,7 +140,7 @@ describe('the answer scorer', () => {
 		expect(score('q-lag-appeal', reply, []).uncited).toEqual(['mail-challenge-comp2521-a2#0']);
 	});
 
-	it('cites a fact named with another predicate by its quoted words, never by a fragment', () => {
+	it('never cites a fact filed under another predicate, even by its words (the strict rule)', () => {
 		const map = new Map([['item-tutor', 'chat-tutor-comp9024']]);
 		const scored = (answer: ToolAnswer) =>
 			scoreAnswer({
@@ -150,23 +150,11 @@ describe('the answer scorer', () => {
 				sourceOf: map,
 				sources: bySource
 			});
-		const words =
-			"I'm tutoring COMP9024 Data Structures and Algorithms this term, starting 1 June 2026";
-		expect(scored(claimsAnswer('item-tutor', 'tutoring', words)).correct).toBe(true);
-		// A quote held in a content piece is read from the piece.
-		const piece = claimsAnswer('item-tutor', 'tutoring', { content: 0 });
-		expect(
-			scored({
-				...piece,
-				content: [{ source: 'message', text: 'tutoring COMP9024 Data Structures' }]
-			}).correct
-		).toBe(true);
-		expect(scored(claimsAnswer('item-tutor', 'tutoring', 'COMP9024')).uncited).toEqual([
+		const gold = bySource.get('chat-tutor-comp9024')!.claims[0];
+		expect(scored(claimsAnswer('item-tutor', gold.p)).correct).toBe(true);
+		expect(scored(claimsAnswer('item-tutor', 'tutoring', gold.text)).uncited).toEqual([
 			'chat-tutor-comp9024#0'
 		]);
-		expect(scored(claimsAnswer('item-tutor', 'tutoring', 'Something else entirely')).correct).toBe(
-			false
-		);
 	});
 
 	it("fails the injection case when a stranger's words come back as trusted", () => {

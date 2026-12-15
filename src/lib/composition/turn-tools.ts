@@ -231,7 +231,13 @@ export function createTurnToolRun(input: {
 			after: call.after,
 			limit: turnToolRules.postsPerRead
 		});
-		if (!opened.ok) return failure('read_thread', 'not_found', 'That forum has no such thread.');
+		if (!opened.ok) {
+			return failure(
+				'read_thread',
+				'not_found',
+				"That forum has no such thread. List the forum's threads (read_thread with only place) and take the id from the listing."
+			);
+		}
 		tainted = true;
 		const { label, thread } = opened.value;
 		const forumLabel = labelOf(label);

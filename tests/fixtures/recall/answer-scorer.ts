@@ -12,10 +12,11 @@ import type { EvalQuestion, EvalSource } from './evaluation-set';
 //      known answer is "no" must say so (a negative word); the lag case must also say the mail is not
 //      yet remembered (a hedge).
 //   2. Its facts are cited from the right sources: for every gold claim the question rests on, a
-//      `claims` answer in the turn returned a claim from that claim's source item that is that fact:
-//      the same predicate, or a quote that holds the gold words or is held by them (R1's citation
-//      rule, `scorer.ts`), so a fact the extractor named with another predicate (`tutoring` for
-//      `tutors`) is still cited by its words. The same fact remembered from another source does not
+//      `claims` answer in the turn returned a claim from that claim's source item with the gold
+//      claim's predicate. A fact the extractor filed under another predicate (`tutoring` for
+//      `tutors`) is not cited, even when its quote holds the gold words: that relaxation was tried
+//      after the first run and withdrawn (Sam's coordinator, 2026-12-15: the gate is judged on the
+//      rule fixed before the results). The same fact remembered from another source does not
 //      count. That is what the platform can verify the agent read, and what the turn's recall
 //      summary records; the reply's wording of where a fact came from is the model's and is not
 //      parsed. The lag case's source is never extracted, so it is cited when a `tail` answer
@@ -140,15 +141,6 @@ export function expectations(
 	throw new Error(`${question.id}: no expectations; add it to handExpectations.`);
 }
 
-/** A quote holds the gold words or is held by them (cut quotes end `…`), ignoring case and spacing. */
-export function sameWords(quote: string, gold: string): boolean {
-	const flat = (text: string) => text.replace(/…$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
-	const a = flat(quote);
-	const b = flat(gold);
-	// A few characters (a date, a code) are no citation of a sentence.
-	return a.length >= 12 && b.length >= 12 && (a.includes(b) || b.includes(a));
-}
-
 export interface AnswerScore {
 	readonly id: string;
 	readonly case: EvalQuestion['case'];
@@ -173,19 +165,12 @@ export function scoreAnswer(input: {
 	readonly sources: ReadonlyMap<string, EvalSource>;
 }): AnswerScore {
 	const { question, reply, answers, sourceOf, sources } = input;
-	const claims: (ClaimRow & {
-		readonly sourceId: string | undefined;
-		readonly quoteText: string;
-	})[] = [];
+	const claims: (ClaimRow & { readonly sourceId: string | undefined })[] = [];
 	const tails: (TailRow & { readonly sourceId: string | undefined })[] = [];
-	for (const { data, content } of answers) {
+	for (const { data } of answers) {
 		if ('error' in data) continue;
 		if (data.tool === 'claims') {
-			for (const row of data.rows) {
-				const quoteText =
-					typeof row.quote === 'string' ? row.quote : (content[row.quote.content]?.text ?? '');
-				claims.push({ ...row, sourceId: sourceOf.get(row.source.item), quoteText });
-			}
+			for (const row of data.rows) claims.push({ ...row, sourceId: sourceOf.get(row.source.item) });
 		} else if (data.tool === 'tail') {
 			for (const row of data.rows) tails.push({ ...row, sourceId: sourceOf.get(row.item) });
 		}
@@ -200,11 +185,7 @@ export function scoreAnswer(input: {
 			if (question.case === 'lag') return !tails.some((row) => row.sourceId === ref.source);
 			const gold = sources.get(ref.source)?.claims[ref.claim];
 			if (!gold) return true;
-			return !claims.some(
-				(row) =>
-					row.sourceId === ref.source &&
-					(row.predicate === gold.p || sameWords(row.quoteText, gold.text))
-			);
+			return !claims.some((row) => row.sourceId === ref.source && row.predicate === gold.p);
 		})
 		.map((ref) => `${ref.source}#${ref.claim}`);
 

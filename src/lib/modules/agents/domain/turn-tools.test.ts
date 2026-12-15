@@ -6,9 +6,11 @@ import {
 	readToolCall,
 	turnToolRules,
 	turnTools,
+	unfinishedReply,
 	withSources,
 	type ContentPiece
 } from './turn-tools';
+import type { TurnRecall } from './recall';
 
 // The turn's tools (recall R2, seam 3): what the model is offered, how its calls are read, the quote
 // rule, and the sources a reply carries.
@@ -292,6 +294,85 @@ describe('a reply with its web sources', () => {
 		expect(reply.match(/^- /gm)).toHaveLength(8);
 		expect(withSources('', citations.slice(0, 1))).toBe(
 			'Sources:\n- s0.example: https://s0.example/'
+		);
+	});
+});
+
+describe('what the tools say about using them (recall R2 answer evaluation)', () => {
+	const described = (name: string) =>
+		turnTools({ recall: true }).find((tool) => tool.name === name)!;
+	const predicateOf = () =>
+		(described('claims').parameters as { properties: { predicate: { description: string } } })
+			.properties.predicate.description;
+
+	it('says which way each relation runs, with an example of following it each way', () => {
+		const claims = `${described('claims').description}\n${predicateOf()}`;
+		for (const direction of [
+			'enrolled-in: person → course',
+			'has-assessment: course → assessment',
+			'has-forum: course → place',
+			'submitted: assessment → submission',
+			'penalised: submission → penalty',
+			'challenges: challenge → penalty',
+			'asked-about: person → topic'
+		]) {
+			expect(claims).toContain(direction);
+		}
+		expect(claims).toMatch(/subject.*forwards/i);
+		expect(claims).toMatch(/object.*backwards/i);
+		expect(claims).toContain(
+			'{"subject":"assessment:phys1121-assignment-3","predicate":"submitted"}'
+		);
+	});
+
+	it('says how keys are built, so a name resolve cannot find can be asked as a key', () => {
+		const resolve = described('resolve').description;
+		expect(resolve).toContain('assessment:phys1121-assignment-3');
+		expect(resolve).toMatch(/whole name/i);
+	});
+
+	it('says to list a forum before reading a thread, and never to guess a thread id', () => {
+		const readThread = described('read_thread');
+		expect(readThread.description).toMatch(/list the forum's threads first/i);
+		expect(readThread.description).toMatch(/never guess a thread id/i);
+		expect(
+			(readThread.parameters as { properties: { thread: { description: string } } }).properties
+				.thread.description
+		).toMatch(/from a listing/i);
+	});
+});
+
+describe('a turn that could not write its answer', () => {
+	const call = (
+		tool: TurnRecall['calls'][number]['tool'],
+		rows: number,
+		error: TurnRecall['calls'][number]['error'] = null
+	) => ({ tool, rows, rowsRead: rows, truncated: false, error });
+
+	it('says plainly it has no answer, then what each kind of look-up found', () => {
+		const summary: TurnRecall = {
+			steps: 13,
+			calls: [
+				call('resolve', 2),
+				call('claims', 3),
+				call('claims', 0),
+				call('read_thread', 5),
+				call('claims', 0, 'invalid_arguments'),
+				call('claims', 0, 'limit_reached')
+			],
+			reads: [7]
+		};
+		expect(unfinishedReply(summary)).toBe(
+			"I couldn't write an answer in this turn: I ran out of steps first. What I looked up: 6 look-ups (claims 4, resolve 1, read_thread 1); 3 found something (10 results), 1 found nothing, 2 were refused. Ask again, more narrowly, and I'll look again."
+		);
+	});
+
+	it('says only that there is no answer when nothing was looked up', () => {
+		expect(unfinishedReply(null)).toBe(
+			"I couldn't write an answer in this turn. Please ask again."
+		);
+		expect(unfinishedReply({ steps: 2, calls: [], reads: [] })).toBe(
+			"I couldn't write an answer in this turn. Please ask again."
 		);
 	});
 });
