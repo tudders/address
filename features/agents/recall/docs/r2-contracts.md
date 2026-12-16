@@ -405,8 +405,12 @@ New `src/lib/modules/agents/domain/turn-tools.ts`, pure, no import from another 
 
 ```ts
 export const turnToolRules = {
-	/** Recall calls per turn, `read_thread` and invalid calls included (`recallRules.toolCallsPerTurn`). */
-	recallCalls: 12,
+	/** Recall calls per turn, `read_thread` and invalid calls included (amended 2026-12-16 from 12). */
+	recallCalls: 24,
+	/** Recall calls one step may make; the rest of that step's are answered `limit_reached`. */
+	recallCallsPerStep: 6,
+	/** Read pointers a reply keeps in `meta.recall.reads`. */
+	recallReads: 12,
 	/** Model calls per turn that may answer: 12 rounds and the reply. */
 	steps: 13,
 	/** Rows in one answer (`recallRules.toolRows`). */
@@ -1096,7 +1100,8 @@ The executor, per step, in the calls' order:
 1. Read each call (`readToolCall`). An action call: if it is the step's only action call and valid,
    set `proposal` and return `{ kind: 'stop' }` without running the step's other calls. Two action
    calls: each answered `one_action_only`. Unknown or invalid: answered as such.
-2. Every non-action call counts against 12 (invalid ones too). Past 12: answered `limit_reached`.
+2. Every non-action call counts against 24 a turn and 6 a step (invalid ones too). Past either:
+   answered `limit_reached` (amended 2026-12-16 from 12 a turn).
    Recall tools when `offered` is false: `not_allowed`.
 3. A recall call: `homes.recall(agentId, rootId, call)`; its answer becomes the result; its
    `tainted` ORs into the run's.

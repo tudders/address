@@ -165,8 +165,13 @@ if (!apiKey) {
 
 const calls: ConverseCall[] = [];
 const connections = keyConnections(apiKey, undefined, (call) => calls.push(call));
+// A kept extraction is replayed, never extended: it needs no model on the key's list (a model can
+// leave the list, or stop being one an owner can pick, after its answers were kept), and a prompt it
+// does not hold fails rather than being answered by another model. The fixture question reads R1's
+// home and extracts nothing.
+const extractionKept = existsSync(cacheFile) || flag('fixture');
 const routes = [
-	{ task: 'extract', models: [extractionModel] },
+	...(extractionKept ? [] : [{ task: 'extract', models: [extractionModel] }]),
 	...(model === 'default' ? [] : [{ task: 'plan', models: [model] }])
 ];
 let thinking;
@@ -261,7 +266,7 @@ try {
 			think,
 			calls,
 			cache,
-			extractLive: true,
+			extractLive: !extractionKept,
 			questions: asked,
 			replay,
 			maxQuestionUsd,

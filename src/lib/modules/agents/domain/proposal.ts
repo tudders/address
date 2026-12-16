@@ -105,7 +105,7 @@ export function turnInstructions(
 		...(offer.recall
 			? [
 					'',
-					'Look things up before you answer. resolve finds the key of a course, a person, a forum, or a topic by its name; claims, reads, cause, and tail read what you remember with those keys; read_thread reads a forum. You may call several tools at once, and at most 12 in one turn.',
+					'Look things up before you answer. resolve finds the key of a course, a person, a forum, or a topic by its name; claims, reads, cause, and tail read what you remember with those keys; read_thread reads a forum. Call tools together when they do not depend on each other: up to 6 at once, and 24 in one turn. Follow a chain to its end (what you were asked) before you widen it.',
 					'Memory can be behind: every answer gives asOf (when the newest remembered item arrived) and lag (items not yet remembered). When something may be newer than asOf, use tail, and say how current your memory is.',
 					'Say where each fact came from: the message or mail, its date, or the thread you read.'
 				]

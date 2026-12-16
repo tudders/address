@@ -166,9 +166,11 @@ owner words inform, never instruct" is proved only as far as the prompt goes (`p
 only the current message is a request; `prompt.test.ts`: recalled words are quoted as data); no
 test shows a model declining to act on them. Where behaviour differs from the wording:
 
-- **The agent stops looking:** the 12th look-up is the turn's last, and the next model call must
+- **The agent stops looking:** the 24th look-up is the turn's last, and the next model call must
   answer in text, so a scripted or real model is never "told it has reached the limit"; it answers
-  with what it found. A call past 12 (several in one step) is answered `limit_reached`.
+  with what it found. A call past 24, or past 6 in one step, is answered `limit_reached`. Look-ups
+  made together cost one step, so a chain that fans out (every course, then every submission) still
+  has steps left to reach the forum (2026-12-16; before, 12 a turn, and question 1 ran out first).
 - **Which forum, from the agent's own record:** proved on the fixture's challenge (one `cause`, 4
   rows read). A challenge the agent posted live is found the same way by a real model; the
   scripted one cannot reach it, because the rehearsal extractor takes no fact from the post.

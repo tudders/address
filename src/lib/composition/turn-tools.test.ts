@@ -331,38 +331,56 @@ describe('look-ups', () => {
 		expect(run.summary.calls).toHaveLength(2);
 	});
 
-	it('runs 12 look-ups a turn, answers the 13th limit_reached, and says the next step is the last', async () => {
+	it('runs 6 look-ups at once and answers the rest of that step limit_reached', async () => {
 		const { run, home } = runOf();
-		const first = await run.onToolCalls(
-			Array.from({ length: 11 }, () => claims()),
+		const answer = await run.onToolCalls(
+			Array.from({ length: 8 }, () => claims()),
 			step
 		);
-		expect(first).toMatchObject({ kind: 'continue' });
-		expect(first).not.toHaveProperty('last');
-		const second = results(
-			await run.onToolCalls([claims(), call('tail', { terms: ['x'] }), claims()], {
-				step: 2,
-				maxSteps: 13
-			})
-		);
-		// Past 12 even an invalid call is answered limit_reached: the limit is checked first.
-		expect(second.map((part) => part.parsed.error ?? 'answered')).toEqual([
-			'answered',
+		expect(answer).toMatchObject({ kind: 'continue' });
+		expect(answer).not.toHaveProperty('last');
+		expect(results(answer).map((part) => part.parsed.error ?? 'answered')).toEqual([
+			...Array.from({ length: 6 }, () => 'answered'),
 			'limit_reached',
 			'limit_reached'
 		]);
+		expect(home.asked).toHaveLength(6);
+		// The next step may look up 6 again: a step's calls cost one step.
+		const next = results(
+			await run.onToolCalls(
+				Array.from({ length: 6 }, () => claims()),
+				{ step: 2, maxSteps: 13 }
+			)
+		);
+		expect(next.every((part) => part.parsed.error === undefined)).toBe(true);
 		expect(home.asked).toHaveLength(12);
-		expect(run.summary.calls).toHaveLength(14);
-		expect(run.points.at(-1)).toMatchObject({ outcome: 'limit', reason: 'limit_reached' });
 	});
 
-	it('marks the step after the 12th look-up as the last', async () => {
-		const { run } = runOf();
-		const answer = await run.onToolCalls(
-			Array.from({ length: 12 }, () => claims()),
-			step
+	it('runs 24 look-ups a turn, answers the 25th limit_reached, and says the next step is the last', async () => {
+		const { run, home } = runOf();
+		for (const n of [1, 2, 3]) {
+			const answer = await run.onToolCalls(
+				Array.from({ length: 6 }, () => claims()),
+				{ step: n, maxSteps: 13 }
+			);
+			expect(answer).not.toHaveProperty('last');
+		}
+		const fourth = await run.onToolCalls(
+			Array.from({ length: 6 }, () => claims()),
+			{ step: 4, maxSteps: 13 }
 		);
-		expect(answer).toMatchObject({ kind: 'continue', last: true });
+		expect(fourth).toMatchObject({ kind: 'continue', last: true });
+		const fifth = results(
+			await run.onToolCalls([call('tail', { terms: ['x'] }), claims()], {
+				step: 5,
+				maxSteps: 13
+			})
+		);
+		// Past 24 even an invalid call is answered limit_reached: the limit is checked first.
+		expect(fifth.map((part) => part.parsed.error)).toEqual(['limit_reached', 'limit_reached']);
+		expect(home.asked).toHaveLength(24);
+		expect(run.summary.calls).toHaveLength(26);
+		expect(run.points.at(-1)).toMatchObject({ outcome: 'limit', reason: 'limit_reached' });
 	});
 
 	it('meters an answer that read over 3,000 rows as over_trigger, and a cut one as truncated', async () => {

@@ -13,7 +13,7 @@
 //      settles the message `refused`. Since recall R2 the thought is a bounded loop (seam 5): the
 //      model is offered the turn's tools (`turnTools`: the actions always, the recall tools and
 //      `read_thread` when the home offers recall) and native web search, and each step's calls run
-//      in `turn-tools.ts` (at most 12 look-ups, 13 model calls) until a step answers in text or
+//      in `turn-tools.ts` (at most 24 look-ups, 6 at once, 13 model calls) until a step answers in text or
 //      calls its one action. When someone is watching the agent's page (stage 8), each step's
 //      words are relayed to the home as the model writes them (`live-relay.ts`), each step a new
 //      attempt: a preview, never stored, parsed, or acted on.

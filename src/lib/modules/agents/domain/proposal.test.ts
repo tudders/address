@@ -59,7 +59,7 @@ describe("a turn's instructions (recall R2)", () => {
 		expect(recall).toContain('resolve');
 		expect(recall).toContain('read_thread');
 		expect(recall).toContain('asOf');
-		expect(recall).toContain('at most 12');
+		expect(recall).toContain('up to 6 at once, and 24 in one turn');
 	});
 });
 

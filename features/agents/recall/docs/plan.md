@@ -734,10 +734,12 @@ One turn, after `turnContext` (unchanged steps 4–6 of `turns.ts`):
    model with the tools, and hands any tool calls to the caller (`onToolCalls`), which runs them and
    returns their answers as `tool` parts. The loop ends when a step answers in text, when a step
    proposes an action, or at the step limit.
-3. **Caps.** At most 12 recall calls per turn (`recallRules.toolCallsPerTurn`; every call counts,
-   an invalid one included) and 13 model steps. A call past 12 is answered `limit_reached`, never
-   run; the step after the 12th call, and step 13 in any case, is made with `toolChoice: 'none'`, so
-   it must answer in text. Each answer holds at most 20 rows (`recallRules.toolRows`) and says
+3. **Caps.** At most 24 recall calls per turn and 6 in one step (`turnToolRules.recallCalls`,
+   `recallCallsPerStep`; every call counts, an invalid one included) and 13 model steps. A call past
+   either is answered `limit_reached`, never run; the step after the 24th call, and step 13 in any
+   case, is made with `toolChoice: 'none'`, so it must answer in text. (Amended 2026-12-16 from 12
+   a turn, however spread: question 1 fans out to every course and submission and ran out before
+   the forum. Counting a step's look-ups together let it finish.) Each answer holds at most 20 rows (`recallRules.toolRows`) and says
    `truncated`; `read_thread` returns at most 20 posts and 12,000 characters. A tool answer that
    reads over 3,000 rows fires the plan's trigger on the meter (no statement is designed to).
 4. **One accountable action.** A step with exactly one valid action call ends the loop: the call is

@@ -13,8 +13,16 @@ import { isNodeKey, type TurnRecall, type Window } from './recall';
 // on every turn (decision 4), and its sources come back on the thought, not as a tool answer.
 
 export const turnToolRules = {
-	/** Recall calls per turn, `read_thread` and invalid calls included (`recallRules.toolCallsPerTurn`). */
-	recallCalls: 12,
+	/**
+	 * Recall calls per turn, `read_thread` and invalid calls included. Calls made together in one step
+	 * cost one step, so a chain that fans out (every course's assessments, then every submission's
+	 * penalty) still has steps left to follow the chain to its end.
+	 */
+	recallCalls: 24,
+	/** Recall calls one step may make; the rest of that step's calls are answered `limit_reached`. */
+	recallCallsPerStep: 6,
+	/** Read pointers a reply keeps in `meta.recall.reads` (`recallRules.toolCallsPerTurn`). */
+	recallReads: 12,
 	/** Model calls per turn that may answer: 12 rounds and the reply. */
 	steps: 13,
 	/** Rows in one answer (`recallRules.toolRows`). */

@@ -6,11 +6,11 @@
 // Per step, in the calls' order: an action call that is the step's only one and valid stops the
 // loop (its sibling calls are not run); two action calls are each answered `one_action_only`, and a
 // lone invalid one `invalid_arguments`; every other call counts against `turnToolRules.recallCalls`
-// (invalid ones too) and past it is answered `limit_reached`; recall tools and `read_thread` when
-// `context.recall.offered` is false are `not_allowed`; a recall call is `homes.recall`; `read_thread`
-// reads through `places`, remembers the read (when recall is on), and taints. The step answers
-// `{ kind: 'continue', results, last }`, `last` once the 12 calls are spent, so the next model call
-// must answer in text.
+// (24 a turn, invalid ones too) and `recallCallsPerStep` (6 in one step), and past either is answered
+// `limit_reached`; recall tools and `read_thread` when `context.recall.offered` is false are
+// `not_allowed`; a recall call is `homes.recall`; `read_thread` reads through `places`, remembers the
+// read (when recall is on), and taints. The step answers `{ kind: 'continue', results, last }`,
+// `last` once the 24 calls are spent, so the next model call must answer in text.
 //
 // Nothing here writes a meter or a row of the turn's own: the points are handed back for `turns.ts`
 // to write, and recall's rows (a read pointer's) are recall's, never the turn's 31 and 40.
@@ -331,7 +331,11 @@ export function createTurnToolRun(input: {
 	}
 
 	/** One call that is not an action: counted, checked, and run. */
-	async function lookUp(call: ToolCall, reading: ToolCallReading): Promise<ToolAnswer> {
+	async function lookUp(
+		call: ToolCall,
+		reading: ToolCallReading,
+		inStep: number
+	): Promise<ToolAnswer> {
 		used++;
 		const tool = known(call.name);
 		const named = tool && !isAction(tool) ? (tool as Named) : null;
@@ -342,6 +346,12 @@ export function createTurnToolRun(input: {
 				tool,
 				'limit_reached',
 				`You have used this turn's ${turnToolRules.recallCalls} look-ups. Answer with what you have.`
+			);
+		} else if (inStep > turnToolRules.recallCallsPerStep) {
+			answer = failure(
+				tool,
+				'limit_reached',
+				`At most ${turnToolRules.recallCallsPerStep} look-ups at once. Ask again in your next step if you still need it.`
 			);
 		} else if (!reading.ok) {
 			answer = failure(
@@ -397,6 +407,7 @@ export function createTurnToolRun(input: {
 			}
 
 			const results: ToolResultPart[] = [];
+			let inStep = 0;
 			for (const [index, call] of toolCalls.entries()) {
 				const reading = readings[index];
 				const answer = actions.includes(index)
@@ -411,7 +422,7 @@ export function createTurnToolRun(input: {
 								'invalid_arguments',
 								reading.ok ? 'Those are not the arguments.' : reading.message
 							)
-					: await lookUp(call, reading);
+					: await lookUp(call, reading, ++inStep);
 				results.push({
 					trust: 'tool',
 					callId: call.id,
@@ -438,7 +449,7 @@ export function createTurnToolRun(input: {
 				steps,
 				calls: [...calls],
 				reads: citedNewestFirst()
-					.slice(0, turnToolRules.recallCalls)
+					.slice(0, turnToolRules.recallReads)
 					.map((read) => read.id)
 			};
 		},

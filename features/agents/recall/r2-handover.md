@@ -188,6 +188,34 @@ would have finished it.
 
 Spend for this round: the strict evaluation $0.047, acceptance question 1 $0.003: **$0.05**.
 
+## Look-ups counted by step (2026-12-16)
+
+Question 1 ran out of look-ups because it fans out: one `has-assessment` per course, one
+`submitted` and one `penalised` per submission, all in parallel. **A turn now allows 24 look-ups,
+at most 6 in one step** (`turnToolRules.recallCalls`, `recallCallsPerStep`; was 12 a turn), so
+look-ups made together cost a step, not a share of the turn. The 13-step cap is unchanged. The
+instruction says "up to 6 at once, and 24 in one turn. Follow a chain to its end (what you were
+asked) before you widen it." A reply keeps at most 24 calls and 12 reads in `meta.recall`.
+
+- **Acceptance question 1 on the 1,000-item fixture: answered in full.** It names
+  **comp2041-assignments** (the challenge's `cause` to the read of its `outage` thread), with
+  COMP2041 Assignment 2, extended to 14 July, submitted 17 July, 15%, and sources. 11 model calls,
+  24 look-ups (1, 4, 4, 4, 3, 4, 1, 1, 1, 1 a step), 215 rows read, $0.0053
+  (`eval-answers-fixture-acceptance-1-run2.json`). Its `read_thread` of the thread was answered
+  `not_found`: the fixture home has no places behind it, so the reply says it could not read the
+  thread's text.
+- **The gate, second run: 44 of 52 again**, the same 8 misses
+  (`eval-answers-muse-spark-1.2-run2.json`). Model calls max 13 / mean 4.4; cost max 0.60 / mean
+  0.095 cents a question; rows read max 282 / mean 71 (was 200 / 68); $0.049. On the evaluation
+  home both acceptance questions now spend all 24 look-ups and still miss: that home holds no read
+  linking the challenge to a forum, and the scorer wants the extension chat and the challenge mail
+  cited.
+- The evaluation script no longer needs the extraction model on the key's list when its
+  extraction is kept: `meta/muse-ember` stopped being selectable (no native web search on
+  OpenRouter's list now), and the kept answers are replayed, never extended.
+
+Spend: $0.054.
+
 ## Browser check (preview, 2026-12-15)
 
 `bun run preview` with `EXTRACT_HANDON_MS=0`, the local origin, and the E2E credential key passed as

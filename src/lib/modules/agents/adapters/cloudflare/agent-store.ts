@@ -684,13 +684,13 @@ function citesValue(cites: readonly CitedRead[] | undefined): string | null {
 	);
 }
 
-/** A turn's recall summary as a reply's `meta.recall` keeps it: at most 12 calls and 12 reads. */
+/** A turn's recall summary as a reply's `meta.recall` keeps it: at most 24 calls and 12 reads. */
 function recallMetaOf(recall: TurnRecall | null | undefined): TurnRecall | null {
 	if (!recall) return null;
 	return {
 		steps: recall.steps,
 		calls: recall.calls.slice(0, turnToolRules.recallCalls),
-		reads: recall.reads.slice(0, turnToolRules.recallCalls)
+		reads: recall.reads.slice(0, turnToolRules.recallReads)
 	};
 }
 
@@ -3920,7 +3920,7 @@ export class AgentStore {
 		const recall = meta?.recall;
 		if (!recall || !Array.isArray(recall.calls)) return null;
 		const ids = Array.isArray(recall.reads)
-			? recall.reads.filter(Number.isSafeInteger).slice(0, turnToolRules.recallCalls)
+			? recall.reads.filter(Number.isSafeInteger).slice(0, turnToolRules.recallReads)
 			: [];
 		return {
 			steps: recall.steps,

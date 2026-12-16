@@ -2315,30 +2315,37 @@ describe('the loop (recall R2)', () => {
 		expect(home.notes[0]).toMatchObject({ tainted: true });
 	});
 
-	it('answers the 13th look-up limit_reached, meters every one, and says it could not finish', async () => {
+	it('answers the 25th look-up limit_reached, meters every one, and says it could not finish', async () => {
 		const claims = { name: 'claims', args: { subject: 'course:comp2041', predicate: 'p' } };
-		const loop = scriptedLoop([{ calls: Array.from({ length: 13 }, () => claims) }, { text: '' }]);
+		const six = { calls: Array.from({ length: 6 }, () => claims) };
+		const loop = scriptedLoop([
+			six,
+			six,
+			six,
+			{ calls: Array.from({ length: 7 }, () => claims) },
+			{ text: '' }
+		]);
 		await consumeTurn(ports({ think: loop.think }), turn(home.post('Everything')), first);
 
-		const [answer] = loop.results;
+		const answer = loop.results[3];
 		expect(answer).toMatchObject({ kind: 'continue', last: true });
-		expect(answer.kind === 'continue' && JSON.parse(answer.results[12].data).error).toBe(
+		expect(answer.kind === 'continue' && JSON.parse(answer.results[6].data).error).toBe(
 			'limit_reached'
 		);
-		expect(home.recalled).toHaveLength(12);
+		expect(home.recalled).toHaveLength(24);
 		// The last step is told to answer now (the turn's words; thinking adds them before the step
 		// that may call no tool). When it still writes nothing, the reply says so and what the look-ups
 		// found, from the summary.
 		expect(loop.inputs[0].finalInstruction).toBe(turnFinalInstruction);
 		expect(home.replies).toEqual([
-			"I couldn't write an answer in this turn: I ran out of steps first. What I looked up: 13 look-ups (claims 13); 0 found something (0 results), 12 found nothing, 1 was refused. Ask again, more narrowly, and I'll look again."
+			"I couldn't write an answer in this turn: I ran out of steps first. What I looked up: 25 look-ups (claims 25); 0 found something (0 results), 24 found nothing, 1 was refused. Ask again, more narrowly, and I'll look again."
 		]);
-		expect(recorded.recall).toHaveLength(13);
+		expect(recorded.recall).toHaveLength(25);
 		expect(recorded.interaction).toEqual([
-			expect.objectContaining({ steps: 2, recallCalls: 13, recallRowsRead: 48, reads: 0 })
+			expect.objectContaining({ steps: 5, recallCalls: 25, recallRowsRead: 96, reads: 0 })
 		]);
 		// A reply that read no one's words stays untainted.
-		expect(home.notes[0]).toMatchObject({ tainted: false, recall: { steps: 2 } });
+		expect(home.notes[0]).toMatchObject({ tainted: false, recall: { steps: 5 } });
 	});
 
 	it('taints a plain reply after a web search and lists its sources', async () => {
