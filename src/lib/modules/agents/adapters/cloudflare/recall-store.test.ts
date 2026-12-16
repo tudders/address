@@ -844,6 +844,86 @@ describe('writing extraction back', () => {
 		]);
 	});
 
+	it('closes every copy of a changed fact, keeps a copy of the new one current beside it, and answers both with what they replaced', async () => {
+		const subject = await home('agent-recall-0033');
+		const assessment = { key: 'assessment:comp2041-a2', label: 'Assignment 2' };
+		const claim = (text: string, phrase: string, from: string, supersedes: boolean) => ({
+			s: 'course:comp2041',
+			p: 'has-assessment',
+			o: assessment.key,
+			from,
+			...(supersedes
+				? { supersedes: { s: 'course:comp2041', p: 'has-assessment', o: assessment.key } }
+				: {}),
+			span: spanOf(text, phrase),
+			conf: 90
+		});
+		const said = async (
+			subjectLine: string,
+			text: string,
+			at: string,
+			written: ReturnType<typeof claim>
+		) => {
+			const item = await subject.arrive(mail(subjectLine, text, t(at)));
+			const [write] = subject.consume(
+				await subject.alarm(),
+				only([comp2041, assessment], [written])
+			);
+			const view = subject.store.item(item.id)!.extraction;
+			if (view.state !== 'extracted') throw new Error('expected extracted');
+			return { write, id: view.claims[0].id };
+		};
+		const lmsDue = 'COMP2041 Assignment 2 is due 10 July';
+		const ownerDue = 'Heads up: Assignment 2 is due 10 July';
+		const ownerExtended = 'Good news, Assignment 2 has been extended to 14 July';
+		const lmsExtended = 'Assignment 2 has been extended to 14 July';
+		const a = await said(
+			'due',
+			lmsDue,
+			'2026-06-22T10:00:00Z',
+			claim(lmsDue, 'due 10 July', '2026-07-10', false)
+		);
+		const b = await said(
+			'me',
+			ownerDue,
+			'2026-06-29T08:00:00Z',
+			claim(ownerDue, 'due 10 July', '2026-07-10', false)
+		);
+		const c = await said(
+			'extended',
+			ownerExtended,
+			'2026-07-06T08:00:00Z',
+			claim(ownerExtended, 'extended to 14 July', '2026-07-14', true)
+		);
+		// Both sources' "10 July" close: an old date never stays current because two stated it.
+		expect(c.write.supersessions).toBe(1);
+		const d = await said(
+			'extension',
+			lmsExtended,
+			'2026-07-06T10:00:00Z',
+			claim(lmsExtended, 'extended to 14 July', '2026-07-14', true)
+		);
+		// The LMS's copy of the extension replaces nothing: the owner's stays current beside it.
+		expect(d.write.supersessions).toBe(0);
+
+		const course = nodeOf(subject.store, 'course:comp2041');
+		const all = subject.store.claims(course.id, 'has-assessment', null, false).items;
+		expect(all.map((row) => [row.id, row.supersededBy])).toEqual([
+			[d.id, null],
+			[c.id, null],
+			[b.id, c.id],
+			[a.id, c.id]
+		]);
+		const answer = subject.store.recallAnswer(claimsOf('course:comp2041', 'has-assessment'))!;
+		const rows = rowsOf(answer.answer, 'claims').rows as ClaimAnswerRow[];
+		expect(rows.map((row) => [row.from.slice(0, 10), row.current, row.replacedBy])).toEqual([
+			['2026-07-14', true, null],
+			['2026-07-14', true, null],
+			['2026-07-10', false, c.id],
+			['2026-07-10', false, c.id]
+		]);
+	});
+
 	it('ends an enrolment at the drop and keeps when it began, which the drop never says', async () => {
 		const subject = await home('agent-recall-0032');
 		const dropped = 'I dropped COMP2041 today, 20 June 2026.';
@@ -896,6 +976,37 @@ describe('writing extraction back', () => {
 		expect(
 			subject.store.claims(owner.id, 'enrolled-in', tenthOfJune).items.map((c) => c.id)
 		).toEqual([now.claims[0].id]);
+
+		// The LMS's withdrawal notice says the same: it replaces nothing, keeps the same start, and
+		// both sources stay current.
+		const notice = 'Your withdrawal from COMP2041 was processed on 20 June 2026.';
+		const c = await subject.arrive(mail('withdrawal', notice, t('2026-06-20T10:00:00Z')));
+		const [copied] = subject.consume(
+			await subject.alarm(),
+			only(
+				[comp2041],
+				[
+					{
+						...enrolled,
+						from: '2026-06-20',
+						to: '2026-06-20',
+						supersedes: { s: fixtureOwner, p: 'enrolled-in', o: 'course:comp2041' },
+						span: spanOf(notice, 'withdrawal from COMP2041 was processed on 20 June 2026')
+					}
+				]
+			)
+		);
+		expect(copied.supersessions).toBe(0);
+		const copy = subject.store.item(c.id)!.extraction;
+		if (copy.state !== 'extracted') throw new Error('expected extracted');
+		expect(copy.claims[0]).toMatchObject({
+			supersededBy: null,
+			validFrom: '2026-06-03T00:00:00.000Z',
+			validTo: '2026-06-20T00:00:00.000Z'
+		});
+		expect(
+			subject.store.claims(owner.id, 'enrolled-in', tenthOfJune).items.map((c) => c.id)
+		).toEqual([copy.claims[0].id, now.claims[0].id]);
 	});
 
 	it("takes the owner's correction as a claim that supersedes a literal, never an edit in place", async () => {
@@ -1558,7 +1669,9 @@ describe('recall R2: the tools answer acceptance question 1 on the fixture', () 
 				`${course.object} has-assessment`,
 				claimsOf(course.object, 'has-assessment', july)
 			)) {
-				due.set(row.object!, Date.parse(row.from));
+				// What a current due date replaced comes with it, not current: the date before an extension.
+				if (row.current) due.set(row.object!, Date.parse(row.from));
+				else expect(row.replacedBy).not.toBeNull();
 			}
 		}
 		expect(due.get('assessment:comp2041-2026t2-2')).toBe(Date.UTC(2026, 6, 14, 13, 59));

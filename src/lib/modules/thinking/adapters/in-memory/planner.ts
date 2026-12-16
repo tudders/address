@@ -100,8 +100,14 @@ interface Step {
 const isRecord = (value: unknown): value is Json =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null);
+/**
+ * An answer's rows. A `claims` answer also lists what each current fact replaced (`current: false`);
+ * the planner reasons only from what is current, so those are left out.
+ */
 const rowsOf = (data: Json, key = 'rows'): Json[] =>
-	Array.isArray(data[key]) ? (data[key] as unknown[]).filter(isRecord) : [];
+	Array.isArray(data[key])
+		? (data[key] as unknown[]).filter(isRecord).filter((row) => row.current !== false)
+		: [];
 
 function parseJson(text: string): unknown {
 	try {

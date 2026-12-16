@@ -59,6 +59,25 @@ type PointerRow = {
 
 const pointerColumns = `id, place, address, version, from_version, seen_at, turn, meta`;
 
+/**
+ * A `claims` answer without `history`: the current claims, each followed by what it directly
+ * replaced (`current: false`, `replacedBy` its id), so "due 14 July" comes with "was 10 July" and
+ * every source that stated either. Read from one history page of twice the rows, newest first; a
+ * claim replaced by something no longer current is left out. `truncated` when either cut.
+ */
+function withReplaced<T extends { readonly id: number; readonly supersededBy: number | null }>(
+	page: { readonly items: readonly T[]; readonly truncated: boolean },
+	cap: number
+): { readonly items: readonly T[]; readonly truncated: boolean } {
+	const current = new Set(
+		page.items.flatMap((claim) => (claim.supersededBy === null ? [claim.id] : []))
+	);
+	const kept = page.items.filter(
+		(claim) => claim.supersededBy === null || current.has(claim.supersededBy)
+	);
+	return { items: kept.slice(0, cap), truncated: page.truncated || kept.length > cap };
+}
+
 /** `read_ptr.meta` (home migration 12): the forum's label and the topics, so a pointer answers alone. */
 interface PointerMeta {
 	readonly label: string | null;
@@ -314,24 +333,16 @@ export class RecallAnswers {
 		}
 		const node = this.nodeByKey(key);
 		if (!node) return error('claims', 'not_found', `Nothing is remembered as ${key}.`);
+		const read = (id: number, cap: number) =>
+			call.subject !== null
+				? this.store.claims(id, call.predicate, call.window, false, cap)
+				: this.store.claimsAbout(id, call.predicate, call.window, false, cap);
 		const page =
 			node.id === null
 				? { items: [], truncated: false }
-				: call.subject !== null
-					? this.store.claims(
-							node.id,
-							call.predicate,
-							call.window,
-							!call.history,
-							turnToolRules.rows
-						)
-					: this.store.claimsAbout(
-							node.id,
-							call.predicate,
-							call.window,
-							!call.history,
-							turnToolRules.rows
-						);
+				: call.history
+					? read(node.id, turnToolRules.rows)
+					: withReplaced(read(node.id, 2 * turnToolRules.rows), turnToolRules.rows);
 		// The asked node's key is known: only the other side of each claim is read, in one keyed read.
 		const nodes = this.nodesById(
 			page.items.flatMap((claim) =>

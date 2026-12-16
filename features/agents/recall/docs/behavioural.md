@@ -64,6 +64,12 @@ R1's acceptance examples:
 - **A changed fact supersedes.** Given "Assignment 2 is due 10 July", then "Assignment 2 has been
   extended to 14 July", then the first message's claim shows `supersededBy` the second's, with its
   `validTo` closed, and the second is current.
+- **Every copy of a changed fact closes; a copy of the new one stays.** Given the LMS and the owner
+  both said "due 10 July", then the owner says it was extended to 14 July, both "10 July" claims
+  close (one supersession). Given the LMS then says "extended to 14 July" too, it replaces nothing
+  and both "14 July" claims stay current, each citing its own source. A second "I dropped COMP3311"
+  keeps the enrolment's start as the first did (2026-12-16; before, only the newest copy closed, so
+  the LMS's "10 July" stayed current, and the LMS's copy of the extension closed the owner's).
 - **A span not in the message is never kept.** Given the extractor answers with a span the message
   does not contain, that claim is dropped and counted on the `recall` meter.
 - **Delivered twice, written once.** Given the same batch is delivered twice, the second writes
@@ -238,6 +244,10 @@ has-assessment, July)` returns it by a key range on `(subject, predicate, valid_
   Given one that ended on 20 June (superseded), it does not.
 - **History on request.** Given the superseded 10 July due date, `claims(..., current = false)`
   returns both claims, the old one with `superseded_by` and its closed `valid_to`.
+- **What a current fact replaced comes with it.** The `claims` tool without `history` answers each
+  current claim followed by the claims it directly replaced (`current: false`, `replacedBy`), so
+  "due 14 July" comes with "was 10 July" and every source that stated either. A claim replaced by
+  something since replaced is left out; `history: true` gives them all.
 - **A correction.** Given the owner says "No, Assignment 2 was due 15 July", then an owner claim
   supersedes the extracted one, and later answers use 15 July with the owner's message as the source.
 

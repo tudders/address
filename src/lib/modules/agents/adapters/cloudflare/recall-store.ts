@@ -527,8 +527,8 @@ export class RecallStore {
 					}
 					const id = ++claimId;
 					const replaced = this.supersede(claim, id);
-					if (replaced) counts.supersessions++;
-					const stored = endsFrom(claim, replaced);
+					if (replaced.closed > 0) counts.supersessions++;
+					const stored = endsFrom(claim, replaced.from);
 					this.insertClaim(stored, { id, s, o, src: item.n, trust: item.trust });
 					keys.push([s, stored.predicate, stored.validFrom, id]);
 					counts.claims++;
@@ -954,53 +954,86 @@ export class RecallStore {
 	}
 
 	/**
-	 * Closes the current claim a new one replaces: the same subject, predicate, and object (by the
-	 * reverse index), or subject and predicate for a literal (by the key prefix). Its `valid_to`
-	 * closes at the new claim's `valid_from` if it was open, or at its `valid_to` when the new claim
-	 * ends it (`endsFrom`). 1 row; 0 when there is none. Returns the replaced claim's `valid_from`.
+	 * Closes the current fact a new claim replaces: the same subject, predicate, and object (by the
+	 * reverse index), or subject and predicate for a literal (by the key prefix). The fact is the
+	 * newest current claim there that is not a copy of the new claim's own fact, and it is closed in
+	 * every copy: the owner's "due 10 July" and the LMS mail's "due 10 July" both close when the
+	 * extension arrives, so an old date never stays current because two sources stated it. A copy of
+	 * the new fact (the LMS mail's extension after the owner's) stays current beside it, so each
+	 * source that stated it can be cited. Each closed claim's `valid_to` closes at the new claim's
+	 * `valid_from` if it was open, or at its `valid_to` when the new claim ends it (`endsFrom`). One
+	 * row per copy closed; 0 when there is none. Returns how many closed, and the replaced fact's
+	 * `valid_from` (or, when only a copy of the new fact was there, that copy's, so a second "I
+	 * dropped COMP3311" keeps the enrolment's start as the first did).
 	 */
-	private supersede(claim: ClaimDraft, newId: number): number | null {
+	private supersede(
+		claim: ClaimDraft,
+		newId: number
+	): { readonly from: number | null; readonly closed: number } {
+		const none = { from: null, closed: 0 };
 		const old = claim.supersedes;
-		if (!old) return null;
+		if (!old) return none;
 		const s = this.nodeByKey(old.subject)?.id;
-		if (s === undefined || s === null) return null;
-		let current: Pick<ClaimRow, 's' | 'p' | 'valid_from' | 'id'> | undefined;
+		if (s === undefined || s === null) return none;
+		type Current = Pick<ClaimRow, 's' | 'p' | 'valid_from' | 'id' | 'valid_to' | 'v'>;
+		let current: Current[];
 		if (old.object !== null) {
 			const o = this.nodeByKey(old.object)?.id;
-			if (o === undefined || o === null) return null;
+			if (o === undefined || o === null) return none;
 			current = this.sql
 				.exec<ClaimRow>(
-					`SELECT s, p, valid_from, id FROM claim
+					`SELECT s, p, valid_from, id, valid_to, v FROM claim
 					 WHERE o = ? AND p = ? AND s = ? AND superseded_by IS NULL
-					 ORDER BY valid_from DESC LIMIT 1`,
+					 ORDER BY valid_from DESC LIMIT ?`,
 					o,
 					old.predicate,
-					s
+					s,
+					recallRules.degreeCap
 				)
-				.toArray()[0];
+				.toArray();
 		} else {
 			current = this.sql
 				.exec<ClaimRow>(
-					`SELECT s, p, valid_from, id FROM claim
+					`SELECT s, p, valid_from, id, valid_to, v FROM claim
 					 WHERE s = ? AND p = ? AND o IS NULL AND superseded_by IS NULL
-					 ORDER BY valid_from DESC, id DESC LIMIT 1`,
+					 ORDER BY valid_from DESC, id DESC LIMIT ?`,
 					s,
-					old.predicate
+					old.predicate,
+					recallRules.degreeCap
 				)
-				.toArray()[0];
+				.toArray();
 		}
-		if (!current) return null;
-		this.sql.exec(
-			`UPDATE claim SET superseded_by = ?, valid_to = COALESCE(valid_to, ?)
-			 WHERE s = ? AND p = ? AND valid_from = ? AND id = ?`,
-			newId,
-			endsSameFact(claim) ? claim.validTo : claim.validFrom,
-			current.s,
-			current.p,
-			current.valid_from,
-			current.id
+		const sameTriple =
+			old.subject === claim.subject &&
+			old.predicate === claim.predicate &&
+			old.object === claim.object;
+		const copiesNew = (row: Current) =>
+			sameTriple &&
+			row.v === claim.value &&
+			row.valid_to === claim.validTo &&
+			(row.valid_from === claim.validFrom || endsSameFact(claim));
+		const fact = current.find((row) => !copiesNew(row));
+		if (!fact) return { from: current.find(copiesNew)?.valid_from ?? null, closed: 0 };
+		const copies = current.filter(
+			(row) =>
+				!copiesNew(row) &&
+				row.v === fact.v &&
+				row.valid_from === fact.valid_from &&
+				row.valid_to === fact.valid_to
 		);
-		return current.valid_from;
+		for (const row of copies) {
+			this.sql.exec(
+				`UPDATE claim SET superseded_by = ?, valid_to = COALESCE(valid_to, ?)
+				 WHERE s = ? AND p = ? AND valid_from = ? AND id = ?`,
+				newId,
+				endsSameFact(claim) ? claim.validTo : claim.validFrom,
+				row.s,
+				row.p,
+				row.valid_from,
+				row.id
+			);
+		}
+		return { from: fact.valid_from, closed: copies.length };
 	}
 
 	private insertClaim(

@@ -216,6 +216,35 @@ asked) before you widen it." A reply keeps at most 24 calls and 12 reads in `met
 
 Spend: $0.054.
 
+## Replaced facts in every copy (2026-12-16)
+
+The evaluation home showed it (`assessment:comp2041-assignment-2`): the LMS and the owner each said
+"due 10 July"; the owner's extension closed only the newest copy, so the LMS's "10 July" stayed
+current; then the LMS's copy of the extension closed the owner's "14 July". Fixed in the store and
+the `claims` answer:
+
+- **Every copy of the replaced fact closes** (`recall-store.ts`, `supersede`): the newest current
+  claim there that is not a copy of the new fact, and every current claim stating the same fact
+  (same dates and value), whichever source said it. One supersession, one row per copy closed.
+- **A copy of the new fact replaces nothing**: it stays current beside the first, each citing its
+  own source. A second "I dropped COMP3311" keeps the enrolment's start as the first did.
+- **`claims` without `history` answers what each current fact directly replaced**
+  (`recall-answers.ts`, `withReplaced`): `current: false`, `replacedBy`, read from one history
+  page of 40 rows, cut to 20. "Due 14 July" comes with "was 10 July" and both sources. The
+  rehearsal planner reads only current rows. Acceptance question 1's claim steps: 92 rows read (was
+  91; ≤ 100).
+
+**The gate, third run: 48 of 52** (`eval-answers-muse-spark-1.2-run3.json`; 44 before). All four
+replaced-fact misses pass (`q-supersession-comp2041-a2`, `q-due-chat-due-comp2041-a2`,
+`q-due-mail-due-math1081-a1`, `q-enrolled-chat-drop-comp3311`). Model calls max 12 / mean 4.4;
+cost max 0.63 / mean 0.11 cents a question; rows read max 287 / mean 73; $0.056. The four left:
+both acceptance questions (the challenge mail not cited: that home holds no read linking it to a
+forum), `q-tutor` (the extractor's predicate), `q-asked-outage` (one look-up, then a generic
+answer).
+
+Not covered: a copy of the old fact that arrives after the change (an LMS reminder of "10 July"
+after the extension) is extracted without `supersedes` and would be current beside "14 July".
+
 ## Browser check (preview, 2026-12-15)
 
 `bun run preview` with `EXTRACT_HANDON_MS=0`, the local origin, and the E2E credential key passed as
@@ -271,8 +300,9 @@ anyway (tainted, so it waited, with no `cites`). Told to list first, it did. See
    chain to its end before widening.
 2. **The answer gate is met by two** (44 of 52 strict, one run). Its variance is unmeasured; a
    second run would say whether 42 holds.
-3. **Superseding misses copies from other sources** (B, `recall-store`): when an owner's fact is
-   superseded, the same fact from an LMS mail stays current, so an old date can read as current.
+3. ~~Superseding misses copies from other sources~~: every copy closes, and a copy of the new fact
+   stays current beside it ("Replaced facts in every copy"). A late copy of the old fact is not
+   yet handled.
 4. ~~The web approvals list does not show `cites`~~: shown and linked ("Answer quality").
 5. **Real models and `read_thread`**: the description now says to list first and never guess an id;
    not yet re-checked live in the browser.

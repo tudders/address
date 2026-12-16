@@ -143,7 +143,11 @@ const shapes: readonly ToolShape[] = [
 				},
 				from: date("The window's first day."),
 				to: date("The window's last day."),
-				history: { type: 'boolean', description: 'Include facts later replaced. Default false.' }
+				history: {
+					type: 'boolean',
+					description:
+						'Include every fact later replaced. Default false: the current facts, each with the one it directly replaced (current false), so a moved date shows what it was.'
+				}
 			},
 			['predicate']
 		)
